@@ -324,7 +324,8 @@ def imager(
         typer.Option(
             help="Number of CPU cores the imager may use. "
             "Each pass shares them out between its tasks and their threads. "
-            "Defaults to all logical cores, or the cluster's CPUs with --ray-address.",
+            "Defaults to the logical cores this process may use, within any affinity or cgroup limit. "
+            "With --ray-address it defaults to the cluster's free CPUs.",
             rich_help_panel="Performance",
         ),
     ] = None,
@@ -333,7 +334,7 @@ def imager(
         typer.Option(
             help="Memory budget in GiB. "
             "Each pass runs only as many tasks at once as their estimated peaks fit in. "
-            "Defaults to 80% of the memory available at start-up. "
+            "Defaults to 80% of the memory available at start-up, within any cgroup limit. "
             "Refused with --ray-address, where the cluster's own memory resource is the budget.",
             rich_help_panel="Performance",
         ),

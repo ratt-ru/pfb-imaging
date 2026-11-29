@@ -17,9 +17,18 @@ command and five configurations of a 2-scan MS (wiki memory-and-ray.md,
 "Pass 2 holds one partition at a time"; D68).
 """
 
+import math
+import os
 from dataclasses import dataclass
+from pathlib import Path
+
+import psutil
 
 GIB = 2**30
+CGROUP_ROOT = "/sys/fs/cgroup"
+PROC_CGROUP = "/proc/self/cgroup"
+# a cgroup v1 limit at or above this means none (the kernel reports ~2**63)
+_V1_UNLIMITED = 2**62
 
 # Measured constants (D68). Every estimate is multiplied by MARGIN: across the
 # ESO137 production run and five 2-scan configurations, the worst pass-2 image
@@ -39,23 +48,141 @@ P2_WORKER_BASELINE = 1.9 * GIB
 P1_THREADS = 2
 
 
-def pass1_task_bytes(loaded_bytes: int, counts_cells: int, accum_itemsize: int) -> int:
+def _cgroup_dirs(root: str, proc_cgroup: str) -> dict[str, list[Path]]:
+    """The process's cgroup directories per controller, innermost first.
+
+    A limit set on any ancestor applies too: SLURM limits the job's cgroup and
+    runs the task in a child of it. Inside a container with its own cgroup
+    namespace the process sits at ``/``, which is the container's cgroup.
+
+    Args:
+        root: where the cgroup hierarchy is mounted.
+        proc_cgroup: the process's cgroup membership file.
+
+    Returns:
+        ``"v2"`` (the unified hierarchy) or a v1 controller name -> directories.
+    """
+    try:
+        lines = Path(proc_cgroup).read_text().splitlines()
+    except OSError:
+        return {}
+    dirs = {}
+    for line in lines:
+        _, controllers, rel = line.split(":", 2)
+        path = Path(rel.strip() or "/")
+        chain = [path, *path.parents]
+        if controllers == "":
+            dirs["v2"] = [Path(root) / p.relative_to("/") for p in chain]
+        else:
+            for name in controllers.split(","):
+                dirs[name] = [Path(root) / name / p.relative_to("/") for p in chain]
+    return dirs
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def _inactive_file(stat: str | None, key: str) -> int:
+    for line in (stat or "").splitlines():
+        name, _, value = line.partition(" ")
+        if name == key:
+            return int(value)
+    return 0
+
+
+def available_cpus(root: str = CGROUP_ROOT, proc_cgroup: str = PROC_CGROUP) -> int:
+    """Logical CPUs this process may use: its affinity, capped by any cgroup CPU quota.
+
+    ``psutil.cpu_count`` reports the host's CPUs, which overcommits a SLURM job,
+    a ``docker --cpus`` container or a ``taskset`` run (#399 review).
+
+    Args:
+        root: where the cgroup hierarchy is mounted.
+        proc_cgroup: the process's cgroup membership file.
+
+    Returns:
+        At least 1.
+    """
+    ncpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    dirs = _cgroup_dirs(root, proc_cgroup)
+    for d in dirs.get("v2", []):
+        quota, _, period = (_read(d / "cpu.max") or "max").partition(" ")
+        if quota != "max":
+            ncpu = min(ncpu, math.ceil(int(quota) / int(period)))
+    for d in dirs.get("cpu", []):
+        quota = _read(d / "cpu.cfs_quota_us")
+        period = _read(d / "cpu.cfs_period_us")
+        if quota is not None and period is not None and int(quota) > 0:
+            ncpu = min(ncpu, math.ceil(int(quota) / int(period)))
+    return max(1, ncpu)
+
+
+def available_memory(root: str = CGROUP_ROOT, proc_cgroup: str = PROC_CGROUP) -> int:
+    """Bytes this process may still allocate: the host's available memory, capped by any cgroup limit.
+
+    ``psutil.virtual_memory().available`` reports the host's, which overcommits a
+    SLURM job or a ``docker --memory`` container (#399 review). Within a cgroup,
+    what is available is its limit less its usage, with its inactive page cache
+    counted as available, as the kernel would reclaim it.
+
+    Args:
+        root: where the cgroup hierarchy is mounted.
+        proc_cgroup: the process's cgroup membership file.
+
+    Returns:
+        Bytes.
+    """
+    avail = psutil.virtual_memory().available
+    dirs = _cgroup_dirs(root, proc_cgroup)
+    for d in dirs.get("v2", []):
+        limit = _read(d / "memory.max")
+        used = _read(d / "memory.current")
+        if limit not in (None, "max") and used is not None:
+            used = int(used) - _inactive_file(_read(d / "memory.stat"), "inactive_file")
+            avail = min(avail, max(0, int(limit) - used))
+    for d in dirs.get("memory", []):
+        limit = _read(d / "memory.limit_in_bytes")
+        used = _read(d / "memory.usage_in_bytes")
+        if limit is not None and used is not None and int(limit) < _V1_UNLIMITED:
+            used = int(used) - _inactive_file(_read(d / "memory.stat"), "total_inactive_file")
+            avail = min(avail, max(0, int(limit) - used))
+    return avail
+
+
+def pass1_task_bytes(
+    loaded_bytes: int, counts_cells: int, accum_itemsize: int, ncorr: int = 1, nvis: int = 0, itemsize: int = 8
+) -> int:
     """Estimated peak RSS of one pass-1 task, margin included.
 
-    The dense counts accumulator (``compute_sparse_counts``) is counted whole,
-    with its uint8 touched-mask. Its pages are touched only where the task's
-    samples land, but a task covering much of the uv plane touches most of them.
+    ``P1_PER_LOADED_BYTE`` was measured on Stokes I. It matches what
+    ``stokes_vis`` holds at ``weight_data``: the loaded columns, their casts to
+    ``--precision`` and one output product (complex visibilities and real
+    weights) for 4-correlation data. Each further output correlation adds one
+    such product, counted from ``nvis`` (#399 review: code-derived, not measured).
+    The dense counts accumulator (``compute_sparse_counts``, one grid per output
+    correlation) is counted whole, with its uint8 touched-mask. Its pages are
+    touched only where the task's samples land, but a task covering much of the
+    uv plane touches most of them.
 
     Args:
         loaded_bytes: bytes of the MS variables ``stokes_vis`` loads (the lazy
             node subset's ``nbytes``).
         counts_cells: cells of the counts grid (``counts_nx * counts_ny``).
         accum_itemsize: itemsize the counts accumulate in (8 under ``--double-accum``).
+        ncorr: output correlations.
+        nvis: visibilities per correlation the task loads (time x baseline x channel).
+        itemsize: the tree's real itemsize (4 single, 8 double).
 
     Returns:
         Bytes.
     """
-    peak = P1_PER_LOADED_BYTE * loaded_bytes + (accum_itemsize + 1) * counts_cells + P1_WORKER_BASELINE
+    products = (ncorr - 1) * 3 * itemsize * nvis
+    counts = (ncorr * accum_itemsize + 1) * counts_cells
+    peak = P1_PER_LOADED_BYTE * loaded_bytes + products + counts + P1_WORKER_BASELINE
     return int(MARGIN * peak)
 
 
@@ -122,17 +249,17 @@ def plan_pass(
     node_cpus: int,
     task_bytes: list[int],
     mem_limit: int,
-    max_concurrent: int | None = None,
+    node_memory: int | None = None,
     nthreads: int | None = None,
 ) -> PassPlan:
     """Concurrency and threads for one pass.
 
     With ``nthreads`` given (pass 1), each task gets that many threads and the
     pass runs ``ncpu // nthreads`` tasks at once. Without it (pass 2), the pass
-    runs as many tasks at once as the budgets and ``max_concurrent`` allow, and
+    runs as many tasks at once as the budgets allow, at most one per task, and
     shares ``ncpu`` out between them. Either way the memory budget caps the
     concurrency at what the largest tasks fit in, and no task claims more
-    threads than one node has, or Ray could never schedule it.
+    threads or memory than one node has, or Ray could never schedule it.
 
     Args:
         ntasks: tasks in the pass.
@@ -140,14 +267,14 @@ def plan_pass(
         node_cpus: CPUs of the largest node in the cluster.
         task_bytes: each task's estimated peak, margin included.
         mem_limit: the memory budget, in bytes.
-        max_concurrent: a cap on concurrency beyond the budgets (pass 2: nband).
+        node_memory: Ray memory of the largest node, in bytes; None for ``mem_limit``.
         nthreads: fixed threads per task, or None to derive them.
 
     Returns:
         The pass's plan.
 
     Raises:
-        ValueError: if the largest task alone does not fit in ``mem_limit``.
+        ValueError: if the largest task alone does not fit in ``mem_limit`` or on one node.
     """
     if ntasks < 1:
         raise ValueError(f"a pass needs at least one task, got {ntasks}")
@@ -156,6 +283,11 @@ def plan_pass(
         raise ValueError(
             f"one task needs an estimated {largest / GIB:.1f} GiB, more than the "
             f"memory budget of {mem_limit / GIB:.1f} GiB"
+        )
+    if node_memory is not None and largest > node_memory:
+        raise ValueError(
+            f"one task needs an estimated {largest / GIB:.1f} GiB, more than the "
+            f"{node_memory / GIB:.1f} GiB of memory on the cluster's largest node"
         )
     # the largest tasks, run together, must fit: a conservative cap that holds
     # whatever order Ray starts them in
@@ -166,7 +298,7 @@ def plan_pass(
             break
         used += nbytes
         by_mem += 1
-    cap = min(ntasks, by_mem, max_concurrent or ntasks)
+    cap = min(ntasks, by_mem)
     if nthreads is not None:
         nthreads = max(1, min(nthreads, node_cpus, ncpu))
         nconcurrent = max(1, min(cap, ncpu // nthreads))

@@ -30,7 +30,15 @@ from pfb_imaging.utils.baselines import (
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
-from pfb_imaging.utils.memplan import GIB, P1_THREADS, pass1_task_bytes, pass2_image_bytes, plan_pass
+from pfb_imaging.utils.memplan import (
+    GIB,
+    P1_THREADS,
+    available_cpus,
+    available_memory,
+    pass1_task_bytes,
+    pass2_image_bytes,
+    plan_pass,
+)
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env, profile_task, task_memory
 from pfb_imaging.utils.misc import (
     check_gridder_epsilon,
@@ -1230,9 +1238,11 @@ def imager(
     if mem_limit is not None and mem_limit <= 0:
         log.error_and_raise(f"--mem-limit must be positive, got {mem_limit}", ValueError)
     if ray_address == "local":
-        ncpu = ncpu or psutil.cpu_count(logical=True)
-        # page cache counts as available: the kernel gives it up
-        mem_budget = int(mem_limit * GIB) if mem_limit else int(0.8 * psutil.virtual_memory().available)
+        # what this process may use, not the host's: a SLURM job, a container or
+        # a taskset run gets less (#399 review). Page cache counts as available.
+        ncpu = ncpu or available_cpus()
+        mem_budget = int(mem_limit * GIB) if mem_limit else int(0.8 * available_memory())
+        more_memory = "Raise --mem-limit"
     elif mem_limit is not None:
         log.error_and_raise(
             "--mem-limit sizes a local cluster; on an existing one (--ray-address) the cluster's own "
@@ -1241,6 +1251,7 @@ def imager(
         )
     else:
         mem_budget = None
+        more_memory = "Give the cluster more memory (ray start --memory)"
 
     remprod = product.upper().strip("IQUV")
     if len(remprod):
@@ -1663,29 +1674,44 @@ def imager(
     # What the cluster has free is the budget: an existing cluster (or a test
     # session's) has its own size, and other work may hold some of it -- deconv's
     # band actors claim nominal CPUs (D8). A claim beyond what is free waits forever.
+    # Ray leaves a fully claimed resource out of available_resources().
     free = ray.available_resources()
-    free_cpus = max(1, int(free.get("CPU", 1)))
+    free_cpus = int(free.get("CPU", 0))
+    free_memory = int(free.get("memory", 0))
+    if free_cpus < 1 or free_memory <= 0:
+        log.error_and_raise(
+            f"The Ray cluster has {free.get('CPU', 0):g} CPUs and {free_memory / GIB:.1f} GiB of memory "
+            "free; the imager needs at least one CPU and some memory",
+            RuntimeError,
+        )
     ncpu = min(ncpu or free_cpus, free_cpus)
-    mem_budget = min(mem_budget or int(free["memory"]), int(free["memory"]))
-    node_cpus = int(max(n["Resources"].get("CPU", 0) for n in ray.nodes() if n["Alive"]))
+    mem_budget = min(mem_budget or free_memory, free_memory)
+    alive = [n["Resources"] for n in ray.nodes() if n["Alive"]]
+    node_cpus = int(max(r.get("CPU", 0) for r in alive))
+    # a claim beyond every node's memory is infeasible and would wait forever
+    node_memory = min(int(max(r.get("memory", 0) for r in alive)), mem_budget)
     resize_thread_pool(ncpu)
-    log.info(f"Core budget {ncpu} CPUs (largest node {node_cpus}), memory budget {mem_budget / GIB:.1f} GiB")
+    log.info(
+        f"Core budget {ncpu} CPUs (largest node {node_cpus}), memory budget {mem_budget / GIB:.1f} GiB "
+        f"(largest node {node_memory / GIB:.1f} GiB)"
+    )
     # pass 2's per-image terms, fixed before pass 1 writes any data
     itemsize = 4 if precision.lower() == "single" else 8
+    ncorr_out = len(set(product.upper()))  # the output correlations, as stokes_vis dedups them
     p2_geometry = dict(
         npix=nx * ny,
         npsf=nx_psf * ny_psf if psf else 0,
-        ncorr=len(set(product.upper())),
+        ncorr=ncorr_out,
         itemsize=itemsize,
         counts_cells=counts_nx * counts_ny if robustness is not None else 0,
         model_bytes=model_bytes,
     )
     p2_floor = pass2_image_bytes([0], **p2_geometry)
-    if p2_floor > mem_budget:
+    if p2_floor > node_memory:
         # refused before pass 1, which would otherwise run only for pass 2 to fail (#340)
         log.error_and_raise(
             f"One pass-2 image needs an estimated {p2_floor / GIB:.1f} GiB before any of its data, "
-            f"more than the memory budget of {mem_budget / GIB:.1f} GiB. Raise --mem-limit, or make the "
+            f"more than the {node_memory / GIB:.1f} GiB it can have on one node. {more_memory}, or make the "
             f"image (--field-of-view, --super-resolution-factor) or the PSF (--psf-oversize) smaller.",
             ValueError,
         )
@@ -1699,26 +1725,14 @@ def imager(
             scratch_fs.rm(f"{scratch_url}/counts", recursive=True)
         zarr.consolidate_metadata(scratch_url)
     else:
-        # Only now, with every set-up refusal behind it: a refused run must
-        # neither delete a scratch nor leave an empty one behind (#354)
-        if scratch_fs.exists(scratch_url):
-            scratch_fs.rm(scratch_url, recursive=True)
-        scratch_fs.makedirs(scratch_url, exist_ok=True)
-        log.info(f"Pass-1 scratch products will be stored in {scratch_url}")
         tasks = []
         # (kwargs, estimated peak) per pass-1 task: planned once all are known
         p1_tasks = []
         accum_itemsize = 8 if double_accum or precision.lower() == "double" else 4
         scan_block_to_tid = {}  # (scan_name, block_idx) -> tid
         next_tid = 0
-        # Pre-create the band/time parent groups single-threaded so concurrent
-        # pass-1 workers only ever create their own distinct leaf piece group. This
-        # avoids a check-then-create race (ContainsGroupError) on the shared parent;
-        # combined with consolidated=False on the worker writes (consolidation is
-        # done once below, in the driver), it removes all shared-mutable-state races
-        # on the scratch store. See utils/stokes2vis.stokes_vis.
-        scratch_root = zarr.open_group(scratch_url, mode="a")
-        created_parents = set()
+        # the band/time parent groups, created once the pass is planned
+        parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
         for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks in zip(selected, node_masks_list):
@@ -1755,19 +1769,20 @@ def imager(
                     # slice out subset of node
                     subdt = node.isel(time=t_index, frequency=nu_index)
 
-                    # ensure the shared parent group exists before any worker
-                    # writes a leaf under it (single-threaded → no creation race)
-                    parent = f"band{bandid:04d}_time{timeid:04d}"
-                    if parent not in created_parents:
-                        scratch_root.require_group(parent)
-                        created_parents.add(parent)
+                    parents.add(f"band{bandid:04d}_time{timeid:04d}")
 
                     for bg, bl_idx in node_masks.items():
                         subdt_bg = subdt if bl_idx is None else subdt.isel(baseline_id=bl_idx)
                         # lazy: nbytes comes from shapes and dtypes, nothing is read
                         p1_vars = needed_variables(subdt_bg.ds, dc1, dc2, sigma_column, weight_column)
+                        sizes = subdt_bg.ds.sizes
                         p1_bytes = pass1_task_bytes(
-                            int(subdt_bg.ds[p1_vars].nbytes), counts_nx * counts_ny, accum_itemsize
+                            int(subdt_bg.ds[p1_vars].nbytes),
+                            counts_nx * counts_ny,
+                            accum_itemsize,
+                            ncorr=ncorr_out,
+                            nvis=sizes["time"] * sizes["baseline_id"] * sizes["frequency"],
+                            itemsize=itemsize,
                         )
                         p1_tasks.append(
                             (
@@ -1807,12 +1822,35 @@ def imager(
                         )
 
         if p1_tasks:
+            # planned (the estimates are lazy) before the scratch is touched
             try:
                 p1_plan = plan_pass(
-                    len(p1_tasks), ncpu, node_cpus, [b for _, b in p1_tasks], mem_budget, nthreads=P1_THREADS
+                    len(p1_tasks),
+                    ncpu,
+                    node_cpus,
+                    [b for _, b in p1_tasks],
+                    mem_budget,
+                    node_memory=node_memory,
+                    nthreads=P1_THREADS,
                 )
             except ValueError as e:
-                log.error_and_raise(f"Pass 1: {e}. Raise --mem-limit.", ValueError)
+                log.error_and_raise(f"Pass 1: {e}. {more_memory}.", ValueError)
+        # Only now, with every refusal behind it, the pass-1 plan's included: a
+        # refused run must neither delete a scratch nor leave an empty one behind (#354)
+        if scratch_fs.exists(scratch_url):
+            scratch_fs.rm(scratch_url, recursive=True)
+        scratch_fs.makedirs(scratch_url, exist_ok=True)
+        log.info(f"Pass-1 scratch products will be stored in {scratch_url}")
+        # Pre-create the band/time parent groups single-threaded so concurrent
+        # pass-1 workers only ever create their own distinct leaf piece group. This
+        # avoids a check-then-create race (ContainsGroupError) on the shared parent;
+        # combined with consolidated=False on the worker writes (consolidation is
+        # done once below, in the driver), it removes all shared-mutable-state races
+        # on the scratch store. See utils/stokes2vis.stokes_vis.
+        scratch_root = zarr.open_group(scratch_url, mode="a")
+        for parent in sorted(parents):
+            scratch_root.require_group(parent)
+        if p1_tasks:
             log.info(
                 f"Pass 1: {len(p1_tasks)} tasks, up to {p1_plan.nconcurrent} at once with {p1_plan.nthreads} "
                 f"threads each (largest estimate {max(b for _, b in p1_tasks) / GIB:.1f} GiB)"
@@ -2060,9 +2098,9 @@ def imager(
         p2_bytes.append(pass2_image_bytes(list(part_bytes.values()), **p2_geometry))
     del piece_mem
     try:
-        p2_plan = plan_pass(len(work), ncpu, node_cpus, p2_bytes, mem_budget, max_concurrent=nband)
+        p2_plan = plan_pass(len(work), ncpu, node_cpus, p2_bytes, mem_budget, node_memory=node_memory)
     except ValueError as e:
-        log.error_and_raise(f"Pass 2: {e}. Raise --mem-limit, or image fewer channels per image.", ValueError)
+        log.error_and_raise(f"Pass 2: {e}. {more_memory}, or image fewer channels per image.", ValueError)
     log.info(
         f"Pass 2: {len(work)} images, up to {p2_plan.nconcurrent} at once with {p2_plan.nthreads} threads "
         f"each (largest estimate {max(p2_bytes) / GIB:.1f} GiB)"
@@ -2168,7 +2206,7 @@ def imager(
         log.info(f"Writing fits files to {fits_oname}")
         base_kwargs = dict(
             norm_wsum=True,
-            nthreads=p2_plan.nthreads,
+            nthreads=None,  # set below, once the columns are known
             do_mfs=fits_mfs,
             do_cube=fits_cubes,
             psfpars_mfs=psfparsn if psf else None,
@@ -2187,6 +2225,8 @@ def imager(
                 psfpars_mfs=None,
                 extra_hdr={"BEAMINCN": (True, "beam includes the wgridder n-term (D22)")},
             )
+        # the FITS tasks run together and share the core budget
+        base_kwargs["nthreads"] = max(1, min(ncpu // len(columns), node_cpus))
         fits_tasks = [
             rdt2fits.remote(dt_url, column, fits_oname, **{**base_kwargs, **overrides})
             for column, overrides in columns.items()
