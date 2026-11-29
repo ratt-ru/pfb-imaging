@@ -4,7 +4,7 @@ title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
 timestamp: 2026-11-29T18:00:00Z
-last_verified_commit: 28dddd4
+last_verified_commit: 0283531
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2627,11 +2627,13 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - Smoke run on the test MS (`--beam-model L`, a steady source injected 0.4 deg off the
     pointing). The `beam_weight` peak landed on the pointing pixel centred, rephased by
     (0.25, -0.15) deg, and rephased with a (-0.1, 0.05) deg `--target`. Per channel,
-    `cube / (S B^2 / (B^2 + eta))` was 1.002-1.009 rephased.
-  - The centred case was 0.986-1.036. That is meerkat-beams' interim `flip_y` reaching
-    the renders but not `get_source_coordinates` (image-and-beam-orientation.md §7), not
-    placement: the time-mean point gain and the exact rotation average differ by 3% there
-    and agree to 1e-4 with `flip_y=False`.
+    `cube / (S B^2 / (B^2 + eta))` was 1.0015-1.0038 centred, 1.0012-1.0043 rephased and
+    0.9999-1.0008 with the `--target`.
+  - Those numbers need meerkat-beams `193dddb`, which applies the interim `flip_y` in
+    `get_source_coordinates` as well as in the renders (landmanbester/meerkat-beams#64).
+    Before it the injection gain sampled the unflipped pattern and the centred case was
+    0.986-1.036: the time-mean point gain and the exact rotation average differed by 3%
+    at 1300 MHz 0.4 deg out (image-and-beam-orientation.md §7).
   - degrid already passed `pointing_centre` to a BDS-only wizard and keeps
     `check_tangent_point`. #402 suggested the beam's `phase_centre=` would let degrid drop
     it, but the guard is about the w-phase (D21): predicting a model on another tangent
