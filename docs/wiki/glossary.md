@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging and deconvolution concepts, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, parallelism]
-timestamp: 2026-11-27T21:00:00Z
-last_verified_commit: 076879d
+timestamp: 2026-11-29T11:00:00Z
+last_verified_commit: b9073e4
 ---
 
 # Domain glossary
@@ -47,7 +47,7 @@ _Avoid_: worker for a Ray worker process or a task slot
 
 **Core budget**:
 The logical CPU cores a run may use across its cluster (`--ncpu`), shared out afresh by each
-pass of the imager.
+pass of the imager. Locally, by default, every logical core the process may use.
 _Avoid_: nworkers, nthreads
 
 **Memory budget**:

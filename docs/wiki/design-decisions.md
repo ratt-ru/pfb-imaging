@@ -2510,18 +2510,27 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   to half the logical cores *per worker*, so `--nworkers 8` oversubscribed eightfold. With
   `--nworkers` gone, nothing would bound pass 2's memory, which grows with `nband` (~24-34
   GiB per 8748² image here).
-- **Decision:** `pfb imager` takes `--ncpu` (the core budget, by default every logical core)
-  and `--mem-limit` (GiB, by default 80% of the memory available at start-up), and drops
-  `--nworkers`/`--nthreads`. `deconv`, `degrid` and `hci` keep theirs. Each pass shares the
-  budgets out afresh (`utils/memplan.plan_pass`):
+- **Decision:** `pfb imager` takes `--ncpu` (the core budget, by default every logical core
+  the process may use) and `--mem-limit` (GiB, by default 80% of the memory available at
+  start-up), and drops `--nworkers`/`--nthreads`. `deconv`, `degrid` and `hci` keep theirs.
+  The defaults honour the process's CPU affinity and any cgroup CPU quota and memory limit
+  (`memplan.available_cpus`/`available_memory`): psutil reports the host's, which would
+  overcommit a SLURM job, a container or a `taskset` run. Each pass shares the budgets out
+  afresh (`utils/memplan.plan_pass`):
   - pass 1 runs `P1_THREADS = 2` threads per task and `ncpu // 2` tasks at once;
-  - pass 2 runs at most `nband` images at once, with `ncpu // n` threads each.
+  - pass 2 runs as many images at once as the budgets allow (at most one per image, and
+    at most `ncpu`), with `ncpu // n` threads each. It was capped at `nband`, which
+    serialised time-resolved runs (`--no-concat-row`: nband × ntime images); the cap was
+    lifted in the review of PR #424.
 
   Every task claims its threads as Ray CPUs and its estimated peak RSS as Ray `memory`
   (`.options(num_cpus=..., memory=...)`). The local cluster is started with
   `_memory=budget`, so Ray itself keeps each pass within both budgets, per node. The budgets
-  are what the cluster has *free* at the start of the run. No claim exceeds the largest
-  node's CPUs. Pass 2 is submitted with its own `runtime_env` (its thread counts), so Ray
+  are what the cluster has *free* at the start of the run, and a run with no CPU or memory
+  free is refused. No claim exceeds the largest node's CPUs, and a task larger than the
+  largest node's memory is refused: Ray would leave it pending forever. Each task caps
+  numba's threads at its claim (`set_numba_threads`), since environment variables cannot
+  resize numba's pool once it has started. Pass 2 is submitted with its own `runtime_env` (its thread counts), so Ray
   starts fresh workers for it rather than reusing pass 1's. The local cluster runs with Ray's
   `num_workers_soft_limit` at 0 (`init_ray(reap_idle_workers=True)`), so each worker is killed
   about a second after it goes idle. The cluster is never rescaled between the passes.
@@ -2547,8 +2556,10 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
 
   The estimates (`pass1_task_bytes`, `pass2_image_bytes`) are computed from shapes alone,
   from terms that follow the allocations alive at each task's peak, with constants
-  measured with memray. These are pass 1's loaded bytes (×3.49), its dense counts
-  accumulator counted whole, and a 1.6 GiB worker baseline; and, for pass 2, which holds one
+  measured with memray. These are pass 1's loaded bytes (×3.49), one further product
+  (complex visibilities and real weights) per output correlation beyond the first, its
+  dense counts accumulator (one per output correlation) counted whole, and a 1.6 GiB
+  worker baseline; and, for pass 2, which holds one
   partition at a time (PR #423), the larger of its concatenate and PSF-grid phases, with
   ducc's grid at 45 B per PSF pixel, the dense counts grid, 1.07 × the transferred model
   (cached per worker) and a 1.9 GiB baseline. `MARGIN = 1.12` covers every task measured
@@ -2556,7 +2567,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   model or none, three image sizes).
 - **Consequences:**
   - Too small a `--mem-limit` is refused before pass 1 if even an empty image cannot fit,
-    and before pass 2 against the measured piece sizes.
+    and before pass 2 against the measured piece sizes. A pass-1 refusal comes before the
+    previous scratch is deleted (#354).
+  - The per-correlation product term is code-derived, not measured: every memray
+    measurement was Stokes I. It matches what `stokes_vis` holds at `weight_data`, where
+    the loaded columns, their casts and one product per output correlation are alive.
   - `--mem-limit` is refused with `--ray-address`: the cluster's own memory resource (`ray
     start --memory`) is the budget there.
   - The estimates are bounds, not predictions. The median overestimate is 1.00-1.41 in pass
@@ -2575,8 +2590,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     peaked at 561 GB against a 594 GiB budget. A worker with queued tasks never idles long
     enough to be reaped, so pass 1 does not churn (checked: same distinct workers, same
     time). Under `--ray-address` the cluster's own setting applies.
-- **Source:** #399; PR #423 (pass 2 one partition at a time); `utils/memplan.py`,
-  `tests/test_memplan.py`; measurements on com08 (ESO137-006), 2026-11-26/27.
+- **Source:** #399; PR #423 (pass 2 one partition at a time); PR #424 and its review;
+  `utils/memplan.py`, `tests/test_memplan.py`; measurements on com08 (ESO137-006),
+  2026-11-26/27, and on bob (the raw ESO137 MS, 377 GB RAM), 2026-11-29, where memory
+  capped pass 1 at 20 tasks and pass 2 at 6 images and every peak stayed within its
+  estimate.
 
 ## Known debt
 

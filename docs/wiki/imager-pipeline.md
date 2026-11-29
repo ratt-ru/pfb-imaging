@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-11-27T21:00:00Z
-last_verified_commit: 076879d
+timestamp: 2026-11-29T11:00:00Z
+last_verified_commit: b9073e4
 ---
 
 # MSv4 DataTree imager pipeline
@@ -245,10 +245,10 @@ without it.
    so workers write concurrently without contention.
 
 **How many tasks run at once** is decided per pass from `--ncpu` and `--mem-limit` (D68). Pass
-1 runs 2 threads per task and `ncpu // 2` tasks. Pass 2 runs at most `nband` images, sharing the
-cores between them, with fresh workers (its own `runtime_env`). Both are capped by what each
-task's estimated peak (`utils/memplan`) leaves room for in the memory budget, which Ray enforces
-through the tasks' `memory` claims.
+1 runs 2 threads per task and `ncpu // 2` tasks. Pass 2 runs as many images at once as the
+budgets allow, sharing the cores between them, with fresh workers (its own `runtime_env`).
+Both are capped by what each task's estimated peak (`utils/memplan`) leaves room for in the
+memory budget, which Ray enforces through the tasks' `memory` claims.
 
 ## `concat_row` semantics
 
