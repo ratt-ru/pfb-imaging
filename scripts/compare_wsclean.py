@@ -147,8 +147,7 @@ def parse_args():
     g.add_argument("--nx", type=int, default=462)
     g.add_argument("--ny", type=int, default=462)
     g.add_argument("--epsilon", type=float, default=1e-5, help="pfb --epsilon / wsclean -wgridder-accuracy")
-    g.add_argument("--nthreads", type=int, default=8, help="pfb --nthreads / wsclean -j")
-    g.add_argument("--nworkers", type=int, default=1, help="pfb --nworkers (no wsclean equivalent)")
+    g.add_argument("--nthreads", type=int, default=8, help="pfb --ncpu (its core budget) / wsclean -j")
     g.add_argument(
         "--psf-oversize",
         type=float,
@@ -472,9 +471,7 @@ def pfb_cmd(a, prefix):
         str(a.nx),
         "--ny",
         str(a.ny),
-        "--nworkers",
-        str(a.nworkers),
-        "--nthreads",
+        "--ncpu",
         str(a.nthreads),
         "--wgt-mode",
         a.wgt_mode,

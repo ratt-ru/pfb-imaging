@@ -220,13 +220,22 @@ In `pfb hci`, the sun can be imaged by setting `--target sun --suffix sun`;
 
 ## Parallelism settings
 
-Two settings control parallelism:
+`pfb imager` takes two budgets and shares them out afresh in each of its passes:
+
+- `--ncpu` is the core budget: how many cores the imager may use in all.
+  It defaults to the logical CPUs the process may use, respecting `taskset`, SLURM and container limits.
+- `--mem-limit` is the memory budget in GiB.
+  It defaults to 80% of the available memory, within any cgroup limit.
+
+Each pass works out how many tasks to run at once, and with how many threads each, from per-task memory
+estimates. On an existing Ray cluster (`--ray-address`) the cluster's own CPU and memory resources are the
+budgets, and `--mem-limit` is refused.
+
+The other commands take two settings:
 
 - `--nworkers` controls how many chunks (usually imaging bands) are processed in parallel.
 - `--nthreads` specifies threads available to each worker (gridding, FFTs, wavelet transforms).
 
-By default a single worker is used for the smallest memory footprint and easy debugging.
-Set `--nworkers` larger than one to use multiple Dask workers for parallel chunk processing.
 The product of `--nworkers` and `--nthreads` should not exceed available resources.
 
 ## Weighting
