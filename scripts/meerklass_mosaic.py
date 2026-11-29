@@ -48,7 +48,7 @@ def parse_args():
     p.add_argument("--field-of-view", type=float, default=2.0, help="deg")
     p.add_argument("--channels-per-image", type=int, default=-1)
     p.add_argument("--robustness", type=float, default=None)
-    p.add_argument("--nthreads", type=int, default=8)
+    p.add_argument("--ncpu", type=int, default=8, help="pfb imager core budget")
     p.add_argument("--outdir", required=True)
     p.add_argument("--skip-singles", action="store_true", help="Reuse existing single-field runs in outdir")
     p.add_argument(
@@ -75,8 +75,7 @@ def run_imager(ms_list, outname, args):
         fits_mfs=True,
         fits_cubes=False,
         overwrite=True,
-        nworkers=1,
-        nthreads=args.nthreads,
+        ncpu=args.ncpu,
     )
 
 

@@ -66,3 +66,33 @@ def test_no_reinit_when_already_initialized(monkeypatch):
     init_ray(nworkers=4)
 
     assert calls == []
+
+
+def test_local_cluster_gets_the_memory_budget_and_reaps_idle_workers(monkeypatch):
+    # the imager's memory budget is the local cluster's Ray memory resource, and
+    # idle pass-1 workers must not sit out pass 2 holding memory (#399)
+    calls = _patch_ray(monkeypatch)
+
+    init_ray(nworkers=4, memory=8 * 2**30, reap_idle_workers=True)
+
+    kwargs = calls[0]
+    assert kwargs["_memory"] == 8 * 2**30
+    assert kwargs["_system_config"] == {"num_workers_soft_limit": 0}
+
+
+def test_local_cluster_defaults_leave_memory_and_reaping_to_ray(monkeypatch):
+    calls = _patch_ray(monkeypatch)
+
+    init_ray(nworkers=4)
+
+    assert "_memory" not in calls[0]
+    assert "_system_config" not in calls[0]
+
+
+def test_existing_cluster_address_drops_memory_and_reaping(monkeypatch):
+    calls = _patch_ray(monkeypatch)
+
+    init_ray(nworkers=4, ray_address="10.0.0.1:6379", memory=8 * 2**30, reap_idle_workers=True)
+
+    assert "_memory" not in calls[0]
+    assert "_system_config" not in calls[0]
