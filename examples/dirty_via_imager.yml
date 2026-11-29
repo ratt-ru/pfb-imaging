@@ -134,21 +134,16 @@ goimage:
       dtype: str
       info:
         Model to start from
-    nworkers:
+    ncpu:
       dtype: int
-      default: 8
       info:
-        Number of workers.
-        This controls the level of horizontal scaling.
-        More workers mean a larger memory footprint.
-        Set to the expected number of imaging bands if unsure.
-    nthreads:
-      dtype: int
-      default: 8
+        Core budget, shared out afresh by each imager pass.
+        Defaults to the logical CPUs the imager may use.
+    mem-limit:
+      dtype: float
       info:
-        Number of threads per worker.
-        This controls the degree of vertical parallelism.
-        The total number of threads used during imaging will be nworkers * nthreads.
+        Memory budget in GiB, shared out afresh by each imager pass.
+        Defaults to 80% of the available memory.
     product:
       default: I
       aliases: ['*.product']
@@ -167,8 +162,8 @@ goimage:
       params:
         ms: =recipe.ms
         gain-table: =IFSET(recipe.gains)
-        nthreads: =recipe.nthreads
-        nworkers: =recipe.nworkers
+        ncpu: =IFSET(recipe.ncpu)
+        mem-limit: =IFSET(recipe.mem-limit)
         data-column: =recipe.data-column
         weight-column: =IFSET(recipe.weight-column)
         sigma-column: =IFSET(recipe.sigma-column)

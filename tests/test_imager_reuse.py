@@ -86,6 +86,11 @@ def test_an_existing_dt_is_refused_before_pass_1(ms_name, tmp_path, monkeypatch)
 
 def _no_pass1(monkeypatch):
     class _Refuse:
+        # pass 1 submits through .options(num_cpus=, memory=).remote(...) (D68)
+        @classmethod
+        def options(cls, **kw):
+            return cls
+
         @staticmethod
         def remote(*a, **kw):
             raise AssertionError("pass 1 ran")
