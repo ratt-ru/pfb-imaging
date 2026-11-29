@@ -46,7 +46,6 @@ full = [
     # Floor moves to >=0.1 once 0.1.0 is on PyPI.
     "pfb-model-spec[full]>=0.1.0,<0.2",
     "codex-africanus[dask,scipy,astropy] >= 0.4.4",
-    "reproject",
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
     "numba",
@@ -71,7 +70,7 @@ full = [
     "regions>=0.12 ; python_version >= '3.11'",
     "psutil>=5.9.8",
     # Not imported by pfb: a security floor on a transitive dependency
-    # (scikit-image, reproject, imageio), raised by dependabot in #230.
+    # (scikit-image, imageio), raised by dependabot in #230.
     "pillow>=12.2.0",
     # meerkat-beams WITHOUT its [full] extra, plus the deps pfb's imports from
     # it actually need. meerkat_beams.utils.BeamWizard uses
