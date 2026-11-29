@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -11,6 +12,7 @@ from astropy import units
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
+from meerkat_beams.cache import bds_path, input_zarr_path
 from meerkat_beams.utils import BeamWizard
 from numpy.testing import assert_allclose
 
@@ -430,20 +432,33 @@ def test_beam_for_band_places_the_beam_about_pointing_and_target(grid_dtype, tar
     assert_allclose(got[0], want, rtol=0, atol=1e-9 if grid_dtype == np.float64 else 1e-6)
 
 
-def test_hci_wizard_has_no_default_pointing():
+@pytest.fixture
+def l_band_wizard():
+    """The hci wizard on the real L-band cube, or a skip where it cannot be fetched.
+
+    The cube downloads through gdown, which only meerkat-beams' [full] extra
+    installs, and pfb's full-only legs do not carry it (the [casacore] extra does).
+    """
+    staged = bds_path("L").exists() or input_zarr_path("L").exists()
+    if not staged and find_spec("gdown") is None:
+        pytest.skip("the L-band beam is not staged and gdown (meerkat-beams[full]) is not installed")
+    return hci_beam_wizard("L")
+
+
+def test_hci_wizard_has_no_default_pointing(l_band_wizard):
     """The hci wizard is BDS-only, so a call that forgets the pointing raises (#402, #417)."""
-    bw = hci_beam_wizard("L")
+    bw = l_band_wizard
     with pytest.raises(RuntimeError, match="pointing_centre"):
         bw.pointing_centre
 
 
-def test_injection_gain_follows_the_snapshot_pointing():
+def test_injection_gain_follows_the_snapshot_pointing(l_band_wizard):
     """On the real L-band beam, the injection gain is taken about the chunk's pointing (#417).
 
     A source on the pointing sees the peak of the power beam; the same source
     half a degree off a moved pointing sees less, by the beam's own value there.
     """
-    bw = hci_beam_wizard("L")
+    bw = l_band_wizard
     utime = Time("2024-01-01T00:00:00").mjd * 86400 + np.array([0.0, 600.0])
     freq = np.array([1.2e9])
     ra, dec = 45.0, -30.0
