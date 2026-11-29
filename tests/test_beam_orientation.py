@@ -23,9 +23,8 @@ from ducc0.wgridder import vis2dirty
 from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
-from pfb_imaging.utils.beam import BeamReprojection
+from pfb_imaging.utils.beam import BeamReprojection, beam_on_image_grid
 from pfb_imaging.utils.misc import fitcleanbeam
-from pfb_imaging.utils.stokes2vis import beam_on_image_grid
 
 pmp = pytest.mark.parametrize
 

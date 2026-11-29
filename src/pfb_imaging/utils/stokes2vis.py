@@ -10,14 +10,13 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 from katbeam import JimBeam
-from meerkat_beams.utils import BeamWizard, beam_on_grid
-from pfb_model_spec.utils.degrid import pixel_lm
+from meerkat_beams.utils import BeamWizard
 from rarg_python_patterns.multiton import Multiton
 from scipy.constants import c as lightspeed
 
 from pfb_imaging import pfb_version, set_numba_threads
 from pfb_imaging.operators.gridder import wgridder_conventions
-from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid
+from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid, beam_on_image_grid
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
@@ -129,61 +128,6 @@ def integration_edges(time: np.ndarray, interval: np.ndarray) -> tuple[float, fl
     if not np.isfinite(lo).any():
         return float(np.nanmin(time)), float(np.nanmax(time))
     return float(np.nanmin(lo)), float(np.nanmax(hi))
-
-
-def beam_on_image_grid(
-    beam_small: np.ndarray,
-    l_beam: np.ndarray,
-    m_beam: np.ndarray,
-    radec: np.ndarray,
-    radec_grid: np.ndarray,
-    cell_rad: float,
-    nx: int,
-    ny: int,
-    l0: float = 0.0,
-    m0: float = 0.0,
-    nthreads: int = 1,
-) -> np.ndarray:
-    """Place a field-centred beam onto the (Y, X) output image grid.
-
-    One path for every partition: each pixel's sky ``(l, m)`` under the
-    wgridder conventions (East at low x, North at high y; the same ``pixel_lm``
-    degrid evaluates its beam on, #355) is rotated from the image tangent point
-    to the field's pointing and bilinearly interpolated in ``beam_small``
-    (meerkat-beams ``beam_on_grid``). A pixel outside the small grid is 0; the
-    driver sizes the grid to cover every image within ``--max-field-of-view``,
-    less what the beam cube cannot reach (``field_beam_axis``, D66).
-
-    Args:
-        beam_small: `(ncorr, m_beam.size, l_beam.size)` (Y, X)-ordered maps
-            centred on the field's pointing.
-        l_beam: 1D l of the beam columns (deg, East positive), uniform.
-        m_beam: 1D m of the beam rows (deg, North positive), uniform.
-        radec: The field's pointing centre (rad).
-        radec_grid: The image tangent point (rad).
-        cell_rad: Image cell size (rad).
-        nx: Image pixels along x.
-        ny: Image pixels along y.
-        l0: Image-centre offset from the tangent point (rad).
-        m0: Image-centre offset from the tangent point (rad).
-        nthreads: Threads over output rows.
-
-    Returns:
-        `(ncorr, ny, nx)` float64 beam on the image grid, without the n-term.
-    """
-    flip_u, flip_v, _, x0, y0 = wgridder_conventions(l0, m0)
-    geom = {"nx": nx, "ny": ny, "cell_rad": cell_rad, "x0": x0, "y0": y0, "flip_u": flip_u, "flip_v": flip_v}
-    l_px, m_px = pixel_lm(geom)
-    return beam_on_grid(
-        np.asarray(beam_small, dtype=np.float64),
-        l_beam,
-        m_beam,
-        SkyCoord(ra=radec[0] * u.rad, dec=radec[1] * u.rad),
-        SkyCoord(ra=radec_grid[0] * u.rad, dec=radec_grid[1] * u.rad),
-        np.rad2deg(l_px),
-        np.rad2deg(m_px),
-        nthreads=nthreads,
-    )
 
 
 def partition_beam(

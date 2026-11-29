@@ -6,8 +6,8 @@ from numpy.testing import assert_allclose
 from pfb_model_spec.utils.degrid import pixel_lm
 
 from pfb_imaging.operators.gridder import wgridder_conventions
-from pfb_imaging.utils.beam import BeamReprojection
-from pfb_imaging.utils.stokes2vis import beam_on_image_grid, integration_edges, real_beam_maps
+from pfb_imaging.utils.beam import BeamReprojection, beam_on_image_grid
+from pfb_imaging.utils.stokes2vis import integration_edges, real_beam_maps
 
 
 def test_real_maps_pass_through_with_zero_ratio():

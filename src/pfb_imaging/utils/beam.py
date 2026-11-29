@@ -1,8 +1,14 @@
 import numpy as np
+from astropy import units as u
+from astropy.coordinates import SkyCoord
 from astropy.wcs import WCS
+from meerkat_beams.utils import beam_on_grid
+from pfb_model_spec.utils.degrid import pixel_lm
 from reproject.array_utils import map_coordinates
 from reproject.wcs_utils import pixel_to_pixel_with_roundtrip
 from scipy.constants import c as lightspeed
+
+from pfb_imaging.operators.gridder import wgridder_conventions
 
 # meerkat-beams merges parallactic angles that agree to within this many degrees
 # before rotation-averaging (landmanbester/meerkat-beams#39). Within 1 deg of the
@@ -48,6 +54,62 @@ def beam_grid(max_freq: float, dish_diameter: float, radius_deg: float, tol: flo
     cell = np.rad2deg(np.sqrt(tol) * lightspeed / max_freq / dish_diameter)
     half = int(np.ceil(radius_deg / cell)) + 1
     return np.arange(-half, half + 1) * cell
+
+
+def beam_on_image_grid(
+    beam_small: np.ndarray,
+    l_beam: np.ndarray,
+    m_beam: np.ndarray,
+    radec: np.ndarray,
+    radec_grid: np.ndarray,
+    cell_rad: float,
+    nx: int,
+    ny: int,
+    l0: float = 0.0,
+    m0: float = 0.0,
+    nthreads: int = 1,
+) -> np.ndarray:
+    """Place a pointing-centred beam onto the (Y, X) output image grid.
+
+    One path for every imager partition and every hci image: each pixel's sky ``(l, m)`` under the
+    wgridder conventions (East at low x, North at high y; the same ``pixel_lm``
+    degrid evaluates its beam on, #355) is rotated from the image tangent point
+    to the field's pointing and bilinearly interpolated in ``beam_small``
+    (meerkat-beams ``beam_on_grid``). A pixel outside the small grid is 0; the
+    imager driver sizes the grid to cover every image within ``--max-field-of-view``,
+    less what the beam cube cannot reach (``field_beam_axis``, D66), and hci uses
+    the BDS's own grid.
+
+    Args:
+        beam_small: `(ncorr, m_beam.size, l_beam.size)` (Y, X)-ordered maps
+            centred on the field's pointing.
+        l_beam: 1D l of the beam columns (deg, East positive), uniform.
+        m_beam: 1D m of the beam rows (deg, North positive), uniform.
+        radec: The field's pointing centre (rad).
+        radec_grid: The image tangent point (rad).
+        cell_rad: Image cell size (rad).
+        nx: Image pixels along x.
+        ny: Image pixels along y.
+        l0: Image-centre offset from the tangent point (rad).
+        m0: Image-centre offset from the tangent point (rad).
+        nthreads: Threads over output rows.
+
+    Returns:
+        `(ncorr, ny, nx)` float64 beam on the image grid, without the n-term.
+    """
+    flip_u, flip_v, _, x0, y0 = wgridder_conventions(l0, m0)
+    geom = {"nx": nx, "ny": ny, "cell_rad": cell_rad, "x0": x0, "y0": y0, "flip_u": flip_u, "flip_v": flip_v}
+    l_px, m_px = pixel_lm(geom)
+    return beam_on_grid(
+        np.asarray(beam_small, dtype=np.float64),
+        l_beam,
+        m_beam,
+        SkyCoord(ra=radec[0] * u.rad, dec=radec[1] * u.rad),
+        SkyCoord(ra=radec_grid[0] * u.rad, dec=radec_grid[1] * u.rad),
+        np.rad2deg(l_px),
+        np.rad2deg(m_px),
+        nthreads=nthreads,
+    )
 
 
 class BeamReprojection:
