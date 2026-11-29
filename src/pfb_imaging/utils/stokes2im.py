@@ -449,7 +449,7 @@ def image_item(
 
             # apply beam in original frame
             if beam_model_given:
-                dspec *= beam_gain_for_source(beam_model, ra, dec, product, utime, time, freq, pointing=radec)
+                dspec *= beam_gain_for_source(beam_model, ra, dec, product, utime, time, freq, radec)
 
             if phase_dir is not None:
                 phase = -w_diff
@@ -531,17 +531,21 @@ def image_item(
         psf_visb = psf_vis[:, fi:ff]
 
         # get beam for subband
+        # the wgridder centre offset is (-l0, -m0) (wgridder_conventions)
         pbeamb = beam_for_band(
             beam_model,
             utime,
             product,
             real_type,
-            np.mean(freqb, keepdims=True),
+            np.mean(freqb),
             radec,
             radec_new,
-            cell_deg,
+            cell_rad,
             nx,
             ny,
+            l0=-x0,
+            m0=-y0,
+            nthreads=cfg.nthreads,
         )
         tick("beam")
 
