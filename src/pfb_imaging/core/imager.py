@@ -17,7 +17,7 @@ from pfb_model_spec.utils.spec import open_mds
 from rarg_python_patterns.multiton import Multiton
 from scipy.constants import c as lightspeed
 
-from pfb_imaging import init_ray, pfb_version, set_envs, setup_ray_worker, thread_env
+from pfb_imaging import init_ray, pfb_version, set_envs, set_numba_threads, setup_ray_worker, thread_env
 from pfb_imaging.operators.gridder import grid_partition, wgridder_conventions
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.baselines import (
@@ -409,8 +409,13 @@ def _check_prediction(what, where, got, predicted, rtol):
 @ray.remote
 def _grid_image(*args, **kwargs):
     """Ray entry point for :func:`_grid_image_body` (opt-in profiling, see memprof)."""
+    set_numba_threads(kwargs.get("nthreads", 1))
     with profile_task("grid_image") as clock:
-        res = _grid_image_body(*args, **kwargs)
+        try:
+            res = _grid_image_body(*args, **kwargs)
+        finally:
+            # also on failure: loaded xarray objects sit in reference cycles (see safe_stokes_vis)
+            gc.collect()
     res["mem"].update(clock)
     return res
 

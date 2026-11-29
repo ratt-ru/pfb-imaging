@@ -15,7 +15,7 @@ from pfb_model_spec.utils.degrid import pixel_lm
 from rarg_python_patterns.multiton import Multiton
 from scipy.constants import c as lightspeed
 
-from pfb_imaging import pfb_version
+from pfb_imaging import pfb_version, set_numba_threads
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid
 from pfb_imaging.utils.memprof import profile_task, task_memory
@@ -62,6 +62,7 @@ def safe_stokes_vis(*args, **kwargs):
     # each completed task would otherwise leave its fully loaded node behind
     # until a rare gen-2 GC. Ray workers run many tasks sequentially, ramping
     # RSS by ~a node per task (observed >100 GB/worker OOM); collect on exit.
+    set_numba_threads(kwargs.get("nthreads", 1))
     with profile_task("stokes_vis") as clock:
         try:
             ret = stokes_vis(*args, **kwargs)

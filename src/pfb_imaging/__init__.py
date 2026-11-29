@@ -147,6 +147,25 @@ def thread_env(nthreads, ncpu=None):
     }
 
 
+def set_numba_threads(nthreads):
+    """Cap numba's parallel threads at ``nthreads`` for the calling thread.
+
+    Environment variables cannot do this in a Ray worker: numba fixes its pool
+    size at import, and ``NUMBA_NUM_THREADS`` may not change once the pool has
+    started. A Ray task claiming ``nthreads`` CPUs calls this first, so its
+    ``prange`` kernels (the counts accumulation and weighting) stay within the
+    claim (#399 review). ``numba.set_num_threads`` is thread-local, so it is
+    called from the thread that runs the kernels.
+
+    Args:
+        nthreads: threads the task claimed.
+    """
+    # deferred: optional heavy runtime (numba); this module is imported by the lightweight CLI install
+    import numba
+
+    numba.set_num_threads(max(1, min(int(nthreads), numba.config.NUMBA_NUM_THREADS)))
+
+
 def set_envs(nthreads, ncpu, log=None):
     # these seem to have more sensible defaults
     # Note - do not set NUMBA_NUM_THREADS here.
