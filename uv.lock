@@ -2536,7 +2536,7 @@ wheels = [
 [[package]]
 name = "meerkat-beams"
 version = "0.3.0"
-source = { git = "https://github.com/landmanbester/meerkat-beams?branch=flip_y#16b1a60f610f6b09e6084d39f1c7006c5e9c79a7" }
+source = { git = "https://github.com/landmanbester/meerkat-beams?rev=e00f51f25f3a269598675f74b079c97ffa4db29f#e00f51f25f3a269598675f74b079c97ffa4db29f" }
 dependencies = [
     { name = "hip-cargo", marker = "python_full_version >= '3.11'" },
 ]
@@ -3656,6 +3656,7 @@ all = [
     { name = "katpoint", marker = "python_full_version >= '3.11'" },
     { name = "meerkat-beams", extra = ["full"], marker = "python_full_version >= '3.11'" },
     { name = "msv4-utils", marker = "python_full_version >= '3.11'" },
+    { name = "numba" },
     { name = "numexpr" },
     { name = "pfb-model-spec", extra = ["full"] },
     { name = "pillow" },
@@ -3699,6 +3700,7 @@ full = [
     { name = "katpoint", marker = "python_full_version >= '3.11'" },
     { name = "meerkat-beams", marker = "python_full_version >= '3.11'" },
     { name = "msv4-utils", marker = "python_full_version >= '3.11'" },
+    { name = "numba" },
     { name = "numexpr" },
     { name = "pfb-model-spec", extra = ["full"] },
     { name = "pillow" },
@@ -3756,9 +3758,10 @@ requires-dist = [
     { name = "jax", extras = ["cpu"], marker = "extra == 'full'", specifier = ">=0.4.31" },
     { name = "katbeam", marker = "extra == 'full'", specifier = ">=0.1" },
     { name = "katpoint", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = "<1" },
-    { name = "meerkat-beams", marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/landmanbester/meerkat-beams?branch=flip_y" },
-    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'all'", git = "https://github.com/landmanbester/meerkat-beams?branch=flip_y" },
+    { name = "meerkat-beams", marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/landmanbester/meerkat-beams?rev=e00f51f25f3a269598675f74b079c97ffa4db29f" },
+    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'all'", git = "https://github.com/landmanbester/meerkat-beams?rev=e00f51f25f3a269598675f74b079c97ffa4db29f" },
     { name = "msv4-utils", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.0.3" },
+    { name = "numba", marker = "extra == 'full'" },
     { name = "numexpr", marker = "extra == 'full'", specifier = ">=2.10.1" },
     { name = "pfb-imaging", extras = ["casacore"], marker = "extra == 'all'" },
     { name = "pfb-imaging", extras = ["full"], marker = "extra == 'all'" },

@@ -47,6 +47,9 @@ full = [
     "pfb-model-spec[full]>=0.1.0,<0.2",
     "codex-africanus[dask,scipy,astropy] >= 0.4.4",
     "reproject",
+    # imported directly across src/ and by meerkat-beams' beam_on_grid; it
+    # used to arrive only transitively
+    "numba",
     "ray[default,serve]>=2.55.0",
     "radiomesh>=0.1.2 ; python_version >= '3.11'",
     "rarg-numba-patterns>=0.0.1",
@@ -70,11 +73,11 @@ full = [
     # Not imported by pfb: a security floor on a transitive dependency
     # (scikit-image, reproject, imageio), raised by dependabot in #230.
     "pillow>=12.2.0",
-    # meerkat-beams WITHOUT its [full] extra, plus the deps its BeamWizard
-    # actually needs. meerkat_beams.utils.BeamWizard -- the only thing pfb
-    # imports from it -- uses astropy/numpy/scipy/xarray/numcodecs/zarr. The
-    # [full] extra adds its CLI converters' dependencies (matplotlib,
-    # xarray-fits, ...), which pfb never imports; [all] still pulls it.
+    # meerkat-beams WITHOUT its [full] extra, plus the deps pfb's imports from
+    # it actually need. meerkat_beams.utils.BeamWizard uses
+    # astropy/numpy/scipy/xarray/numcodecs/zarr, and beam_on_grid numba
+    # (declared above). The [full] extra adds its CLI converters' dependencies
+    # (matplotlib, xarray-fits, ...), which pfb never imports; [all] still pulls it.
     # >=0.2.0: get_rotation_averaged_beam/partition_mueller take nthreads and
     # pa_tolerance (landmanbester/meerkat-beams#40), which pass 1 and degrid pass.
     # >=0.3.0: lambda/D frequency extrapolation for band-edge beams
@@ -247,12 +250,16 @@ dev = [
 [tool.uv]
 prerelease="allow"
 
-# meerkat-beams' flip_y branch until 0.4.0 is released: main's beam_on_grid
-# (landmanbester/meerkat-beams#60) and set_pointing_centre /
-# partition_mueller(pointing_centre=...) renames (#58), plus the interim
-# vertical flip of the beam patterns (BeamWizard.flip_y). uv.lock pins the
-# branch's commit; `uv lock --upgrade-package meerkat-beams` follows it. Only uv reads this
-# table, so a wheel built with it in place still says >=0.3.0 and breaks on
-# the renames: do not release pfb-imaging until it is replaced by >=0.4.0.
+# meerkat-beams from git until 0.4.0 is released: main's beam_on_grid
+# (landmanbester/meerkat-beams#60), the set_pointing_centre /
+# partition_mueller(pointing_centre=...) renames (#58), the interim vertical
+# flip of the beam patterns (BeamWizard.flip_y), and the per-call
+# get_time_variable_beamgain(pointing_centre=...) hci's transient injection
+# needs (#64). Pinned by rev, not branch: #64 is based on flip_y, whereas
+# meerkat-beams main pins hip-cargo to its git main, whose 0.5.0 generator
+# breaks tests/test_roundtrip.py here until pfb's cli/ is regenerated with it.
+# Only uv reads this table, so a wheel built with it in place still says
+# >=0.3.0 and breaks on the renames: do not release pfb-imaging until it is
+# replaced by >=0.4.0.
 [tool.uv.sources]
-meerkat-beams = { git = "https://github.com/landmanbester/meerkat-beams", branch = "flip_y" }
+meerkat-beams = { git = "https://github.com/landmanbester/meerkat-beams", rev = "e00f51f25f3a269598675f74b079c97ffa4db29f" }
