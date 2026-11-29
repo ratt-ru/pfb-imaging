@@ -252,13 +252,15 @@ prerelease="allow"
 # meerkat-beams from git until 0.4.0 is released: main's beam_on_grid
 # (landmanbester/meerkat-beams#60), the set_pointing_centre /
 # partition_mueller(pointing_centre=...) renames (#58), the interim vertical
-# flip of the beam patterns (BeamWizard.flip_y), and the per-call
+# flip of the beam patterns (BeamWizard.flip_y), and #64: the per-call
 # get_time_variable_beamgain(pointing_centre=...) hci's transient injection
-# needs (#64). Pinned by rev, not branch: #64 is based on flip_y, whereas
-# meerkat-beams main pins hip-cargo to its git main, whose 0.5.0 generator
-# breaks tests/test_roundtrip.py here until pfb's cli/ is regenerated with it.
+# needs, with flip_y applied to that point gain too. Pinned by rev on
+# meerkat-beams' pin/pfb-417 branch (#64's commits without its merge of main):
+# main pins hip-cargo to its git main, uv carries that pin into this lock, and
+# its 0.5.0 generator breaks tests/test_roundtrip.py here until pfb's cli/ is
+# regenerated with it.
 # Only uv reads this table, so a wheel built with it in place still says
 # >=0.3.0 and breaks on the renames: do not release pfb-imaging until it is
 # replaced by >=0.4.0.
 [tool.uv.sources]
-meerkat-beams = { git = "https://github.com/landmanbester/meerkat-beams", rev = "e00f51f25f3a269598675f74b079c97ffa4db29f" }
+meerkat-beams = { git = "https://github.com/landmanbester/meerkat-beams", rev = "ffd28979893fd3278f533cde809817317d398c6b" }
