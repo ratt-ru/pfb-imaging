@@ -47,7 +47,7 @@ Homepage = "https://github.com/ratt-ru/pfb-imaging"
 # python_version >= '3.11' (joined with `and` to any other marker). On 3.10,
 # `pip install pfb-imaging[full]` then installs exactly the lightweight install
 # and every command falls back to the container, rather than running natively
-# on a partial stack. tests/test_optional_extras.py fails on a line without it.
+# on a partial stack. tests/test_extras.py fails on a line without it.
 full = [
     "katbeam>=0.1 ; python_version >= '3.11'",
     # spec 0.1 holds for every 0.1.x release; a breaking spec change bumps the minor.

@@ -2689,7 +2689,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     container fallback.
   - Requirements added to an extra must carry the marker.
 - **Source:** `pyproject.toml` (`[project.optional-dependencies]`),
-  `tests/test_optional_extras.py::test_no_extra_installs_anything_on_python_310`,
+  `tests/test_extras.py::test_no_extra_installs_anything_on_python_310`,
   `tests/test_optional_extras.py::test_options_declare_the_casacore_extra`,
   `tests/test_imager.py::test_rephasing_without_casacore_names_the_extra_before_ray`,
   `src/pfb_imaging/cli/imager.py`, `src/pfb_imaging/cli/hci.py`,

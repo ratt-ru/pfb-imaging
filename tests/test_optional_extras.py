@@ -10,8 +10,9 @@ depends on:
    way to silently re-break an arm install;
 2. the threading layer numba is handed matches what is installed.
 
-A third guard pins that no extra installs anything on Python 3.10, which gets
-the lightweight install only.
+A third guard pins which options declare the casacore extra in their cab
+metadata. That no extra installs anything on Python 3.10 is hip-cargo's
+template test, ``tests/test_extras.py``.
 
 None needs the optional packages installed, so all run everywhere.
 """
@@ -21,10 +22,7 @@ import platform
 from pathlib import Path
 
 import pytest
-import tomllib
 import yaml
-from packaging.markers import default_environment
-from packaging.requirements import Requirement
 
 import pfb_imaging
 
@@ -108,37 +106,6 @@ def _reachable_optional_imports(entry):
             elif root == "pfb_imaging":
                 stack.append((imported, chain + [imported]))
     return violations
-
-
-@pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
-def test_no_extra_installs_anything_on_python_310(machine):
-    """Every requirement of every extra is marked off Python 3.10 (#404).
-
-    3.10 gets the lightweight install only, and packaging has no per-extra
-    Python requirement, so each line carries ``python_version >= '3.11'``. A
-    line without it gives a 3.10 ``[full]`` install a partial stack, on which
-    some commands import and run natively and then fail part-way, instead of
-    falling back to the container.
-    """
-    extras = tomllib.loads((SRC.parent / "pyproject.toml").read_text())["project"]["optional-dependencies"]
-    env = {
-        **default_environment(),
-        "python_version": "3.10",
-        "python_full_version": "3.10.0",
-        "platform_machine": machine,
-        "sys_platform": "linux",
-        "platform_system": "Linux",
-    }
-    leaks = [
-        f"[{name}] {req}"
-        for name, reqs in extras.items()
-        for req in reqs
-        if (marker := Requirement(req).marker) is None or marker.evaluate(env)
-    ]
-    assert not leaks, (
-        "these extra requirements would install on Python 3.10; add python_version >= '3.11' "
-        "to each (joined with `and` to any other marker):\n  " + "\n  ".join(leaks)
-    )
 
 
 # The options whose use needs the casacore extra, as each command's cab declares
