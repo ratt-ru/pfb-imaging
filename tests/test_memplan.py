@@ -163,7 +163,9 @@ def test_memory_follows_any_cgroup_limit(tmp_path):
 
     host = psutil.virtual_memory().available
     root, proc = _cgroup_v2(tmp_path)
-    assert available_memory(root, proc) <= host
+    # with no cgroup limit this is the host's own figure, sampled again a moment
+    # later; on a busy runner it moves between the samples (by 200 KB on #426)
+    assert available_memory(root, proc) <= host + 256 * 2**20
     # a 2 GiB job with 1.5 GiB charged, 0.5 GiB of it reclaimable page cache
     root, proc = _cgroup_v2(
         tmp_path / "m",
