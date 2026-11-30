@@ -5209,17 +5209,18 @@ wheels = [
 
 [[package]]
 name = "python-casacore"
-version = "3.7.1"
+version = "3.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/24/93/2ccc937c1609d1ab051b6ca86b51983b94d79f9f097558ba11c9023d74e3/python_casacore-3.7.1.tar.gz", hash = "sha256:6c4e060cba73c0ab9d944eb4b6aa97f20c12b761e671587f313bfc59e3a775c3", size = 288525, upload-time = "2025-04-25T10:31:15.824Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/61/96bbc8e1c9751bc83a70a9e94154b9bff3633a56584c00c374dfb1591df1/python_casacore-3.8.1.tar.gz", hash = "sha256:757763cbf5bcb8e98b6809308de107bcb9b41982779b17f163ef20ca0ec18322", size = 288771, upload-time = "2026-06-26T08:19:05.304Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/99/53/6d16c1e7a92da0ead89c2d789b63d4bb69aeb37a4a0a3ef2feed54a8ecf1/python_casacore-3.7.1-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:1e5101fc6240b9283d4b7027c92125e6f267d507d77350101451fd7200e0645f", size = 46734093, upload-time = "2025-04-09T15:32:18.298Z" },
-    { url = "https://files.pythonhosted.org/packages/e5/60/1b6b300b8c67418962654fd56282a4e09e2141b4384ce5af0b27eda80c0e/python_casacore-3.7.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:5734c96278022600fe43d6b7488f045762ffb305bcca6779c8caf6f1a40b0555", size = 46733801, upload-time = "2025-04-09T15:32:22.556Z" },
-    { url = "https://files.pythonhosted.org/packages/e1/1d/39f81cba931f4d32d22fae231c776bbf28f4ca7ae61a12cd6836dd31b793/python_casacore-3.7.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:2805353e3f12d6c03c20267cfa6539b256c43f382ccb0f84436d99f36bd83520", size = 46739724, upload-time = "2025-04-09T15:32:26.599Z" },
-    { url = "https://files.pythonhosted.org/packages/25/d8/600714b9232740ee9d6607d52493278db19442df01d5aa7ffed2a67941bb/python_casacore-3.7.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:9f356b7f0e9a9dfb4a2d9e710586bada676a2f6c5fcf476e1f5fb6a86a01961a", size = 46739792, upload-time = "2025-04-29T18:04:19.019Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/17/de2b3e9d8e4871bdef21f189ed4ad4f80d9a6e41acb61ae5fd7a9bdf1ba2/python_casacore-3.8.1-cp310-cp310-manylinux_2_28_x86_64.whl", hash = "sha256:c436666d9b18a73724148684fe5e7f18a889c1a3eba9730e5c0bd19b632d6306", size = 45680474, upload-time = "2026-06-26T08:18:47.173Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/78/9e02da53633e558dfdb75ee8f8a5812a8a723fa1825940675ee958f381e2/python_casacore-3.8.1-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:e8472fb93848a90ebc89161e111804015481b08fd628e7df6d5262437b844b43", size = 45680290, upload-time = "2026-06-26T08:18:50.049Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/11/01382c28e51adba5dd14cafdfa5c081ddbaeb069fdb1ade3940aa7cc367e/python_casacore-3.8.1-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:9cb9cecb4cb821a70ce4258dec0f5b3d5088a66317afc0df201ff19ebd4d5da9", size = 45683411, upload-time = "2026-06-26T08:18:57.194Z" },
+    { url = "https://files.pythonhosted.org/packages/64/d9/e221b2b721b16d8c04d5741ed18f571c90cc0c8cb3ba7bc571bb3b5804d8/python_casacore-3.8.1-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:cbdf22d3329eb7f550c279872d7c5a23eb307298bec86063bccec4683b4da989", size = 45683464, upload-time = "2026-06-26T08:19:00.003Z" },
+    { url = "https://files.pythonhosted.org/packages/15/0c/748fe5d476f091468b52770e1126a6cfb854fb491c397f1169a102243960/python_casacore-3.8.1-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:bcfe0225a4a403ec72c0484d670ce573aa5172e192e80de8363f85ab98182bd2", size = 45687676, upload-time = "2026-06-26T08:19:02.854Z" },
 ]
 
 [[package]]
