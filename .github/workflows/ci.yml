@@ -224,7 +224,7 @@ jobs:
 
       - name: Install pfb-imaging
         if: env.SKIP_CHECKS != 'true'
-        run: uv sync ${{ matrix.extras }} --group dev --frozen
+        run: uv sync ${{ matrix.extras }} --group test --frozen
 
       - name: Run pfb-imaging
         if: env.SKIP_CHECKS != 'true'

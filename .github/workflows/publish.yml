@@ -117,7 +117,7 @@ jobs:
           echo "measures.directory: ~/measures" > ~/.casarc
 
       - name: Install pfb-imaging
-        run: uv sync --extra full --extra casacore --group dev --frozen
+        run: uv sync --extra full --extra casacore --group test --frozen
 
       - name: Run pfb-imaging
         run: uv run pfb --help

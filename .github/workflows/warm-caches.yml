@@ -78,7 +78,7 @@ jobs:
 
       - name: Install pfb-imaging
         if: env.SKIP_CHECKS != 'true'
-        run: uv sync --extra full --group dev --frozen
+        run: uv sync --extra full --group test --frozen
 
   casa-measures:
     name: Warm CASA measures

@@ -254,7 +254,7 @@ jobs:
           path: ~/.cache/uv
 
       - name: Install pfb-imaging
-        run: uv sync ${{ matrix.extras }} --group dev --frozen
+        run: uv sync ${{ matrix.extras }} --group test --frozen
 
       # `-m slow` overrides the `-m "not slow"` in pyproject's addopts (pytest
       # keeps a single value, last wins). The fast set is ci.yml's job; running

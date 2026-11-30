@@ -321,7 +321,7 @@ git clone https://github.com/ratt-ru/pfb-imaging.git
 cd pfb-imaging
 
 # Install dependencies with development tools (on aarch64: --extra full)
-uv sync --all-extras --group dev
+uv sync --all-extras --group test
 
 # Install pre-commit hooks (recommended)
 uv run pre-commit install --hook-type commit-msg

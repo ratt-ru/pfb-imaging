@@ -84,15 +84,17 @@ with that, each established by breaking it:
 
 `tests/test_band_pool.py` pins the reuse equivalence. Why each of these holds: **D44**.
 
-### Dependency groups: one `dev` group, `full` is the heavy axis
+### Dependency groups: `dev` and `test`, with the extras as the heavy axis
 
-There is a single `dev` dependency group (ruff, pre-commit, pytest, tbump, stimela — the
-former `test` group was folded into it; nothing ever installed one without the other).
-The distinction that *is* load-bearing is the `full` extra:
+Two groups, as in the hip-cargo template: `dev` is tooling (ruff, pre-commit, tbump, mypy,
+ipdb) and `test` is what the suite needs on top of an extra (pytest, pytest-timeout,
+pytest-cov, memray). `dev` is a uv default group, so every `uv sync` installs it and the
+test jobs get it too; the split keeps the test dependencies out of the Code Quality job.
+The distinction that is load-bearing is the extras:
 
 ```bash
-uv sync --group dev                 # lint/cab tooling only — the Code Quality job
-uv sync --all-extras --group dev   # + the full install and casacore — tests, and local work
+uv sync --group dev                  # lint/cab tooling only — the Code Quality job
+uv sync --all-extras --group test    # + the full install, casacore and pytest — tests, local work
 ```
 
 **Never put `pfb-imaging[full]` into the `dev` group.** `dev` is a uv default group, so
