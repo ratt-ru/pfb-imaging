@@ -324,7 +324,7 @@ cd pfb-imaging
 uv sync --all-extras --group test
 
 # Install pre-commit hooks (recommended)
-uv run pre-commit install --hook-type commit-msg
+uv run pre-commit install
 ```
 
 This will automatically run the hooks before each commit.
