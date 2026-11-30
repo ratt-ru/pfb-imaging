@@ -1,45 +1,85 @@
 name: Publish Container
 
 # Automatic after merge (:latest, which the cabs on main point at) and on
-# version tags (semver). A feature-branch image is opt-in, published only
-# when someone needs to test the branch through stimela before merge:
+# version tags. A feature-branch image is opt-in, published only when someone
+# needs to test the branch through stimela before merge: the maintainer runs
 #
 #   gh workflow run publish-container.yml --ref <branch>
 #
-# which tags the image with the branch name -- what the maintainer sets
-# `_container_image.py` to, by hand, on a branch that needs it. It used to build on every PR push (~11
-# runner-minutes each) for images nobody pulled. Deliberately not a PR-comment
-# command like /test-acceptance: that would build the PR head's Dockerfile
-# with this repo's packages:write token, handing it to a fork's code. A
-# dispatch runs only on branches in this repo and needs write access.
+# and sets `_container_image.py` to the branch tag by hand. It used to build on
+# every PR push (~11 runner-minutes each) for images nobody pulled. Deliberately
+# not a PR-comment command like /test-acceptance: that would build the PR
+# head's Dockerfile with this repo's packages:write token, handing it to a
+# fork's code.
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'v*.*.*'  # releases: tbump points CONTAINER_IMAGE and the cabs at :<version>
     branches:
       - main
+  # Feature branches are built on demand only, never on PR pushes:
+  #   gh workflow run publish-container.yml --ref <branch>
+  # The image is tagged with the branch name, slashes replaced by dashes (feat/x -> :feat-x).
+  # A dispatch runs only on branches in this repo and needs write access, so a
+  # fork's Dockerfile never builds with this repo's packages:write token.
   workflow_dispatch:
 
 # Cab generation is handled by pre-commit hooks locally.
-# This workflow only builds and pushes container images so users can test
-# hotfixes using stimela (which pulls images specified in cab definitions).
+# This workflow only builds and pushes container images (stimela and the
+# container fallback pull the image named in the cab definitions).
+
+# A later push to the same ref cancels an in-flight build, so :latest always comes
+# from the newest commit on main (the update-cabs bot commit supersedes the merge).
+# Release tags get their own group and are never cancelled by pushes to main.
+concurrency:
+  group: publish-container-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  # Build each architecture on its own native runner and push by digest; the
-  # `merge` job then stitches the digests into one multi-arch manifest.
+  # Tags, labels and annotations are computed once and shared, so each image's
+  # labels (version included) agree with the tags the manifest is published under.
+  meta:
+    name: Image metadata
+    runs-on: ubuntu-latest
+    outputs:
+      json: ${{ steps.meta.outputs.json }}
+      labels: ${{ steps.meta.outputs.labels }}
+      annotations: ${{ steps.meta.outputs.annotations }}
+    steps:
+      - name: Extract metadata for container
+        id: meta
+        uses: docker/metadata-action@v6
+        env:
+          # Annotations go on the manifest list; labels go in each image's config.
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            # For version tags: v0.2.0 -> 0.2.0, v0.2.0rc1 -> 0.2.0rc1
+            type=pep440,pattern={{version}}
+            type=pep440,pattern={{major}}.{{minor}}
+            # For a manual run on a feature branch: the sanitised branch name (feat/x -> feat-x)
+            type=ref,event=branch,enable=${{ github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+            # For main branch: use 'latest'
+            type=raw,value=latest,enable={{is_default_branch}}
+
+  # Build each architecture on its own native runner and push it by digest; the
+  # `merge` job stitches the digests into one multi-arch manifest under the real
+  # tags, so `docker pull <image>:latest` resolves to arm64 on Apple Silicon or a
+  # DGX Spark and to amd64 elsewhere.
   #
-  # Native arm64 rather than QEMU: the arm64 image compiles ducc0 and, with
-  # the casacore extra, python-casacore from source because no
-  # aarch64 wheels exist. Under docker/setup-qemu-action that runs roughly an
-  # order of magnitude slower and reliably exceeds the job timeout. GitHub's
-  # `ubuntu-24.04-arm` runners are free for public repositories.
+  # Native runners rather than QEMU: emulated arm64 builds are roughly an order
+  # of magnitude slower, which bites as soon as a dependency has no aarch64 wheel
+  # and compiles from source. ubuntu-24.04-arm runners are free for public repos.
+  # For an amd64-only image, delete the arm64 entry; nothing else changes.
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
+    needs: [meta]
     permissions:
       packages: write
     strategy:
@@ -73,7 +113,9 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          # Per-arch layer cache; the arm64 source builds benefit most.
+          # Labels (source, revision, version, ...) live in each image's config, so
+          # they are set here; the merge job only applies tags to the manifest.
+          labels: ${{ needs.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.suffix }}
           cache-to: type=gha,mode=max,scope=${{ matrix.suffix }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
@@ -81,32 +123,29 @@ jobs:
       - name: Export digest
         run: |
           set -euo pipefail
-          mkdir -p /tmp/digests
+          mkdir -p "${{ runner.temp }}/digests"
           digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Upload digest
         uses: actions/upload-artifact@v7
         with:
           name: digest-${{ matrix.suffix }}
-          path: /tmp/digests/*
+          path: ${{ runner.temp }}/digests/*
           retention-days: 1
           if-no-files-found: error
 
-  # Assemble the per-arch images into one multi-arch manifest and apply the real
-  # tags. This is what makes `docker pull ghcr.io/ratt-ru/pfb-imaging:latest`
-  # resolve to the arm64 image on a DGX Spark and amd64 everywhere else.
   merge:
     name: Merge manifest
     runs-on: ubuntu-latest
-    needs: [build]
+    needs: [meta, build]
     permissions:
       packages: write
     steps:
       - name: Download digests
         uses: actions/download-artifact@v8
         with:
-          path: /tmp/digests
+          path: ${{ runner.temp }}/digests
           pattern: digest-*
           merge-multiple: true
 
@@ -120,38 +159,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata for container
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            # For version tags: v1.2.3 -> 1.2.3, 1.2; v0.0.9rc1 -> 0.0.9rc1
-            type=pep440,pattern={{version}}
-            type=pep440,pattern={{major}}.{{minor}}
-            # For a dispatch from a feature branch: the branch name, sanitised
-            # into a valid tag (e.g. ghcr.io/ratt-ru/pfb-imaging:feature-branch)
-            type=ref,event=branch,enable=${{ github.ref_name != github.event.repository.default_branch }}
-            # For main branch: use 'latest'
-            type=raw,value=latest,enable={{is_default_branch}}
-
       - name: Create multi-arch manifest
-        working-directory: /tmp/digests
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          META_JSON: ${{ needs.meta.outputs.json }}
+          ANNOTATIONS: ${{ needs.meta.outputs.annotations }}
         run: |
           set -euo pipefail
+          annotations=()
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then annotations+=(--annotation "$line"); fi
+          done <<< "$ANNOTATIONS"
           docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            "${annotations[@]}" \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$META_JSON") \
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
-      - name: Inspect manifest
+      - name: Check every built architecture is in the manifest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          META_JSON: ${{ needs.meta.outputs.json }}
         run: |
           set -euo pipefail
-          TAG=$(jq -cr '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          TAG=$(jq -cr '.tags[0]' <<< "$META_JSON")
           docker buildx imagetools inspect "$TAG"
-          # Fail loudly rather than silently shipping a single-arch manifest
-          # under a tag users will assume is multi-arch.
-          for arch in amd64 arm64; do
-            docker buildx imagetools inspect --raw "$TAG" \
-              | jq -e --arg a "$arch" '[.manifests[]?.platform.architecture] | index($a)' > /dev/null \
-              || { echo "::error::$arch missing from manifest for $TAG"; exit 1; }
-          done
+          # Attestation manifests report platform unknown/unknown; count only real images.
+          built=$(ls | wc -l)
+          listed=$(docker buildx imagetools inspect --raw "$TAG" \
+            | jq '[.manifests[] | select(.platform.architecture != "unknown")] | length')
+          if [ "$built" -ne "$listed" ]; then
+            echo "::error::built $built architectures but $TAG lists $listed"
+            exit 1
+          fi
