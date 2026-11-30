@@ -116,12 +116,11 @@ full = [
     "xarray-ms>=0.4.0a12,<0.5.0 ; python_version >= '3.11'",
     "arcae>=0.4.0a14,<0.5.0 ; python_version >= '3.11'",
     "msv4-utils>=0.0.3 ; python_version >= '3.11'",
-    "xarray-kat>=0.0.6 ; python_version >= '3.11'",
-    # xarray-kat (<=0.0.8) vendors a katdal that imports katpoint.is_iterable,
-    # which katpoint 1.0 removed. prerelease="allow" makes the container's
-    # `uv pip install` pick 1.0a4, and xarray then fails to load xarray-kat's
-    # chunk-manager entrypoint on the first dask to_zarr (hci's scaffold).
-    "katpoint<1 ; python_version >= '3.11'",
+    # >=0.0.9: its chunk-manager entrypoint, which xarray loads on any dask
+    # to_zarr (hci's scaffold), no longer imports the vendored katdal, and it
+    # caps katpoint<1 itself (ratt-ru/xarray-kat#82). 0.0.8 under katpoint
+    # 1.0a4 broke every chunked write with "cannot import name 'is_iterable'".
+    "xarray-kat>=0.0.9 ; python_version >= '3.11'",
 ]
 
 # python-casacore (via africanus).
