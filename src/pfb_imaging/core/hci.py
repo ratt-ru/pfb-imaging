@@ -741,7 +741,7 @@ def hci(
         beam_ref = None
         if beam_model is not None:
             log.info(f"Initialising a meerkat-beams BeamWizard for band {beam_band}")
-            beam_ref = ray.put(hci_beam_wizard(output_dataset, beam_band))
+            beam_ref = ray.put(hci_beam_wizard(beam_band))
             phases.lap("Beam wizard")
         # nominal CPU claims: a real claim can deadlock scheduling (D8)
         writer = ray.remote(num_cpus=1e-2)(CubeWriterImpl).remote(

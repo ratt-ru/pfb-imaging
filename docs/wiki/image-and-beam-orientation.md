@@ -1,10 +1,10 @@
 ---
 type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
-description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; and the corrected reprojection construction.
+description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-11-18T08:00:41Z
-last_verified_commit: b81e96e
+timestamp: 2026-11-29T18:00:00Z
+last_verified_commit: 0283531
 ---
 
 # Image and beam orientation conventions (hci)
@@ -55,12 +55,13 @@ barycentre target, **not** the per-scan pointing).
 
 ## 3. BeamWizard semantics that matter here
 
-* `hci_beam_wizard` builds `BeamWizard(image_name=output_dataset, band=<--beam-model>,
-  freq_extrapolation="scale")`, which attaches the hci scaffold, so
-  `wizard.centre` = the **image** centre (`radec_new`), and the default l/m grid
-  is `l_grid = (arange(nx) - (crpix1-1)) * cdelt1` — descending, because
-  `cdelt1 < 0`. Parallactic angles are therefore computed at the image centre,
-  not the per-scan pointing: a small approximation, fine for rotation averaging.
+* `hci_beam_wizard` builds a **BDS-only** `BeamWizard(band=<--beam-model>,
+  freq_extrapolation="scale")`, as imager and degrid do, so it has no default
+  pointing and every call passes one (design-decisions.md D69). Until #402/#417
+  it attached the hci scaffold, which made the wizard's pointing default to the
+  cube centre: parallactic angles and the injected-transient gain were then
+  taken about the cube centre instead of each image's pointing, which is wrong
+  for every image whose pointing is not the cube centre (OTF, mosaics).
 * `get_rotation_averaged_beam` returns maps in **(Y, X)** order since
   meerkat-beams `616906b` (pinned there by
   `test_rotation_averaged_beam_map_indexes_as_y_x`); with 1D `l`/`m` inputs the
@@ -83,7 +84,8 @@ runs East-to-West.
 
 `reproject_and_interp_beam` / `reproject_and_interp_scat_beam` (pre-fix state at
 `9a46876`) violated this three ways — `reproject_and_interp_scat_beam` was
-fixed (§6) and survives as hci's `BeamReprojection`, and `reproject_and_interp_beam`
+fixed (§6) and survived as hci's `BeamReprojection` until #402 retired it for
+meerkat-beams `beam_on_grid` (§7), and `reproject_and_interp_beam`
 went uncalled when the zarr-beam branch was deleted (§5) and has since been removed:
 
 1. **Transposed feed** — they pass (X, Y)-ordered `(l, m)` maps, so reproject
@@ -119,11 +121,13 @@ The `[:, ::-1, :]` flip was *not* the physical feed-plane→sky flip. Only the w
 survives, so that parity question is owned entirely by meerkat-beams (PR #8 M1 validation) and
 would have to be re-answered from scratch if raw MdV zarr beams ever came back.
 
-**Interim answer: flip vertically.** pfb now depends on meerkat-beams' `flip_y` branch
-(`pyproject.toml`'s `[tool.uv.sources]`), whose `BeamWizard.flip_y` (default `True`) negates
+**Interim answer: flip vertically.** pfb now depends on a meerkat-beams git revision
+(`pyproject.toml`'s `[tool.uv.sources]`) whose `BeamWizard.flip_y` (default `True`) negates
 the beam-frame `m` after the parallactic rotation, as meerkat-beams'
 `docs/beam_orientation_diagram.pdf` says the supplied patterns need. Every pfb beam (imager
-`BEAM`/`BEAM_SMALL`, degrid's Mueller beams, hci) goes through the renders that take it. The
+`BEAM`/`BEAM_SMALL`, degrid's Mueller beams, hci's `beam_weight`) goes through the renders
+that take it, and so does hci's point-evaluated injection gain since meerkat-beams `193dddb`
+(§7). The
 evidence is an ESO137-006 MeerKAT+ residual diagnostic: with a fixed model the flipped per-scan beams
 lowered the residual near the brightest sources by up to 14-19% while `flip_x` was neutral.
 It stays a stop-gap until the reference beams are regenerated; the parity is still
@@ -156,13 +160,16 @@ cross-check).
 
 ## 7. Status
 
-The §6 construction is implemented in `utils/beam.BeamReprojection`, which hci's
-`beam_for_band` builds once per grid and pointing (`hci_common._beam_reprojection`,
-#358). It takes the 1D `l_beam`/`m_beam` coordinates (signed cdelt, coord-derived crpix, target WCS
-= the hci header) and returns cube-ordered `(nstokes, ny, nx)` maps;
-`beam_for_band` — wizard-only since the zarr branch was deleted — evaluates the
-beam on the coarse `bds` grid around the pointing and reprojects
-`radec → radec_new`, filling the Stokes axis in **I, Q, U, V** order
+The §6 construction was implemented in `utils/beam.BeamReprojection` (cached per
+worker by `hci_common._beam_reprojection`, #358) until #402, when hci moved to the
+imager's placement below and `BeamReprojection` and the `reproject` dependency were
+deleted (git at `3a344c7`). `beam_for_band` — wizard-only since the zarr branch was deleted —
+evaluates the rotation-averaged beam on the coarse `bds` grid about the pointing
+`radec` (`pointing_centre=phase_centre=radec`: the grid stays about the pointing,
+whose parallactic angles it takes), places it on the image grid about `radec_new`
+with `utils/beam.beam_on_image_grid` (the `--target` offset included, which
+`BeamReprojection` was never given), and returns cube-ordered `(nstokes, ny, nx)`
+maps, filling the Stokes axis in **I, Q, U, V** order
 (`sorted(set(product))`) to match the data's Stokes axis (`stokes_expr_funcs`
 always emits I, Q, U, V) and the sorted `corr` coordinate of the output dataset.
 `image_item` works in
@@ -174,8 +181,8 @@ The `.dt` imager+deconv path now follows the same discipline (D20): `.dt` dims
 are `("corr", "y", "x")`, the scratch beam is `(m_beam, l_beam)`-ordered, and
 its x-major seams are the same two (ducc `.T` views, `fitcleanbeam
 yx_order=True`) plus `save_fits(yx_order=True)`.
-On the `.dt` path the stored `BEAM` is placed by
-`utils/stokes2vis.beam_on_image_grid`, one path for every partition: pfb-model-spec's
+On the `.dt` path the stored `BEAM` is placed by the same
+`utils/beam.beam_on_image_grid`, one path for every partition and every hci image: pfb-model-spec's
 `pixel_lm` (East at low x, the map degrid also uses), with the partition's `--target`
 offset, handed to meerkat-beams `beam_on_grid` (landmanbester/meerkat-beams#60), which
 rotates each pixel to the field's pointing and interpolates bilinearly, 0 outside the
@@ -184,8 +191,8 @@ interpolator for single-field ones, and agrees with both to 4e-13 of the peak. B
 #355 the single-field branch used ascending x as l and stored the beam mirrored
 east-west (design-decisions.md D55).
 Pinned by `tests/test_beam_orientation.py` (point-source wgridder orientation,
-elliptical-beam placement vs analytic for both hci's reprojection and the imager's
-`beam_on_grid`, with rephasing and non-square output,
+elliptical-beam placement vs analytic for the shared `beam_on_grid` placement,
+with rephasing and non-square output,
 `fitcleanbeam` order-invariance), and the refactor was verified bitwise-
 equivalent in output against the pre-refactor code on the test MS (cube/psf to
 single-precision threading noise ~1e-7; `psf_pa` exactly). The interim
@@ -195,17 +202,34 @@ zarr-beam branch, along with its hack and the pre-D19 reproject bugs: `hci`'s
 `--beam-model` accepts only a meerkat-beams band name (design-decisions.md D25),
 after which `utils/beam.reproject_and_interp_beam` was removed as dead code.
 
+hci's placement against the cube's own pixel convention, rephased and with a
+`--target` offset, is pinned by
+`tests/test_hci_common.py::test_beam_for_band_places_the_beam_about_pointing_and_target`
+(a linear beam, which bilinear placement reproduces exactly, against each pixel's
+sky direction worked out independently of `pixel_lm`).
+
 The transient-injection beam is a separate, point-evaluated path with no
-orientation content: `beam_gain_for_source` asks the wizard for the power beam of
+orientation content of its own: `beam_gain_for_source` asks the wizard for the power beam of
 one Stokes plane at a fixed sky position on the chunk's own `(row, chan)` grid
 (`get_time_variable_beamgain` returns `(nchan, ntime)`, expanded onto rows) —
-no maps, no reprojection, no transposes.
+no maps, no reprojection, no transposes. It is taken about the chunk's own
+pointing, passed per call (`pointing_centre=`, landmanbester/meerkat-beams#64).
+The point gain takes meerkat-beams' interim `flip_y` too, so the injection
+gain and `beam_weight` see the same pattern. Until meerkat-beams `193dddb`
+`flip_y` reached only the render path (`lm_to_pixel` with an angle), not
+`get_source_coordinates`: on the L cube, 0.4 deg off the pointing, the
+time-mean point gain was 0.7717 against a rotation-averaged 0.7472 at 1300 MHz,
+and centred hci injections came out 0.986-1.036 of the expected flux per
+channel. Both paths now give 0.7472, and the same run gives 1.0015-1.0038
+(D69). The orientation convention itself stays provisional, meerkat-beams'
+to settle.
 
 Sources: `src/pfb_imaging/utils/hci_common.py` (`beam_for_band`,
 `beam_gain_for_source`, `build_scaffold` -- the scaffold header),
 `src/pfb_imaging/utils/stokes2im.py` (`image_item`), `src/pfb_imaging/utils/beam.py`,
-`src/pfb_imaging/utils/stokes2vis.py` (`beam_on_image_grid`), meerkat-beams
+`src/pfb_imaging/utils/beam.py` (`beam_on_image_grid`), meerkat-beams
 `utils.beam_on_grid`,
 `utils/fits.py` (`save_fits`/`set_wcs`), commits `547458f`, `330bc5d`,
-`a516530`; meerkat-beams `616906b` + PR landmanbester/meerkat-beams#8;
+`a516530`; meerkat-beams `616906b` + PR landmanbester/meerkat-beams#8,
+`193dddb` (`flip_y` in `get_source_coordinates`, landmanbester/meerkat-beams#64);
 ratt-ru/pfb-imaging#263, ratt-ru/breifast#208.

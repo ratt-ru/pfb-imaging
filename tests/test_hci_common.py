@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -11,6 +12,7 @@ from astropy import units
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
+from meerkat_beams.cache import bds_path, input_zarr_path
 from meerkat_beams.utils import BeamWizard
 from numpy.testing import assert_allclose
 
@@ -22,6 +24,7 @@ from pfb_imaging.utils.hci_common import (
     build_scaffold,
     default_phase_dir,
     hci_beam_band,
+    hci_beam_wizard,
     make_fits_header,
 )
 from pfb_imaging.utils.misc import radec_barycentre
@@ -296,7 +299,8 @@ def test_transient_beam_gain_grid():
     bw = _mock_beam_wizard()
     bw.get_time_variable_beamgain.return_value = gain
 
-    out = beam_gain_for_source(bw, ra_deg, dec_deg, "I", utime, time, freq)
+    pointing = np.deg2rad([44.0, -29.5])
+    out = beam_gain_for_source(bw, ra_deg, dec_deg, "I", utime, time, freq, pointing)
 
     # (nrow, nchan), each row carrying the gain of its own integration
     assert out.shape == (time.size, freq.size)
@@ -308,6 +312,8 @@ def test_transient_beam_gain_grid():
     assert isinstance(kwargs["times"], Time)
     assert_allclose(kwargs["times"].mjd, utime / (24 * 3600))
     assert_allclose(kwargs["freq"], freq)
+    # the chunk's own pointing, never the wizard's default (#417)
+    assert_allclose([kwargs["pointing_centre"].ra.rad, kwargs["pointing_centre"].dec.rad], pointing)
 
 
 @pytest.mark.parametrize("product", ("I", "QI", "IQUV"))
@@ -319,7 +325,7 @@ def test_transient_beam_gain_stokes(product):
     bw = _mock_beam_wizard()
     bw.get_time_variable_beamgain.return_value = np.ones((1, 1))
 
-    beam_gain_for_source(bw, 45.0, -30.0, product, utime, utime.copy(), freq)
+    beam_gain_for_source(bw, 45.0, -30.0, product, utime, utime.copy(), freq, np.deg2rad([45.0, -30.0]))
 
     kwargs = bw.get_time_variable_beamgain.call_args.kwargs
     assert kwargs["i"] == "I"
@@ -353,59 +359,118 @@ def test_beam_for_band_stokes_order():
         np.array([1.0e9]),
         radec,
         radec,
-        cell_deg,
+        np.deg2rad(cell_deg),
         nx,
         ny,
     )
 
-    assert [kw["i"] for _, kw in bw.get_rotation_averaged_beam.call_args_list] == ["I", "Q", "U", "V"]
+    calls = bw.get_rotation_averaged_beam.call_args_list
+    assert [kw["i"] for _, kw in calls] == ["I", "Q", "U", "V"]
+    for _, kw in calls:
+        # parallactic angles from the pointing, and the BDS grid kept about it (#402)
+        for centre in (kw["pointing_centre"], kw["phase_centre"]):
+            assert_allclose([centre.ra.rad, centre.dec.rad], radec)
     for index, prod in enumerate("IQUV"):
         assert_allclose(pbeam[index], levels[prod], rtol=1e-6)
 
 
+def _sin_lm(ra, dec, ra0, dec0):
+    """SIN direction cosines of (ra, dec) about (ra0, dec0), all radians; East and North positive."""
+    ell = np.cos(dec) * np.sin(ra - ra0)
+    em = np.sin(dec) * np.cos(dec0) - np.cos(dec) * np.sin(dec0) * np.cos(ra - ra0)
+    return ell, em
+
+
+def _sin_radec(ell, em, ra0, dec0):
+    """Inverse of ``_sin_lm``."""
+    n = np.sqrt(1 - ell**2 - em**2)
+    dec = np.arcsin(em * np.cos(dec0) + n * np.sin(dec0))
+    ra = ra0 + np.arctan2(ell, n * np.cos(dec0) - em * np.sin(dec0))
+    return ra, dec
+
+
 @pytest.mark.parametrize("grid_dtype", [np.float32, np.float64])
-def test_beam_for_band_reuses_the_reprojection_and_matches_reproject_interp(grid_dtype):
-    """The coordinate map is built once per field and changes nothing (#358).
+@pytest.mark.parametrize("target", [False, True], ids=["centred", "target"])
+def test_beam_for_band_places_the_beam_about_pointing_and_target(grid_dtype, target):
+    """The beam lands where the cube's pixels look, rephased and with a --target offset.
 
-    The reference is the pre-cache body: reproject_interp per Stokes, zeroed outside the footprint.
+    The reference is independent of pixel_lm and beam_on_grid: each cube pixel's
+    (l, m) about the tangent point (East at low x, cdelt1 = -cell; centre pixel
+    nx//2 at the --target offset) is taken to the sky, then to (l, m) about the
+    pointing, where a linear beam is evaluated -- which bilinear interpolation
+    reproduces exactly. Before #402 the offset was dropped and the beam stayed
+    centred on the tangent point.
     """
-    from astropy.wcs import WCS
-    from reproject import reproject_interp
-
-    from pfb_imaging.utils import hci_common
-
-    hci_common._beam_reprojection.cache_clear()
     nx, ny, cell_deg = 40, 36, 1.5e-2
-    l_beam = ((np.arange(64) - 32) * 1e-2).astype(grid_dtype)
-    m_beam = ((np.arange(48) - 24) * 1.2e-2).astype(grid_dtype)
-    rng = np.random.default_rng(0)
+    # wide enough that every pixel, offsets included, is inside the beam grid
+    l_beam = ((np.arange(161) - 80) * 1e-2).astype(grid_dtype)
+    m_beam = ((np.arange(121) - 60) * 1.2e-2).astype(grid_dtype)
+    a, b, c = 2.0, 3.0, -1.5
+
+    def linear(l_deg, m_deg):
+        return a + b * l_deg + c * m_deg
+
+    plane = linear(*np.meshgrid(l_beam.astype(float), m_beam.astype(float)))
     bw = _mock_beam_wizard(bds=SimpleNamespace(X=SimpleNamespace(values=l_beam), Y=SimpleNamespace(values=m_beam)))
-    bw.get_rotation_averaged_beam.side_effect = lambda **kw: (rng.random((m_beam.size, l_beam.size)), None)
-    radec, radec_new = np.array([0.5, -0.5]), np.array([0.502, -0.499])
-
-    for _ in range(3):
-        beam_for_band(bw, np.array([5.0e9]), "I", np.float64, np.array([1e9]), radec, radec_new, cell_deg, nx, ny)
-    info = hci_common._beam_reprojection.cache_info()
-    assert (info.misses, info.hits) == (1, 2)
-
-    # the same beam through the uncached reprojection
-    plane = rng.random((m_beam.size, l_beam.size))
     bw.get_rotation_averaged_beam.side_effect = lambda **kw: (plane, None)
-    got = beam_for_band(bw, np.array([5.0e9]), "I", np.float64, np.array([1e9]), radec, radec_new, cell_deg, nx, ny)
-    dl, dm = l_beam[1] - l_beam[0], m_beam[1] - m_beam[0]
-    wcs_ref = WCS(naxis=2)
-    wcs_ref.wcs.ctype = ["RA---SIN", "DEC--SIN"]
-    wcs_ref.wcs.cdelt = np.array((dl, dm))
-    wcs_ref.wcs.cunit = ["deg", "deg"]
-    wcs_ref.wcs.crval = np.rad2deg(radec)
-    wcs_ref.wcs.crpix = [1.0 - l_beam[0] / dl, 1.0 - m_beam[0] / dm]
-    wcs_target = WCS(naxis=2)
-    wcs_target.wcs.ctype = ["RA---SIN", "DEC--SIN"]
-    wcs_target.wcs.cdelt = np.array((-cell_deg, cell_deg))
-    wcs_target.wcs.cunit = ["deg", "deg"]
-    wcs_target.wcs.crval = np.rad2deg(radec_new)
-    wcs_target.wcs.crpix = [1 + nx // 2, 1 + ny // 2]
-    want, footprint = reproject_interp((plane, wcs_ref), wcs_target, shape_out=(ny, nx))
-    want[~footprint.astype(bool)] = 0.0
-    assert (got[0] > 0).any() and (got[0] == 0).any()  # the footprint edge is in the image
-    np.testing.assert_array_equal(got[0], want)
+    radec, radec_new = np.array([0.5, -0.5]), np.array([0.502, -0.499])
+    l0, m0 = (np.deg2rad(0.12), np.deg2rad(-0.07)) if target else (0.0, 0.0)
+    cell = np.deg2rad(cell_deg)
+
+    got = beam_for_band(
+        bw, np.array([5.0e9]), "I", np.float64, 1e9, radec, radec_new, cell, nx, ny, l0=l0, m0=m0, nthreads=2
+    )
+
+    l_px = l0 - (np.arange(nx) - nx // 2) * cell
+    m_px = m0 + (np.arange(ny) - ny // 2) * cell
+    ll, mm = np.meshgrid(l_px, m_px)
+    ra, dec = _sin_radec(ll, mm, *radec_new)
+    lp, mp = _sin_lm(ra, dec, *radec)
+    want = linear(np.rad2deg(lp), np.rad2deg(mp))
+    assert got.shape == (1, ny, nx)
+    # a float32 axis carries its own rounding into the bilinear weights
+    assert_allclose(got[0], want, rtol=0, atol=1e-9 if grid_dtype == np.float64 else 1e-6)
+
+
+@pytest.fixture
+def l_band_wizard():
+    """The hci wizard on the real L-band cube, or a skip where it cannot be fetched.
+
+    The cube downloads through gdown, which only meerkat-beams' [full] extra
+    installs, and pfb's full-only legs do not carry it (the [casacore] extra does).
+    """
+    staged = bds_path("L").exists() or input_zarr_path("L").exists()
+    if not staged and find_spec("gdown") is None:
+        pytest.skip("the L-band beam is not staged and gdown (meerkat-beams[full]) is not installed")
+    return hci_beam_wizard("L")
+
+
+def test_hci_wizard_has_no_default_pointing(l_band_wizard):
+    """The hci wizard is BDS-only, so a call that forgets the pointing raises (#402, #417)."""
+    bw = l_band_wizard
+    with pytest.raises(RuntimeError, match="pointing_centre"):
+        bw.pointing_centre
+
+
+def test_injection_gain_follows_the_snapshot_pointing(l_band_wizard):
+    """On the real L-band beam, the injection gain is taken about the chunk's pointing (#417).
+
+    A source on the pointing sees the peak of the power beam; the same source
+    half a degree off a moved pointing sees less, by the beam's own value there.
+    """
+    bw = l_band_wizard
+    utime = Time("2024-01-01T00:00:00").mjd * 86400 + np.array([0.0, 600.0])
+    freq = np.array([1.2e9])
+    ra, dec = 45.0, -30.0
+    on_axis = beam_gain_for_source(bw, ra, dec, "I", utime, utime, freq, np.deg2rad([ra, dec]))
+    moved = np.deg2rad([ra, dec + 0.5])
+    off_axis = beam_gain_for_source(bw, ra, dec, "I", utime, utime, freq, moved)
+    assert_allclose(on_axis, on_axis.max(), rtol=1e-3)
+    assert (off_axis < 0.95 * on_axis).all()
+    want = bw.get_time_variable_beamgain(
+        SkyCoord(ra * units.deg, dec * units.deg, frame="fk5"),
+        times=Time(utime / 86400, format="mjd"),
+        freq=freq,
+        pointing_centre=SkyCoord(moved[0] * units.rad, moved[1] * units.rad),
+    ).T
+    assert_allclose(off_axis, want)

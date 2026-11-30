@@ -50,6 +50,7 @@ What skips now is only what genuinely needs the extra, and each declares it for 
 | `drop_column`, `make_multi_spw_ms` | python-casacore | same |
 | `test_stokes_vis_beam_on_image_grid` | pyrap | rephasing calls africanus' `synthesize_uvw` |
 | the `needs_rephasing` fixture (`--phase-dir`, `--target` tests in `test_imager.py`, `test_hci.py`) | pyrap | `utils/astrometry` wraps pyrap measures |
+| the `l_band_wizard` fixture (`test_hci_common.py`) | gdown, unless the L cube is already staged | the cube downloads through gdown, which only `meerkat-beams[full]` installs, and only the `[all]` extra pulls that in |
 
 No test needs dask-ms any more: `ms_meta`, `sky_truth` and every test that writes the MS go
 through arcae, and the dask-ms `hci` and its tests are gone (D61).
@@ -115,7 +116,7 @@ wiki design-decisions D14).
 uv run pytest tests/          # 1186 tests, ~115 s -- run THIS
 ```
 
-(Without the `[casacore]` extra 12 of those skip -- casacore's write API and rephasing; the rest pass. Counts here are *collected*
+(On a `[full]`-only install 14 of those skip -- casacore's write API, rephasing, and the real L-band beam, which needs `[all]`; the rest pass. Counts here are *collected*
 counts, which `scripts/check_docs.py` measures and checks — pass/skip totals are not pinned
 because they depend on which extras are installed.)
 

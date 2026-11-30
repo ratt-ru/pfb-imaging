@@ -1,6 +1,5 @@
 """Cube scaffold, FITS export, beams and transients for pfb hci. Must not import dask-ms or pyrap."""
 
-import functools
 from pathlib import Path
 
 import dask.array as da
@@ -16,7 +15,7 @@ from meerkat_beams.utils import BeamWizard
 
 from pfb_imaging import pfb_version
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BeamReprojection
+from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid
 from pfb_imaging.utils.misc import radec_barycentre
 from pfb_imaging.utils.transients import generate_transient_spectra
 
@@ -55,13 +54,17 @@ def hci_beam_band(beam_model: str | None) -> str | None:
     return band
 
 
-def hci_beam_wizard(output_dataset: str, band: str) -> BeamWizard:
-    """The BeamWizard hci attaches to the cube scaffold.
+def hci_beam_wizard(band: str) -> BeamWizard:
+    """The BeamWizard hci images with: BDS-only, as imager and degrid build theirs.
 
-    Built with the same lambda/D frequency extrapolation as imager and degrid
+    No image is attached, so the wizard has no default pointing and every call
+    must say where the dishes point: a forgotten pointing raises instead of
+    silently falling back to the cube centre, which is wrong for every image
+    whose pointing is not the cube centre (OTF, mosaics; #402, #417). Built with
+    the same lambda/D frequency extrapolation as imager and degrid
     (``BEAM_FREQ_EXTRAPOLATION``), so band-edge channels do not raise.
     """
-    return BeamWizard(image_name=output_dataset, band=band, freq_extrapolation=BEAM_FREQ_EXTRAPOLATION)
+    return BeamWizard(band=band, freq_extrapolation=BEAM_FREQ_EXTRAPOLATION)
 
 
 def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
@@ -529,7 +532,7 @@ def write_transient_spectra(inject_transients: str, all_times: np.ndarray, all_f
     transient_ds.to_zarr(f"{transient_baseoname}zarr", mode="a")
 
 
-def beam_gain_for_source(beam_model, ra_deg, dec_deg, product, utime, time, freq):
+def beam_gain_for_source(beam_model, ra_deg, dec_deg, product, utime, time, freq, pointing):
     """Return the Stokes power beam at a fixed sky position on the (row, chan) grid.
 
     Used to attenuate injected transients by the primary beam in the original
@@ -544,6 +547,8 @@ def beam_gain_for_source(beam_model, ra_deg, dec_deg, product, utime, time, freq
         utime: unique times of this chunk (MJD seconds).
         time: per-row times of this chunk (MJD seconds).
         freq: channel frequencies (Hz).
+        pointing: this chunk's pointing, the field's original phase centre (rad).
+            In OTF data every snapshot has its own (#417).
 
     Returns:
         (time.size, freq.size) power beam gain.
@@ -558,36 +563,10 @@ def beam_gain_for_source(beam_model, ra_deg, dec_deg, product, utime, time, freq
         var="nstokes",
         i=prod,
         j=prod,
+        pointing_centre=SkyCoord(pointing[0] * units.rad, pointing[1] * units.rad),
     )
     # rows are grouped by time so expand the unique time axis onto rows
     return gain.T[np.searchsorted(utime, time)]
-
-
-@functools.lru_cache(maxsize=2)
-def _beam_reprojection(
-    l_beam: tuple[str, bytes],
-    m_beam: tuple[str, bytes],
-    radec0: tuple[float, float],
-    radecf: tuple[float, float],
-    cell_deg: float,
-    nx: int,
-    ny: int,
-) -> BeamReprojection:
-    """One ``BeamReprojection`` per (beam grid, pointing, phase centre, image grid) in this process.
-
-    Every image of a field shares these, so an hci worker, which is reused across images,
-    builds the map once. Two entries, each a float64
-    ``(2, ny*nx)`` map: 236 MB at 3840^2. The beam grids are keyed by ``(dtype, bytes)``.
-    """
-    return BeamReprojection(
-        np.frombuffer(l_beam[1], dtype=l_beam[0]),
-        np.frombuffer(m_beam[1], dtype=m_beam[0]),
-        radec0,
-        radecf,
-        cell_deg,
-        nx,
-        ny,
-    )
 
 
 def beam_for_band(
@@ -598,52 +577,73 @@ def beam_for_band(
     freq_out,
     radec,
     radec_new,
-    cell_deg,
+    cell_rad,
     nx,
     ny,
+    l0=0.0,
+    m0=0.0,
+    nthreads=1,
 ):
     """Return the Stokes power beam on the output image grid.
 
+    The rotation-averaged beam is evaluated on the BDS grid about the pointing
+    ``radec``, whose parallactic angles it takes, then placed on the image grid
+    about ``radec_new`` by ``utils.beam.beam_on_image_grid``, the imager's own
+    placement. Passing ``phase_centre=pointing`` keeps the BDS grid about the
+    pointing: the placement already maps pointing to tangent point, and
+    mapping in the wizard too would apply the offset twice.
+
     Contract: (len(product), ny, nx) in cube/FITS (Y, X) order, matching the
     image-space arrays in stokes2im.image_item (docs/wiki/image-and-beam-orientation.md).
-    """
-    if beam_model is not None:
-        assert isinstance(beam_model, BeamWizard), "Only BeamWizard instances currently supported as beam_model."
-        # should we compute a weighted mean over freq instead of interpolating here?
-        bds = beam_model.bds
-        l_beam = bds.X.values
-        m_beam = bds.Y.values
-        t_beam = Time(utime / (24 * 3600), format="mjd")
-        # get_rotation_averaged_beam returns (Y, X)-ordered maps
-        # (see docs/wiki/image-and-beam-orientation.md)
-        beam = np.zeros((len(product), m_beam.size, l_beam.size), dtype=real_type)
-        if isinstance(freq_out, np.ndarray):
-            freq_out = freq_out.item()
-        # sorted to match the I, Q, U, V Stokes axis of the data (stokes_expr_funcs)
-        for i, p in enumerate(sorted(set(product))):
-            beam[i], _ = beam_model.get_rotation_averaged_beam(
-                l=l_beam,
-                m=m_beam,
-                times=t_beam,
-                freq=np.array([freq_out]),  # TODO - can we fold in the variance due to finite bandwidth?
-                time_stepping=1,
-                pixel_stepping=1,
-                var="nstokes",
-                i=p,
-                j=p,
-                verbose=0,
-            )
-        reprojection = _beam_reprojection(
-            (l_beam.dtype.str, np.ascontiguousarray(l_beam).tobytes()),
-            (m_beam.dtype.str, np.ascontiguousarray(m_beam).tobytes()),
-            (float(radec[0]), float(radec[1])),
-            (float(radec_new[0]), float(radec_new[1])),
-            float(cell_deg),
-            int(nx),
-            int(ny),
-        )
-        pbeam = reprojection(beam).astype(real_type)
 
-    else:
-        pbeam = np.ones((len(product), ny, nx), dtype=real_type)
-    return pbeam
+    Args:
+        beam_model: BeamWizard instance, or None for a unit beam.
+        utime: unique times of this chunk (MJD seconds).
+        product: Stokes product string.
+        real_type: dtype of the returned maps.
+        freq_out: frequency to evaluate the beam at (Hz).
+        radec: the field's pointing, its original phase centre (rad).
+        radec_new: the image tangent point (rad).
+        cell_rad: image cell size (rad).
+        nx: image pixels along x.
+        ny: image pixels along y.
+        l0: image-centre offset from the tangent point (rad), from ``--target``.
+        m0: as ``l0``, for m.
+        nthreads: threads for the rotation average and the placement.
+
+    Returns:
+        (len(product), ny, nx) power beam.
+    """
+    if beam_model is None:
+        return np.ones((len(product), ny, nx), dtype=real_type)
+    assert isinstance(beam_model, BeamWizard), "Only BeamWizard instances currently supported as beam_model."
+    # should we compute a weighted mean over freq instead of interpolating here?
+    bds = beam_model.bds
+    l_beam = bds.X.values
+    m_beam = bds.Y.values
+    t_beam = Time(utime / (24 * 3600), format="mjd")
+    pointing = SkyCoord(radec[0] * units.rad, radec[1] * units.rad)
+    # get_rotation_averaged_beam returns (Y, X)-ordered maps
+    # (see docs/wiki/image-and-beam-orientation.md)
+    beam = np.zeros((len(product), m_beam.size, l_beam.size), dtype=np.float64)
+    freq_out = float(np.asarray(freq_out).item())
+    # sorted to match the I, Q, U, V Stokes axis of the data (stokes_expr_funcs)
+    for i, p in enumerate(sorted(set(product))):
+        beam[i], _ = beam_model.get_rotation_averaged_beam(
+            l=l_beam,
+            m=m_beam,
+            times=t_beam,
+            freq=np.array([freq_out]),  # TODO - can we fold in the variance due to finite bandwidth?
+            time_stepping=1,
+            pixel_stepping=1,
+            var="nstokes",
+            i=p,
+            j=p,
+            verbose=0,
+            pointing_centre=pointing,
+            phase_centre=pointing,
+            nthreads=nthreads,
+            pa_tolerance=BEAM_PA_TOLERANCE_DEG,
+        )
+    pbeam = beam_on_image_grid(beam, l_beam, m_beam, radec, radec_new, cell_rad, nx, ny, l0, m0, nthreads)
+    return pbeam.astype(real_type)

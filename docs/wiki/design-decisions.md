@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-11-20T16:00:00Z
-last_verified_commit: c23a68f
+timestamp: 2026-11-29T18:00:00Z
+last_verified_commit: 0283531
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -1804,10 +1804,9 @@ update it (and this page's `last_verified_commit`) in the same session.
     pixel j=4, where the reproject branch and `pixel_lm` give 1.481; m was right. That branch
     (`beam_on_image_grid`) now evaluates on `pixel_lm`, the same pixel->(l, m) map degrid uses,
     so `imager --transfer-model-from` and `degrid --beam-model` agree. Pinned by
-    `test_single_field_beam_orientation_matches_pixel_lm_and_reproject`, which compares it with
-    `pixel_lm` and the reproject path on an asymmetric beam (since meerkat-beams
-    `beam_on_grid` there is one placement path, and the reproject side is hci's
-    `BeamReprojection`). **Single-field `.dt` stores
+    `test_single_field_beam_orientation_matches_pixel_lm`, which compares it with
+    `pixel_lm` on an asymmetric beam (it also compared hci's `BeamReprojection` until D69
+    made that path the same function). **Single-field `.dt` stores
     written before the fix carry a mirrored `BEAM`; re-image them.** Circular beams hide the
     difference, but the rotation-averaged MeerKAT beam and the `MPM` cross group (D46) do not.
   - **Multi-node runs need a shared `MBEAMS_CACHE_DIR`.** The driver warms only its own node's
@@ -2126,10 +2125,10 @@ update it (and this page's `last_verified_commit`) in the same session.
   slabs. Long TIME chunks (`--images-per-chunk`, default 128) keep chunk counts small.
 - **Consequences:**
   - **Memory.** Writer RAM is `max_simul_chunks x nband x images_per_chunk x nstokes x image
-    bytes`, the knob for 128 GB nodes (`--max-simul-chunks`, default 2). Each worker also keeps up to two beam reprojection maps (`hci_common.
-    _beam_reprojection`), float64 `(2, ny*nx)`: ~236 MB each at 3840^2, ~530 MB at 5760^2. They
-    pay off when images share a pointing; on-the-fly data (a new pointing per MS) misses every
-    time and still holds them.
+    bytes`, the knob for 128 GB nodes (`--max-simul-chunks`, default 2). Workers no longer
+    cache beam reprojection maps (they held two float64 `(2, ny*nx)` maps, ~236 MB each at
+    3840^2, even on OTF data that missed every time): D69 places the beam with
+    `beam_on_grid`, which needs no map.
   - **Writer threads.** "One writer per chunk" means one process: the writer writes a slab as
     one-chunk-tall Y strips on `write_threads` (default 8) threads, each strip owning disjoint
     chunks, which zarr's directory store writes safely without a lock.
@@ -2595,6 +2594,56 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   2026-11-26/27, and on bob (the raw ESO137 MS, 377 GB RAM), 2026-11-29, where memory
   capped pass 1 at 20 tasks and pass 2 at 6 images and every peak stayed within its
   estimate.
+
+### D69 — hci's wizard is BDS-only and every beam is taken about the image's own pointing
+
+- **Context:** `hci_beam_wizard` attached the output cube to the `BeamWizard`, so the wizard's
+  pointing silently defaulted to the cube centre. Two calls relied on that default. The
+  transient-injection gain (`beam_gain_for_source`) was attenuated about the cube centre, so
+  on OTF data (a new pointing every snapshot) injections came out with a constant gain: 12.9
+  mJy instead of 28.5 at a beam gain of 0.36 (#417, measured on MeerKLASS data). The
+  rotation-averaged beam's parallactic angles were also taken at the cube centre, wrong
+  whenever `radec != radec_new` (#402). Separately, `beam_for_band` never passed the
+  `--target` offset to `BeamReprojection`, so the beam stayed centred on the tangent point.
+- **Decision:** the hci wizard is BDS-only, as the imager's and degrid's are, so a forgotten
+  pointing raises instead of falling back. `beam_gain_for_source` takes the chunk's pointing and
+  passes it per call (`get_time_variable_beamgain(pointing_centre=)`,
+  landmanbester/meerkat-beams#64). `beam_for_band` evaluates the rotation-averaged beam on the
+  BDS grid with `pointing_centre` and `phase_centre` both set to the pointing, then places it
+  with `utils/beam.beam_on_image_grid` (meerkat-beams `beam_on_grid`), the imager's placement,
+  with the `--target` offset. `BeamReprojection`, its per-worker cache and the `reproject`
+  dependency are deleted.
+- **Rationale:** a default pointing is the failure. Every hci image knows its pointing, so the
+  wizard should not guess one. A per-call argument also beats `set_pointing_centre`, which
+  mutates the wizard and logs at INFO every time. `phase_centre` must be the pointing too: on
+  a wizard that still had an image attached, passing only `pointing_centre` would map the grid
+  from the cube centre to the pointing, and the placement would then map it again. One
+  placement function for both front-ends means one place where orientation has to be right
+  (D19), and it handles the offset `BeamReprojection` dropped.
+- **Consequences:**
+  - The placement interpolates bilinearly on the BDS's own grid, as `BeamReprojection` did,
+    so accuracy is unchanged: about 0.3% of the beam 0.4 deg out on the L cube at its native
+    step (meerkat-beams #60's `(h / (lambda/D))^2`).
+  - Smoke run on the test MS (`--beam-model L`, a steady source injected 0.4 deg off the
+    pointing). The `beam_weight` peak landed on the pointing pixel centred, rephased by
+    (0.25, -0.15) deg, and rephased with a (-0.1, 0.05) deg `--target`. Per channel,
+    `cube / (S B^2 / (B^2 + eta))` was 1.0015-1.0038 centred, 1.0012-1.0043 rephased and
+    0.9999-1.0008 with the `--target`.
+  - Those numbers need meerkat-beams `193dddb`, which applies the interim `flip_y` in
+    `get_source_coordinates` as well as in the renders (landmanbester/meerkat-beams#64).
+    Before it the injection gain sampled the unflipped pattern and the centred case was
+    0.986-1.036: the time-mean point gain and the exact rotation average differed by 3%
+    at 1300 MHz 0.4 deg out (image-and-beam-orientation.md §7).
+  - degrid already passed `pointing_centre` to a BDS-only wizard and keeps
+    `check_tangent_point`. #402 suggested the beam's `phase_centre=` would let degrid drop
+    it, but the guard is about the w-phase (D21): predicting a model on another tangent
+    point needs per-row rephasing, which degrid does not do.
+- **Source:** `src/pfb_imaging/utils/hci_common.py` (`hci_beam_wizard`,
+  `beam_gain_for_source`, `beam_for_band`), `src/pfb_imaging/utils/stokes2im.py`
+  (`image_item`), `src/pfb_imaging/utils/beam.py` (`beam_on_image_grid`);
+  `tests/test_hci_common.py::test_beam_for_band_places_the_beam_about_pointing_and_target`,
+  `::test_hci_wizard_has_no_default_pointing`, `::test_injection_gain_follows_the_snapshot_pointing`,
+  `::test_beam_for_band_stokes_order`; #402, #417, landmanbester/meerkat-beams#64.
 
 ## Known debt
 
