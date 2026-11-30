@@ -76,7 +76,7 @@ uv run pytest tests/
 ```
 
 **Never run the slow set (`-m slow`) or the full suite (`-m ""`) locally** — the fast set runs
-on every PR push across four legs, which is broader coverage than one local run can give, and the
+on every PR push across three legs (plus a lightweight 3.10 install check), which is broader coverage than one local run can give, and the
 slow set runs in `acceptance.yml`, opt-in only: comment `/test-acceptance` once, just before
 merging a big PR. The single exception is a change to `conftest.py`'s session fixtures. Counts,
 timings, the marking rule and the CI split: `.claude/rules/testing-and-ci.md` §1.

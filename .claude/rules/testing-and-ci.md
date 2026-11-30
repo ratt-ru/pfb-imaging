@@ -124,9 +124,9 @@ because they depend on which extras are installed.)
 
 **Never run the slow set unless you changed a shared fixture.** `uv run pytest -m slow tests/`
 runs the 78 deselected ones and costs ~465 s; `uv run pytest -m "" tests/` costs ~9.6 min. CI
-already runs the fast set on every PR push across four legs — x86_64 3.11 and 3.13 with
-`--extra full --extra casacore`, x86_64 3.12 and aarch64 3.12 with `--extra full` — and the slow set separately
-(see below).
+already runs the fast set on every PR push across three legs — x86_64 3.11 and 3.14 with
+`--extra full --extra casacore`, aarch64 3.14 with `--extra full` — plus a lightweight
+3.10 install that runs `pfb --help`, and the slow set separately (see below).
 Reproducing one leg locally costs more than a push and covers less. Run fast, push, read the
 result.
 
@@ -142,7 +142,7 @@ Which workflow passes what is the whole design:
 
 | workflow | selection | when |
 |---|---|---|
-| `ci.yml` | the fast set (`addopts`, no override) | every PR push, four legs |
+| `ci.yml` | the fast set (`addopts`, no override) | every PR push, three legs + lightweight 3.10 |
 | `acceptance.yml` | `-m slow` | opt-in only: `/test-acceptance` on a PR; `workflow_dispatch` |
 | `publish.yml` | `-m ""` | version tags — a release is gated on the whole suite |
 | `warm-caches.yml` | none | push to `main` — aarch64 build + CASA measures caches only, no tests |
@@ -203,13 +203,14 @@ help-text formatting constraints that test imposes).
 The CI pipeline uses a custom `[skip checks]` tag (not GitHub's `[skip ci]`).
 * The `update-cabs` workflow commits with `[skip checks]` after regenerating cab definitions on merge to main.
   `warm-caches.yml` is the only test-adjacent workflow that runs on main, and it skips on that commit.
-* Each `ci.yml` job checks the PR head commit's message via `gh api` and sets `SKIP_CHECKS=true` to skip heavy
-  steps while still reporting success. `acceptance.yml` has no such guard: it only runs when asked.
+* `ci.yml` has no such gate. It runs on pull requests only, so the bot's commit on `main` is never
+  tested there, and a gate would only let any PR skip its checks with one commit message (#404).
+  `acceptance.yml` has no gate either: it only runs when asked.
 
 ## 5. GitHub Actions Workflows
 
 * **`ci.yml`**: Code quality (ruff) and the fast test set on pull requests, across Python
-  3.11-3.13, as a single `pytest tests/` invocation (arcae and python-casacore coexist as of
+  3.11 and 3.14 on x86_64 and 3.14 on aarch64, plus a lightweight-install job on 3.10, as a single `pytest tests/` invocation (arcae and python-casacore coexist as of
   arcae 0.5.2; see §1).
 * **`warm-caches.yml`**: on push to `main`, refreshes the aarch64 source-build and CASA measures
   caches that new PRs restore; runs no tests (§1's CI-split table).

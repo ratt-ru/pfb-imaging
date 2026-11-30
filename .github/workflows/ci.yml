@@ -21,33 +21,18 @@ jobs:
     name: Code Quality
     runs-on: ubuntu-latest
     steps:
-      - name: Check for skip checks
-        env:
-          GH_TOKEN: ${{ github.token }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          MSG=$(gh api repos/${{ github.repository }}/commits/$COMMIT_SHA --jq '.commit.message')
-          if echo "$MSG" | grep -qF '[skip checks]'; then
-            echo "SKIP_CHECKS=true" >> "$GITHUB_ENV"
-            echo "Skipping checks because [skip checks] was found in the commit message."
-          fi
-
       - name: Check out code
-        if: env.SKIP_CHECKS != 'true'
         uses: actions/checkout@v7
 
       - name: Set up Python
-        if: env.SKIP_CHECKS != 'true'
         uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.10"
 
       - name: Set up uv
-        if: env.SKIP_CHECKS != 'true'
         uses: astral-sh/setup-uv@v7
 
       - name: Cache uv dependencies
-        if: env.SKIP_CHECKS != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/uv
@@ -56,22 +41,24 @@ jobs:
             ${{ runner.os }}-uv-
 
       - name: Install dependencies
-        if: env.SKIP_CHECKS != 'true'
         run: uv sync --group dev
 
       - name: Check code formatting
-        if: env.SKIP_CHECKS != 'true'
         run: uv run ruff format --check .
 
       - name: Lint code
-        if: env.SKIP_CHECKS != 'true'
         run: uv run ruff check .
 
   test:
-    name: Tests (${{ matrix.arch }}, py${{ matrix.python-version }}, ${{ matrix.label }})
+    # Job names are what branch protection requires: Tests (3.11), Tests (3.14),
+    # Tests (3.14, arm64), plus Lightweight install (3.10) below.
+    name: Tests (${{ matrix.python-version }}${{ matrix.arch-label }})
     runs-on: ${{ matrix.runner }}
 
     env:
+      # As in the template: uv would otherwise fall back to .python-version (3.11)
+      # wherever no environment is active, making the matrix cosmetic.
+      UV_PYTHON: ${{ matrix.python-version }}
       NUMBA_CACHE_DIR: /tmp/numba-cache
       # ducc0 has no manylinux aarch64 wheel and is compiled from sdist on the
       # arm legs. Its CMakeLists defaults DUCC0_ARCH_FLAGS to -march=native,
@@ -82,62 +69,41 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ---- x86_64: everything installed, at the two ends of the supported
-          # Python range; the full-only leg below covers the middle (3.12).
+          # ---- x86_64: the full install plus casacore, at the oldest and newest
+          # Python the full install supports. Code that passes both rarely
+          # breaks in between. 3.10 supports only the lightweight install and
+          # is covered by the `lightweight` job.
           - runner: ubuntu-latest
             arch: x86_64
             python-version: "3.11"
             extras: "--extra full --extra casacore"
-            label: full+casacore
+            arch-label: ""
             cmake_args: ""
           - runner: ubuntu-latest
             arch: x86_64
-            python-version: "3.13"
+            python-version: "3.14"
             extras: "--extra full --extra casacore"
-            label: full+casacore
+            arch-label: ""
             cmake_args: ""
 
-          # ---- x86_64: prove the cross-platform extra really is self-contained.
-          # Without this, a stray top-level `from daskms import ...` would only
-          # be caught on the (slower, arm) legs.
-          - runner: ubuntu-latest
-            arch: x86_64
-            python-version: "3.12"
-            extras: "--extra full"
-            label: full-only
-            cmake_args: ""
-
-          # ---- aarch64 on GitHub's free ubuntu-24.04-arm runners.
-          # This is the DGX Spark target. [full] needs only a ducc0 source
-          # build, so the leg stays fast enough to gate on.
-          # 3.10 is deliberately absent: arcae ships no cp310 aarch64 wheel.
+          # ---- aarch64 on GitHub's free ubuntu-24.04-arm runners, the DGX
+          # Spark target. The full install only: python-casacore has no aarch64
+          # wheel. This leg is also what proves every command works without
+          # casacore (tests/test_optional_extras.py pins the boundary).
           - runner: ubuntu-24.04-arm
             arch: aarch64
-            python-version: "3.12"
+            python-version: "3.14"
             extras: "--extra full"
-            label: full-only
+            arch-label: ", arm64"
             cmake_args: "-DDUCC0_ARCH_FLAGS=-march=armv8.2-a"
 
     steps:
-      - name: Check for skip checks
-        env:
-          GH_TOKEN: ${{ github.token }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          MSG=$(gh api repos/${{ github.repository }}/commits/$COMMIT_SHA --jq '.commit.message')
-          if echo "$MSG" | grep -qF '[skip checks]'; then
-            echo "SKIP_CHECKS=true" >> "$GITHUB_ENV"
-            echo "Skipping checks because [skip checks] was found in the commit message."
-          fi
-
       - name: Check out code
-        if: env.SKIP_CHECKS != 'true'
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
-        if: env.SKIP_CHECKS != 'true'
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -145,14 +111,13 @@ jobs:
       # Native build dependencies for the closure members with no aarch64
       # wheel: ducc0 needs only cmake + a C++17 compiler.
       - name: Install aarch64 build dependencies
-        if: env.SKIP_CHECKS != 'true' && matrix.arch == 'aarch64'
+        if: matrix.arch == 'aarch64'
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config
 
       - name: Set up uv
-        if: env.SKIP_CHECKS != 'true'
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
@@ -160,18 +125,15 @@ jobs:
           activate-environment: true
 
       - name: Restore repo times
-        if: env.SKIP_CHECKS != 'true'
         uses: chetan/git-restore-mtime-action@v2
 
       - name: Create Key and Numba Cache Directory
-        if: env.SKIP_CHECKS != 'true'
         id: numba-key
         run: |
           mkdir -p ${{ env.NUMBA_CACHE_DIR }}
           echo "timestamp=$(/bin/date -u '+%Y%m%d%H%M%S')" >> $GITHUB_OUTPUT
 
       - name: Cache Numba Kernels
-        if: env.SKIP_CHECKS != 'true'
         uses: actions/cache@v6
         with:
           key: numba-cache-${{ matrix.arch }}-${{ matrix.python-version }}-${{ steps.numba-key.outputs.timestamp }}
@@ -182,7 +144,7 @@ jobs:
       # constant so no third-party request is made on a cache hit -- the
       # previous etag fingerprint contacted astron.nl on every matrix leg.
       - name: Load cached CASA Measures Data
-        if: env.SKIP_CHECKS != 'true' && contains(matrix.extras, 'casacore')
+        if: contains(matrix.extras, 'casacore')
         id: load-cached-casa-measures
         uses: actions/cache@v6
         with:
@@ -192,7 +154,7 @@ jobs:
             ~/.casarc
 
       - name: Download and install CASA Measures Data
-        if: env.SKIP_CHECKS != 'true' && contains(matrix.extras, 'casacore') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
+        if: contains(matrix.extras, 'casacore') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/measures
@@ -215,19 +177,17 @@ jobs:
       # compile.
       # Keyed on uv.lock so it invalidates exactly when a pinned version moves.
       - name: Cache source builds (aarch64)
-        if: env.SKIP_CHECKS != 'true' && matrix.arch == 'aarch64'
+        if: matrix.arch == 'aarch64'
         uses: actions/cache@v6
         with:
-          key: aarch64-builds-${{ matrix.python-version }}-${{ matrix.label }}-${{ hashFiles('uv.lock') }}
-          restore-keys: aarch64-builds-${{ matrix.python-version }}-${{ matrix.label }}-
+          key: aarch64-builds-${{ matrix.python-version }}-full-${{ hashFiles('uv.lock') }}
+          restore-keys: aarch64-builds-${{ matrix.python-version }}-full-
           path: ~/.cache/uv
 
       - name: Install pfb-imaging
-        if: env.SKIP_CHECKS != 'true'
         run: uv sync ${{ matrix.extras }} --group test --frozen
 
       - name: Run pfb-imaging
-        if: env.SKIP_CHECKS != 'true'
         run: uv run pfb --help
 
       # Guards the silent failure mode: a build that installs and imports
@@ -236,7 +196,6 @@ jobs:
       # functional test would catch. (ducc0's *numerical* health is the next
       # step, not this one.)
       - name: Report build configuration
-        if: env.SKIP_CHECKS != 'true'
         run: |
           uv run --frozen python - <<'PY'
           import os
@@ -296,7 +255,6 @@ jobs:
       #
       # They run again as part of the suite below; they cost ~0.1 s.
       - name: Check the ducc0 gridder computes correct numbers
-        if: env.SKIP_CHECKS != 'true'
         run: uv run --frozen pytest tests/test_ducc0_gridder.py -q -m ""
 
       # The slow set runs in acceptance.yml, not here (#338). It is therefore
@@ -304,7 +262,6 @@ jobs:
       # or the -m override breaking and silently emptying that workflow --
       # which would otherwise be invisible until a release.
       - name: Check slow tests are collectable
-        if: env.SKIP_CHECKS != 'true'
         run: |
           # pytest exits 5 when a selection collects nothing. Checking the exit
           # code rather than parsing output keeps this independent of the
@@ -320,5 +277,31 @@ jobs:
       # they now run in acceptance.yml (on demand, via `/test-acceptance`)
       # and in publish.yml (which gates a release on `-m ""`).
       - name: Run tests
-        if: env.SKIP_CHECKS != 'true'
         run: uv run --frozen pytest -v tests/
+
+  # Python 3.10 supports ONLY the lightweight install: the CLI plus hip-cargo's
+  # container fallback, no extras (every extra requirement is marked off 3.10).
+  # `pfb --help` imports every cli/ module, so a heavy top-level import there
+  # fails this job. Its Python must equal the requires-python floor.
+  lightweight:
+    name: Lightweight install (3.10)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install base package (no extras)
+        run: |
+          uv venv --python 3.10
+          uv pip install .
+
+      - name: Smoke test CLI
+        run: uv run --no-sync pfb --help

@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   aarch64-builds:
-    name: Warm aarch64 source builds (py3.12, full-only)
+    name: Warm aarch64 source builds (py3.14, full)
     runs-on: ubuntu-24.04-arm
     env:
       CMAKE_ARGS: "-DDUCC0_ARCH_FLAGS=-march=armv8.2-a"
@@ -48,11 +48,11 @@ jobs:
         if: env.SKIP_CHECKS != 'true'
         uses: actions/checkout@v7
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.14
         if: env.SKIP_CHECKS != 'true'
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Install aarch64 build dependencies
         if: env.SKIP_CHECKS != 'true'
@@ -72,8 +72,8 @@ jobs:
         if: env.SKIP_CHECKS != 'true'
         uses: actions/cache@v6
         with:
-          key: aarch64-builds-3.12-full-only-${{ hashFiles('uv.lock') }}
-          restore-keys: aarch64-builds-3.12-full-only-
+          key: aarch64-builds-3.14-full-${{ hashFiles('uv.lock') }}
+          restore-keys: aarch64-builds-3.14-full-
           path: ~/.cache/uv
 
       - name: Install pfb-imaging
