@@ -9,6 +9,7 @@ positions/fluxes and a brute-force DFT oracle), not against the legacy
 """
 
 import glob
+import importlib.util
 from pathlib import Path
 
 import numpy as np
@@ -107,6 +108,28 @@ def test_scratch_retained_by_default(ms_name, tmp_path):
     )
     assert Path(outname + "_I.scratch").exists()
     assert Path(outname + "_I.dt").exists()
+
+
+def test_rephasing_without_casacore_names_the_extra_before_ray(ms_name, tmp_path, monkeypatch):
+    """Without pyrap, a rephasing run fails on the driver naming [casacore] (#404).
+
+    It used to start Ray, submit pass 1 and die inside the task with a bare
+    ModuleNotFoundError. The test MS has one field, so only an off-centre
+    --phase-dir makes pass 1 rephase.
+    """
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "pyrap" else real(name, *a))
+    with pytest.raises(ImportError, match=r"pfb-imaging\[casacore\]"):
+        imager_core(
+            [Path(ms_name)],
+            str(tmp_path / "out"),
+            product="I",
+            field_of_view=1.0,
+            phase_dir="00:00:00,-80:00:00",
+            overwrite=True,
+            keep_ray_alive=True,
+        )
+    assert not list(tmp_path.glob("out*.scratch")), "pass 1 started"
 
 
 @pytest.mark.slow

@@ -1,4 +1,5 @@
 import gc
+import importlib.util
 import json
 import os
 import time
@@ -1498,6 +1499,23 @@ def imager(
     log.info(f"Number of output bands determined to be {nband} based on channel width and freq range")
     # tangent point of the output image grid
     grid_radec = radec_new if radec_new is not None else field_centres[0]
+
+    # pyrap (the casacore extra) resolves a named --target here on the driver, and
+    # rephases in every pass-1 task whose field is off the new centre (a reused
+    # scratch runs no pass 1). Name the missing extra before either starts, as hci
+    # does, instead of a bare ModuleNotFoundError from inside a Ray task (#404).
+    named_target = target is not None and len(target.split(",")) != 2
+    rephase = (
+        not reuse
+        and radec_new is not None
+        and not all(np.allclose(radec_new, fc, rtol=0, atol=1e-9) for fc in field_centres)
+    )
+    if (named_target or rephase) and importlib.util.find_spec("pyrap") is None:
+        log.error_and_raise(
+            "Rephasing (--phase-dir, or several fields) and a named --target need python-casacore: "
+            "install pfb-imaging[casacore]",
+            ImportError,
+        )
 
     def target_offset(time_out):
         """(l0, m0) of --target w.r.t. the tangent point, at time_out (unix s)."""
