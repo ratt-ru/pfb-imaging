@@ -32,14 +32,6 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
 
-      - name: Cache uv dependencies
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/uv
-          key: ${{ runner.os }}-uv-${{ hashFiles('uv.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-uv-
-
       - name: Install dependencies
         run: uv sync --group dev
 
@@ -117,6 +109,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config
 
+      # setup-uv caches its own cache directory (it sets UV_CACHE_DIR), keyed on
+      # OS, arch, Python and uv.lock. On aarch64 that cache carries the source
+      # builds (ducc0), since its prune keeps wheels built from source;
+      # warm-caches.yml saves it on main. An actions/cache step on ~/.cache/uv
+      # would save nothing: uv no longer writes there.
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
         with:
@@ -172,17 +169,6 @@ jobs:
           done
           tar xzf WSRT_Measures.ztar -C ~/measures
           echo "measures.directory: ~/measures" > ~/.casarc
-
-      # Source-build cache. Without it every arm run repays the full ducc0
-      # compile.
-      # Keyed on uv.lock so it invalidates exactly when a pinned version moves.
-      - name: Cache source builds (aarch64)
-        if: matrix.arch == 'aarch64'
-        uses: actions/cache@v6
-        with:
-          key: aarch64-builds-${{ matrix.python-version }}-full-${{ hashFiles('uv.lock') }}
-          restore-keys: aarch64-builds-${{ matrix.python-version }}-full-
-          path: ~/.cache/uv
 
       - name: Install pfb-imaging
         run: uv sync ${{ matrix.extras }} --group test --frozen

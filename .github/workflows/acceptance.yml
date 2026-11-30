@@ -247,14 +247,6 @@ jobs:
           tar xzf WSRT_Measures.ztar -C ~/measures
           echo "measures.directory: ~/measures" > ~/.casarc
 
-      - name: Cache source builds (aarch64)
-        if: matrix.arch == 'aarch64'
-        uses: actions/cache@v6
-        with:
-          key: aarch64-builds-${{ matrix.python-version }}-full-${{ hashFiles('uv.lock') }}
-          restore-keys: aarch64-builds-${{ matrix.python-version }}-full-
-          path: ~/.cache/uv
-
       - name: Install pfb-imaging
         run: uv sync ${{ matrix.extras }} --group test --frozen
 

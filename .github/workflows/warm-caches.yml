@@ -6,7 +6,8 @@ name: Warm Caches
 # those caches are worth keeping warm from here:
 #
 #   * the aarch64 source builds -- ducc0 compiles from sdist on arm, which is
-#     the slowest part of that leg;
+#     the slowest part of that leg. They live in setup-uv's own cache
+#     (enable-cache), whose prune keeps wheels built from source;
 #   * the CASA measures, fetched from ftp.astron.nl, which is flaky.
 #
 # The x86_64 uv cache is not warmed: setup-uv prunes pre-built wheels before
@@ -17,6 +18,8 @@ name: Warm Caches
 # their own cache.
 #
 # The keys must stay identical to the ones ci.yml and acceptance.yml restore.
+# setup-uv derives its key from the runner's OS and arch, the Python and uv.lock,
+# so the aarch64 job here must use the Python of ci.yml's arm64 leg.
 on:
   push:
     branches:
@@ -67,14 +70,6 @@ jobs:
         with:
           enable-cache: true
           activate-environment: true
-
-      - name: Cache source builds (aarch64)
-        if: env.SKIP_CHECKS != 'true'
-        uses: actions/cache@v6
-        with:
-          key: aarch64-builds-3.14-full-${{ hashFiles('uv.lock') }}
-          restore-keys: aarch64-builds-3.14-full-
-          path: ~/.cache/uv
 
       - name: Install pfb-imaging
         if: env.SKIP_CHECKS != 'true'
