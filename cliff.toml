@@ -54,14 +54,14 @@ trim = true
 conventional_commits = true
 filter_unconventional = false
 split_commits = false
-# Unconventional commits (kept by filter_unconventional = false) carry their whole
-# message, which for a squash merge can run to hundreds of lines; the body template
-# renders only the first line. The body is not stripped here, because git-cliff
-# parses after preprocessing and a `BREAKING CHANGE:` footer must survive.
+# No commit_preprocessors, unlike hip-cargo's template: it strips the "(#N)"
+# that GitHub appends to squash-merge subjects, because the body links the PR
+# from commit.remote.pr_number. pfb merges with merge commits, so most "(#N)"
+# are issue references in commit subjects with no PR behind them, and stripping
+# them dropped 17 of them from the 0.1.0 changelog.
 commit_preprocessors = [
-    # GitHub appends "(#N)" to squash-merge subjects; the body template already
-    # links the PR, so drop the bare reference to avoid doubling it.
-    { pattern = "(?m) \\(#[0-9]+\\)$", replace = "" },
+    # The CI-skip tag (testing-and-ci.md §4) is not part of the change.
+    { pattern = " ?\\[skip checks\\]", replace = "" },
 ]
 commit_parsers = [
     { message = "^feat", group = "Added" },
