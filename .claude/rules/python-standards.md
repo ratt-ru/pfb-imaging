@@ -3,7 +3,10 @@
 Read this when editing or creating `**/*.py` files.
 
 ## 1. Type Hints and Modern Python
-* Python 3.10+ features are allowed and encouraged.
+* Python 3.10+ features are allowed and encouraged; nothing newer (ruff's `target-version` is
+  `py310`). Python 3.10 gets the lightweight install only, and `pfb --help` must still import
+  every `cli/` module there. The full install needs 3.11+, and every requirement in an extra
+  carries `python_version >= '3.11'` (`tests/test_optional_extras.py` enforces it).
 * Always use type hints for function signatures.
 * Use `from typing import Any` for generic types.
 * Use `typing_extensions.Annotated` when needed for forward compatibility, but assume the project only supports Python 3.10+. Do not import from `typing_extensions` unless required.

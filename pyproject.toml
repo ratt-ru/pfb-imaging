@@ -7,7 +7,7 @@ authors = [
 ]
 license = "MIT"
 readme = "README.md"
-requires-python = ">=3.10, <3.14"
+requires-python = ">=3.10"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -16,6 +16,8 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Astronomy"
 ]
 
@@ -32,48 +34,52 @@ Homepage = "https://github.com/ratt-ru/pfb-imaging"
 
 [project.optional-dependencies]
 # The full install: everything any command needs to run natively, on
-# linux-x86_64 and linux-aarch64 alike. Everything here installs from wheels, or
+# linux-x86_64 and linux-aarch64 alike, on Python 3.11 and later. Everything here installs from wheels, or
 # from a source build that needs nothing beyond a C/C++ compiler and cmake.
 #
 # Deliberately NOT here: anything that drags in python-casacore, which has never
 # published an aarch64 wheel. It is the casacore extra below.
+#
+# Python 3.10 gets the lightweight install only, and a whole extra cannot carry
+# a Python requirement, so EVERY requirement in `full` and `casacore` carries
+# python_version >= '3.11' (joined with `and` to any other marker). On 3.10,
+# `pip install pfb-imaging[full]` then installs exactly the lightweight install
+# and every command falls back to the container, rather than running natively
+# on a partial stack. tests/test_optional_extras.py fails on a line without it.
 full = [
-    "katbeam>=0.1",
+    "katbeam>=0.1 ; python_version >= '3.11'",
     # spec 0.1 holds for every 0.1.x release; a breaking spec change bumps the minor.
     # Floor moves to >=0.1 once 0.1.0 is on PyPI.
-    "pfb-model-spec[full]>=0.1.0,<0.2",
-    "codex-africanus[dask,scipy,astropy] >= 0.4.4",
+    "pfb-model-spec[full]>=0.1.0,<0.2 ; python_version >= '3.11'",
+    "codex-africanus[dask,scipy,astropy] >= 0.4.4 ; python_version >= '3.11'",
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
-    "numba",
-    "ray[default,serve]>=2.55.0",
+    "numba ; python_version >= '3.11'",
+    "ray[default,serve]>=2.55.0 ; python_version >= '3.11'",
     "radiomesh>=0.1.2 ; python_version >= '3.11'",
-    "rarg-numba-patterns>=0.0.1",
+    "rarg-numba-patterns>=0.0.1 ; python_version >= '3.11'",
     "rarg-python-patterns>=0.0.4 ; python_version >= '3.11'",
-    "scikit-image>=0.24.0",
-    "PyWavelets>=1.7.0",
-    "numexpr>=2.10.1",
-    "ducc0>=0.35.0",
-    "jax[cpu]>=0.4.31",
+    "scikit-image>=0.24.0 ; python_version >= '3.11'",
+    "PyWavelets>=1.7.0 ; python_version >= '3.11'",
+    "numexpr>=2.10.1 ; python_version >= '3.11'",
+    "ducc0>=0.35.0 ; python_version >= '3.11'",
+    "jax[cpu]>=0.4.31 ; python_version >= '3.11'",
     # fsspec resolves s3:// URLs (utils/naming, core/hci, core/degrid) through
     # s3fs lazily. It used to arrive incidentally via dask-ms[s3]; with dask-ms
     # gone it has to be requested directly.
     # Pure-python, so it costs nothing on any arch.
-    "s3fs",
-    # regions 0.12 is the first release with a manylinux aarch64 wheel, but it
-    # requires python>=3.11. Keep the floor low on 3.10, which is x86-only in
-    # practice anyway (arcae publishes no cp310 aarch64 wheel either).
-    "regions>=0.9 ; python_version < '3.11'",
+    "s3fs ; python_version >= '3.11'",
+    # regions 0.12 is the first release with a manylinux aarch64 wheel.
     "regions>=0.12 ; python_version >= '3.11'",
-    "psutil>=5.9.8",
+    "psutil>=5.9.8 ; python_version >= '3.11'",
     # numba's TBB threading layer. Intel publishes manylinux_2_28_x86_64 and
     # win_amd64 wheels only, and no sdist, so the marker makes this a no-op
     # elsewhere; numba then uses its OpenMP layer (see
     # pfb_imaging.__init__._default_threading_layer()).
-    "tbb>=2021.13.1 ; platform_machine == 'x86_64'",
+    "tbb>=2021.13.1 ; python_version >= '3.11' and platform_machine == 'x86_64'",
     # Not imported by pfb: a security floor on a transitive dependency
     # (scikit-image, imageio), raised by dependabot in #230.
-    "pillow>=12.2.0",
+    "pillow>=12.2.0 ; python_version >= '3.11'",
     # With its own [full] extra: BeamWizard(band=...) downloads the beam cube
     # through gdown, which only meerkat-beams[full] installs, so without it
     # --beam-model cannot fetch a beam that is not already staged (#404).
@@ -82,16 +88,13 @@ full = [
     # >=0.3.0: lambda/D frequency extrapolation for band-edge beams
     # (landmanbester/meerkat-beams#42, D59).
     "meerkat-beams[full]>=0.3.0 ; python_version >= '3.11'",
-    "xarray",
+    "xarray ; python_version >= '3.11'",
     # zarr-python 3 (python>=3.11), still writing the v2 format: see
     # pfb_imaging.ZARR_ENV and D62. It allows numcodecs >= 0.16, the first
     # release with aarch64 wheels, so arm no longer compiles numcodecs.
-    # The <3 cap on 3.10 is load bearing: zarr 3 needs 3.11, and with
-    # prerelease="allow" an uncapped 3.10 resolves the 3.0.0a5 alpha.
     "zarr>=3 ; python_version >= '3.11'",
-    "zarr<3 ; python_version < '3.11'",
-    "astropy",
-    "scipy",
+    "astropy ; python_version >= '3.11'",
+    "scipy ; python_version >= '3.11'",
     # write support lives on the 0.4.0-alpha line, which is cut from commits
     # LATER than 0.5.x -- these version numbers do not order by capability.
     # NEVER raise the <0.5.0 ceilings: 0.5.x has no write support at all.
@@ -146,7 +149,7 @@ full = [
 # ABI is in the casacore .so. A NumPy-2 casacore is required; conda-forge has
 # one for linux-aarch64 (casacore 3.8.1). See README's aarch64 section.
 casacore = [
-    "codex-africanus[python-casacore] >= 0.4.4",
+    "codex-africanus[python-casacore] >= 0.4.4 ; python_version >= '3.11'",
 ]
 
 [project.scripts]
@@ -159,7 +162,7 @@ build-backend = "uv_build"
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py310"
 # "*.md": ruff 0.16+ formats Python code blocks embedded in Markdown; our
 # README/wiki snippets are illustrative signature fragments (e.g. `] = 10,`)
 # that ruff would rewrite into standalone-valid but misleading code
