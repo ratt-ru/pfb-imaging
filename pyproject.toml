@@ -252,10 +252,10 @@ prerelease="allow"
 # meerkat-beams from git until 0.4.0 is released: main's beam_on_grid
 # (landmanbester/meerkat-beams#60), the set_pointing_centre /
 # partition_mueller(pointing_centre=...) renames (#58), the interim vertical
-# flip of the beam patterns (BeamWizard.flip_y), and #64: the per-call
+# flip of the beam patterns (BeamWizard.flip_y), and landmanbester/meerkat-beams#64: the per-call
 # get_time_variable_beamgain(pointing_centre=...) hci's transient injection
 # needs, with flip_y applied to that point gain too. Pinned by rev on
-# meerkat-beams' pin/pfb-417 branch (#64's commits without its merge of main):
+# meerkat-beams' pin/pfb-417 branch (that PR's commits without its merge of main):
 # main pins hip-cargo to its git main, uv carries that pin into this lock, and
 # its 0.5.0 generator breaks tests/test_roundtrip.py here until pfb's cli/ is
 # regenerated with it.
