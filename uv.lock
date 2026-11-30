@@ -3606,11 +3606,14 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-all = [
+casacore = [
+    { name = "codex-africanus", extra = ["python-casacore"] },
+]
+full = [
     { name = "arcae", marker = "python_full_version >= '3.11'" },
     { name = "astropy", version = "6.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "astropy", version = "7.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "codex-africanus", extra = ["astropy", "dask", "python-casacore", "scipy"] },
+    { name = "codex-africanus", extra = ["astropy", "dask", "scipy"] },
     { name = "ducc0" },
     { name = "jax", version = "0.6.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "jax", version = "0.10.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -3645,50 +3648,6 @@ all = [
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-casacore = [
-    { name = "codex-africanus", extra = ["python-casacore"] },
-]
-full = [
-    { name = "arcae", marker = "python_full_version >= '3.11'" },
-    { name = "astropy", version = "6.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "astropy", version = "7.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "codex-africanus", extra = ["astropy", "dask", "scipy"] },
-    { name = "ducc0" },
-    { name = "jax", version = "0.6.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "jax", version = "0.10.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "katbeam" },
-    { name = "katpoint", marker = "python_full_version >= '3.11'" },
-    { name = "meerkat-beams", marker = "python_full_version >= '3.11'" },
-    { name = "msv4-utils", marker = "python_full_version >= '3.11'" },
-    { name = "numba" },
-    { name = "numexpr" },
-    { name = "pfb-model-spec", extra = ["full"] },
-    { name = "pillow" },
-    { name = "psutil" },
-    { name = "pywavelets", version = "1.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "pywavelets", version = "1.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "radiomesh", marker = "python_full_version >= '3.11'" },
-    { name = "rarg-numba-patterns" },
-    { name = "rarg-python-patterns", marker = "python_full_version >= '3.11'" },
-    { name = "ray", extra = ["default", "serve"] },
-    { name = "regions", version = "0.10", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "regions", version = "0.12", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "s3fs" },
-    { name = "scikit-image", version = "0.25.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "scikit-image", version = "0.26.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "xarray", version = "2025.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "xarray", version = "2026.4.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "xarray-kat", marker = "python_full_version >= '3.11'" },
-    { name = "xarray-ms", marker = "python_full_version >= '3.11'" },
-    { name = "zarr", version = "2.18.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
-    { name = "zarr", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-]
-x86 = [
-    { name = "tbb", marker = "platform_machine == 'x86_64'" },
-]
 
 [package.dev-dependencies]
 dev = [
@@ -3716,14 +3675,10 @@ requires-dist = [
     { name = "jax", extras = ["cpu"], marker = "extra == 'full'", specifier = ">=0.4.31" },
     { name = "katbeam", marker = "extra == 'full'", specifier = ">=0.1" },
     { name = "katpoint", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = "<1" },
-    { name = "meerkat-beams", marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/landmanbester/meerkat-beams?rev=ffd28979893fd3278f533cde809817317d398c6b" },
-    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'all'", git = "https://github.com/landmanbester/meerkat-beams?rev=ffd28979893fd3278f533cde809817317d398c6b" },
+    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/landmanbester/meerkat-beams?rev=ffd28979893fd3278f533cde809817317d398c6b" },
     { name = "msv4-utils", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.0.3" },
     { name = "numba", marker = "extra == 'full'" },
     { name = "numexpr", marker = "extra == 'full'", specifier = ">=2.10.1" },
-    { name = "pfb-imaging", extras = ["casacore"], marker = "extra == 'all'" },
-    { name = "pfb-imaging", extras = ["full"], marker = "extra == 'all'" },
-    { name = "pfb-imaging", extras = ["x86"], marker = "extra == 'all'" },
     { name = "pfb-model-spec", extras = ["full"], marker = "extra == 'full'", specifier = ">=0.1.0,<0.2" },
     { name = "pillow", marker = "extra == 'full'", specifier = ">=12.2.0" },
     { name = "psutil", marker = "extra == 'full'", specifier = ">=5.9.8" },
@@ -3737,14 +3692,14 @@ requires-dist = [
     { name = "s3fs", marker = "extra == 'full'" },
     { name = "scikit-image", marker = "extra == 'full'", specifier = ">=0.24.0" },
     { name = "scipy", marker = "extra == 'full'" },
-    { name = "tbb", marker = "platform_machine == 'x86_64' and extra == 'x86'", specifier = ">=2021.13.1" },
+    { name = "tbb", marker = "platform_machine == 'x86_64' and extra == 'full'", specifier = ">=2021.13.1" },
     { name = "xarray", marker = "extra == 'full'" },
     { name = "xarray-kat", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.0.6" },
     { name = "xarray-ms", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.0a12,<0.5.0" },
     { name = "zarr", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=3" },
     { name = "zarr", marker = "python_full_version < '3.11' and extra == 'full'", specifier = "<3" },
 ]
-provides-extras = ["full", "casacore", "x86", "all"]
+provides-extras = ["full", "casacore"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -1,7 +1,7 @@
 # Profiling scripts
 
 Run everything from the repo root, in an environment with the scientific stack
-(`uv sync --extra all --group dev`):
+(`uv sync --all-extras --group dev`):
 
 ```bash
 uv run python scripts/profiling/<script>.py --help

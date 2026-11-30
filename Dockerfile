@@ -9,10 +9,9 @@ FROM base-${TARGETARCH}
 # Set automatically by buildx; redeclared to use it inside this stage.
 ARG TARGETARCH
 
-# Which extras to install. Defaults to the full cross-platform stack plus the
-# casacore extra, i.e. the pre-split behaviour. Override to build
-# a lean arm image:  --build-arg PFB_EXTRAS=".[full]"
-ARG PFB_EXTRAS=".[all]"
+# Which extras to install: the full install plus the casacore extra by default.
+# Override to build a lean image without casacore:  --build-arg PFB_EXTRAS=".[full]"
+ARG PFB_EXTRAS=".[full,casacore]"
 
 WORKDIR /app
 

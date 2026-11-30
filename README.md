@@ -22,10 +22,16 @@ _include:
 
 **Full stack:**
 
-To run the code natively you need to install the full stack using
+To run every command natively, install the full stack:
 
 ```bash
-pip install "pfb-imaging[all]"
+pip install "pfb-imaging[full]"
+```
+
+and, for rephasing (`--phase-dir`) and `--target`, the casacore extra as well:
+
+```bash
+pip install "pfb-imaging[full,casacore]"
 ```
 
 For maximum performance install `ducc0` in no-binary mode:
@@ -42,10 +48,8 @@ The dependencies are split so the cross-platform stack installs cleanly on
 
 | extra | contents | notes |
 |---|---|---|
-| `full` | the cross-platform scientific stack | every command: `imager`, `deconv`, `degrid`, `restore` and `hci` |
+| `full` | the scientific stack, including `tbb` on x86_64 | every command: `imager`, `deconv`, `degrid`, `restore` and `hci` |
 | `casacore` | `codex-africanus[python-casacore]` | rephasing and `--target`. No aarch64 wheel — see below |
-| `x86` | `tbb` | x86_64-only; a no-op elsewhere |
-| `all` | all of the above | safe on every architecture |
 
 `pip install "pfb-imaging[full]"` is enough for `imager`, `deconv`, `degrid`,
 `restore` and `hci` — every command, on MSv4 **and** MSv2 data, because those
@@ -106,10 +110,10 @@ or build casacore ≥3.6 from source with NumPy 2 present, then:
 
 ```bash
 sudo apt install libboost-python-dev libcfitsio-dev wcslib-dev libblas-dev liblapack-dev
-pip install "pfb-imaging[casacore]"
+pip install "pfb-imaging[full,casacore]"
 ```
 
-Until then, `[casacore]` — i.e. `hci`, rephasing and `--target` — does not work
+Until then, `[casacore]` — i.e. rephasing and `--target` — does not work
 on aarch64 with the distro casacore. `[full]`, which is the whole main pipeline,
 is unaffected.
 
@@ -316,8 +320,8 @@ This project uses:
 git clone https://github.com/ratt-ru/pfb-imaging.git
 cd pfb-imaging
 
-# Install dependencies with development tools
-uv sync --extra all --group dev
+# Install dependencies with development tools (on aarch64: --extra full)
+uv sync --all-extras --group dev
 
 # Install pre-commit hooks (recommended)
 uv run pre-commit install --hook-type commit-msg

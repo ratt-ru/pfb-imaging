@@ -436,8 +436,8 @@ def test_beam_for_band_places_the_beam_about_pointing_and_target(grid_dtype, tar
 def l_band_wizard():
     """The hci wizard on the real L-band cube, or a skip where it cannot be fetched.
 
-    The cube downloads through gdown, which only meerkat-beams' [full] extra
-    installs, and pfb's full-only legs do not carry it (the [casacore] extra does).
+    The cube downloads through gdown, which comes with pfb's full extra (through
+    meerkat-beams[full]); a hand-built environment may still lack it.
     """
     staged = bds_path("L").exists() or input_zarr_path("L").exists()
     if not staged and find_spec("gdown") is None:

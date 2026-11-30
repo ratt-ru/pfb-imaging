@@ -157,8 +157,8 @@ jobs:
           - runner: ubuntu-latest
             arch: x86_64
             python-version: "3.12"
-            extras: "--extra all"
-            label: all
+            extras: "--extra full --extra casacore"
+            label: full+casacore
             cmake_args: ""
 
           - runner: ubuntu-24.04-arm
@@ -216,7 +216,7 @@ jobs:
       # Shares ci.yml's cache key so the measures data is fetched once for the
       # whole repository, not once per workflow.
       - name: Load cached CASA Measures Data
-        if: contains(matrix.extras, 'all')
+        if: contains(matrix.extras, 'casacore')
         id: load-cached-casa-measures
         uses: actions/cache@v6
         with:
@@ -226,7 +226,7 @@ jobs:
             ~/.casarc
 
       - name: Download and install CASA Measures Data
-        if: contains(matrix.extras, 'all') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
+        if: contains(matrix.extras, 'casacore') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/measures

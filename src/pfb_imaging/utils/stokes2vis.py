@@ -440,7 +440,7 @@ def stokes_vis(
             uvw_old = synthesize_uvw(antpos, mjd_time, ant1, ant2, np.asarray(radec).squeeze())
         except ImportError as e:
             raise ImportError(
-                "Rephasing (multi-field mosaics or phase_dir) requires python-casacore. Install pfb-imaging[full]."
+                "Rephasing (multi-field mosaics or phase_dir) requires python-casacore. Install pfb-imaging[casacore]."
             ) from e
         w_diff = uvw_new[:, 2:] - uvw_old[:, 2:]
         freqfactor = -2j * np.pi * freq[None, :] / lightspeed

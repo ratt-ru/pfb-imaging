@@ -87,14 +87,14 @@ jobs:
           - runner: ubuntu-latest
             arch: x86_64
             python-version: "3.11"
-            extras: "--extra all"
-            label: all
+            extras: "--extra full --extra casacore"
+            label: full+casacore
             cmake_args: ""
           - runner: ubuntu-latest
             arch: x86_64
             python-version: "3.13"
-            extras: "--extra all"
-            label: all
+            extras: "--extra full --extra casacore"
+            label: full+casacore
             cmake_args: ""
 
           # ---- x86_64: prove the cross-platform extra really is self-contained.
@@ -182,7 +182,7 @@ jobs:
       # constant so no third-party request is made on a cache hit -- the
       # previous etag fingerprint contacted astron.nl on every matrix leg.
       - name: Load cached CASA Measures Data
-        if: env.SKIP_CHECKS != 'true' && contains(matrix.extras, 'all')
+        if: env.SKIP_CHECKS != 'true' && contains(matrix.extras, 'casacore')
         id: load-cached-casa-measures
         uses: actions/cache@v6
         with:
@@ -192,7 +192,7 @@ jobs:
             ~/.casarc
 
       - name: Download and install CASA Measures Data
-        if: env.SKIP_CHECKS != 'true' && contains(matrix.extras, 'all') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
+        if: env.SKIP_CHECKS != 'true' && contains(matrix.extras, 'casacore') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/measures

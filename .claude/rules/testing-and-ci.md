@@ -50,7 +50,7 @@ What skips now is only what genuinely needs the extra, and each declares it for 
 | `drop_column`, `make_multi_spw_ms` | python-casacore | same |
 | `test_stokes_vis_beam_on_image_grid` | pyrap | rephasing calls africanus' `synthesize_uvw` |
 | the `needs_rephasing` fixture (`--phase-dir`, `--target` tests in `test_imager.py`, `test_hci.py`) | pyrap | `utils/astrometry` wraps pyrap measures |
-| the `l_band_wizard` fixture (`test_hci_common.py`) | gdown, unless the L cube is already staged | the cube downloads through gdown, which only `meerkat-beams[full]` installs, and only the `[all]` extra pulls that in |
+| the `l_band_wizard` fixture (`test_hci_common.py`) | gdown, unless the L cube is already staged | the cube downloads through gdown, which `[full]` brings in through `meerkat-beams[full]`; it skips only in an environment built by hand |
 
 No test needs dask-ms any more: `ms_meta`, `sky_truth` and every test that writes the MS go
 through arcae, and the dask-ms `hci` and its tests are gone (D61).
@@ -92,13 +92,13 @@ The distinction that *is* load-bearing is the `full` extra:
 
 ```bash
 uv sync --group dev                 # lint/cab tooling only — the Code Quality job
-uv sync --extra all --group dev    # + the scientific stack — tests, and local work
+uv sync --all-extras --group dev   # + the full install and casacore — tests, and local work
 ```
 
 **Never put `pfb-imaging[full]` into the `dev` group.** `dev` is a uv default group, so
 doing so drags ray/ducc0/jax/africanus into `uv sync --group dev` — i.e. into the
 Code Quality job, whose entire body is `ruff format --check .` and `ruff check .`, and into
-`update-cabs`, which only needs hip-cargo. Jobs that need the stack name `--extra all`
+`update-cabs`, which only needs hip-cargo. Jobs that need the stack name their extras
 explicitly.
 
 ### arcae / python-casacore coexistence
@@ -116,14 +116,14 @@ wiki design-decisions D14).
 uv run pytest tests/          # 1186 tests, ~115 s -- run THIS
 ```
 
-(On a `[full]`-only install 14 of those skip -- casacore's write API, rephasing, and the real L-band beam, which needs `[all]`; the rest pass. Counts here are *collected*
+(Without the `[casacore]` extra 12 of those skip -- casacore's write API and rephasing; the rest pass. Counts here are *collected*
 counts, which `scripts/check_docs.py` measures and checks — pass/skip totals are not pinned
 because they depend on which extras are installed.)
 
 **Never run the slow set unless you changed a shared fixture.** `uv run pytest -m slow tests/`
 runs the 78 deselected ones and costs ~465 s; `uv run pytest -m "" tests/` costs ~9.6 min. CI
 already runs the fast set on every PR push across four legs — x86_64 3.11 and 3.13 with
-`--extra all`, x86_64 3.12 and aarch64 3.12 with `--extra full` — and the slow set separately
+`--extra full --extra casacore`, x86_64 3.12 and aarch64 3.12 with `--extra full` — and the slow set separately
 (see below).
 Reproducing one leg locally costs more than a push and covers less. Run fast, push, read the
 result.

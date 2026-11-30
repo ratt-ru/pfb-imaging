@@ -53,9 +53,10 @@ memory discipline, and `docs/wiki/memory-and-ray.md` has the measured story.
 ## Core Dependencies
 
 * Minimize external dependencies. The lightweight install provides CLI and cab definitions
-  only (sole dependency: `hip-cargo`); the scientific stack is the optional `[full]` extra.
+  only (sole dependency: `hip-cargo`); the scientific stack is the optional `[full]` extra,
+  and python-casacore (rephasing, `--target`) the optional `[casacore]` extra.
 * One `dev` group, with the scientific stack behind extras. Local work and tests want
-  **`uv sync --extra all --group dev`** (what CI installs); `--group dev` alone is lint/cab
+  **`uv sync --all-extras --group dev`** (what CI installs on x86_64); `--group dev` alone is lint/cab
   tooling only. **Never put `pfb-imaging[full]` into `dev`** —
   `.claude/rules/testing-and-ci.md` §1 says why.
 

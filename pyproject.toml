@@ -31,15 +31,12 @@ dependencies = [
 Homepage = "https://github.com/ratt-ru/pfb-imaging"
 
 [project.optional-dependencies]
-# Cross-platform scientific stack. Everything here installs from wheels, or
-# from a source build that needs nothing beyond a C/C++ compiler and cmake, on
-# both linux-x86_64 and linux-aarch64. This is what `deconv`, `restore` and the
-# MSv4/xarray-ms path need.
+# The full install: everything any command needs to run natively, on
+# linux-x86_64 and linux-aarch64 alike. Everything here installs from wheels, or
+# from a source build that needs nothing beyond a C/C++ compiler and cmake.
 #
-# Deliberately NOT here (see the casacore/x86 extras below):
-#   * anything that drags in python-casacore -- no aarch64 wheel has ever been
-#     published, and casacore is on its way out of this project anyway;
-#   * tbb -- Intel ships x86_64/win_amd64 wheels only, and no sdist at all.
+# Deliberately NOT here: anything that drags in python-casacore, which has never
+# published an aarch64 wheel. It is the casacore extra below.
 full = [
     "katbeam>=0.1",
     # spec 0.1 holds for every 0.1.x release; a breaking spec change bumps the minor.
@@ -69,19 +66,22 @@ full = [
     "regions>=0.9 ; python_version < '3.11'",
     "regions>=0.12 ; python_version >= '3.11'",
     "psutil>=5.9.8",
+    # numba's TBB threading layer. Intel publishes manylinux_2_28_x86_64 and
+    # win_amd64 wheels only, and no sdist, so the marker makes this a no-op
+    # elsewhere; numba then uses its OpenMP layer (see
+    # pfb_imaging.__init__._default_threading_layer()).
+    "tbb>=2021.13.1 ; platform_machine == 'x86_64'",
     # Not imported by pfb: a security floor on a transitive dependency
     # (scikit-image, imageio), raised by dependabot in #230.
     "pillow>=12.2.0",
-    # meerkat-beams WITHOUT its [full] extra, plus the deps pfb's imports from
-    # it actually need. meerkat_beams.utils.BeamWizard uses
-    # astropy/numpy/scipy/xarray/numcodecs/zarr, and beam_on_grid numba
-    # (declared above). The [full] extra adds its CLI converters' dependencies
-    # (matplotlib, xarray-fits, ...), which pfb never imports; [all] still pulls it.
+    # With its own [full] extra: BeamWizard(band=...) downloads the beam cube
+    # through gdown, which only meerkat-beams[full] installs, so without it
+    # --beam-model cannot fetch a beam that is not already staged (#404).
     # >=0.2.0: get_rotation_averaged_beam/partition_mueller take nthreads and
     # pa_tolerance (landmanbester/meerkat-beams#40), which pass 1 and degrid pass.
     # >=0.3.0: lambda/D frequency extrapolation for band-edge beams
     # (landmanbester/meerkat-beams#42, D59).
-    "meerkat-beams>=0.3.0 ; python_version >= '3.11'",
+    "meerkat-beams[full]>=0.3.0 ; python_version >= '3.11'",
     "xarray",
     # zarr-python 3 (python>=3.11), still writing the v2 format: see
     # pfb_imaging.ZARR_ENV and D62. It allows numcodecs >= 0.16, the first
@@ -147,27 +147,6 @@ full = [
 # one for linux-aarch64 (casacore 3.8.1). See README's aarch64 section.
 casacore = [
     "codex-africanus[python-casacore] >= 0.4.4",
-]
-
-# x86_64-only accelerators. The marker is deliberate and not redundant with the
-# extra name: it makes `[x86]` a harmless no-op on other architectures, so the
-# `all` aggregate below and any copy-pasted install command stay valid on arm.
-#
-# tbb: Intel publishes manylinux_2_28_x86_64 + win_amd64 wheels and no sdist,
-# for every version ever released. numba falls back to its OpenMP layer
-# elsewhere -- see pfb_imaging.__init__._default_threading_layer().
-x86 = [
-    "tbb>=2021.13.1 ; platform_machine == 'x86_64'",
-]
-
-# Everything, i.e. the pre-split `full`. Safe on every architecture: the x86
-# extra resolves to nothing off x86_64.
-all = [
-    "pfb-imaging[full]",
-    # restores meerkat-beams' own [full] extra (its CLI converters' deps)
-    "meerkat-beams[full]>=0.3.0 ; python_version >= '3.11'",
-    "pfb-imaging[casacore]",
-    "pfb-imaging[x86]",
 ]
 
 [project.scripts]

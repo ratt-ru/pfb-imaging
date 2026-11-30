@@ -1,9 +1,9 @@
 """Guards for the optional-extra split that keeps pfb-imaging installable on arm.
 
-python-casacore has never published a linux-aarch64 wheel and dask-ms depends
-on it unconditionally, so both sit behind the ``[casacore]`` extra; ``tbb`` is
-x86_64-only and sits behind ``[x86]``. These tests pin the two invariants that
-split depends on:
+python-casacore has never published a linux-aarch64 wheel, so it sits behind
+the ``[casacore]`` extra; ``tbb`` is x86_64-only and sits in ``[full]`` under a
+``platform_machine`` marker. These tests pin the two invariants that split
+depends on:
 
 1. no command's import graph reaches an optional dependency at module scope --
    a stray top-level ``from daskms import ...`` in a shared helper is the easy
@@ -119,7 +119,7 @@ def test_entry_point_does_not_import_optional_deps(entry):
         # TBB only when it is both plausible (x86_64) and actually installed.
         ("x86_64", True, "tbb"),
         ("AMD64", True, "tbb"),
-        # x86_64 without the [x86] extra: must NOT demand tbb, or numba raises
+        # x86_64 without tbb installed: must NOT demand it, or numba raises
         # "No threading layer could be loaded" at first parallel dispatch.
         ("x86_64", False, "default"),
         # No aarch64 tbb distribution exists, so the answer never depends on
