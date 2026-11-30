@@ -62,6 +62,8 @@ commit_parsers = [
     { message = "^docs", group = "Documentation" },
     { message = "^deps", group = "Dependencies" },
     { message = "^chore\\(deps\\)", group = "Dependencies" },
+    { message = "^chore\\(release\\)", skip = true },
+    # releases before 0.1.0 were bumped as "chore: bump version"
     { message = "^chore: bump version", skip = true },
     { message = "^chore: update cab", skip = true },
     { message = "^chore", group = "Miscellaneous" },
