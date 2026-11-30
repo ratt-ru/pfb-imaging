@@ -23,11 +23,12 @@ classifiers = [
 ]
 
 dependencies = [
-    # >=0.4.0: meerkat-beams requires it, so it is already in the
-    # resolution; stating it here keeps the lightweight install honest. 0.4.0
-    # also generates `X | None` for options defaulting to None, which
-    # tests/test_roundtrip.py enforces against the committed CLI sources.
-    "hip-cargo>=0.4.0",
+    # >=0.5.0rc2: the generated cli/ modules call its extras pre-flight
+    # (hip_cargo.utils.runner) and read requires_extra from option metadata,
+    # both new in 0.5.0; tests/test_roundtrip.py enforces the generator's output
+    # against the committed CLI sources. A pre-release floor also lets pip pick
+    # the rc.
+    "hip-cargo>=0.5.0rc2",
 ]
 
 [project.urls]
@@ -50,8 +51,8 @@ Homepage = "https://github.com/ratt-ru/pfb-imaging"
 full = [
     "katbeam>=0.1 ; python_version >= '3.11'",
     # spec 0.1 holds for every 0.1.x release; a breaking spec change bumps the minor.
-    # Floor moves to >=0.1 once 0.1.0 is on PyPI.
-    "pfb-model-spec[full]>=0.1.0,<0.2 ; python_version >= '3.11'",
+    # >=0.1.1rc1: the release built on hip-cargo 0.5.0.
+    "pfb-model-spec[full]>=0.1.1rc1,<0.2 ; python_version >= '3.11'",
     "codex-africanus[dask,scipy,astropy] >= 0.4.4 ; python_version >= '3.11'",
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
@@ -86,9 +87,13 @@ full = [
     # --beam-model cannot fetch a beam that is not already staged (#404).
     # >=0.2.0: get_rotation_averaged_beam/partition_mueller take nthreads and
     # pa_tolerance (landmanbester/meerkat-beams#40), which pass 1 and degrid pass.
-    # >=0.3.0: lambda/D frequency extrapolation for band-edge beams
-    # (landmanbester/meerkat-beams#42, D59).
-    "meerkat-beams[full]>=0.3.0 ; python_version >= '3.11'",
+    # >=0.4.0rc1: beam_on_grid (landmanbester/meerkat-beams#60), the
+    # set_pointing_centre / partition_mueller(pointing_centre=...) renames
+    # (landmanbester/meerkat-beams#58), the vertical flip of the beam patterns
+    # (BeamWizard.flip_y, landmanbester/meerkat-beams#62), and the per-call
+    # get_time_variable_beamgain(pointing_centre=...) that hci's transient
+    # injection needs, flipped like the patterns (landmanbester/meerkat-beams#64).
+    "meerkat-beams[full]>=0.4.0rc1 ; python_version >= '3.11'",
     "xarray ; python_version >= '3.11'",
     # zarr-python 3 (python>=3.11), still writing the v2 format: see
     # pfb_imaging.ZARR_ENV and D62. It allows numcodecs >= 0.16, the first
@@ -243,19 +248,3 @@ test = [
 
 [tool.uv]
 prerelease="allow"
-
-# meerkat-beams from git until 0.4.0 is released: main's beam_on_grid
-# (landmanbester/meerkat-beams#60), the set_pointing_centre /
-# partition_mueller(pointing_centre=...) renames (#58), the interim vertical
-# flip of the beam patterns (BeamWizard.flip_y), and landmanbester/meerkat-beams#64: the per-call
-# get_time_variable_beamgain(pointing_centre=...) hci's transient injection
-# needs, with flip_y applied to that point gain too. Pinned by rev on
-# meerkat-beams' pin/pfb-417 branch (that PR's commits without its merge of main):
-# main pins hip-cargo to its git main, uv carries that pin into this lock, and
-# its 0.5.0 generator breaks tests/test_roundtrip.py here until pfb's cli/ is
-# regenerated with it.
-# Only uv reads this table, so a wheel built with it in place still says
-# >=0.3.0 and breaks on the renames: do not release pfb-imaging until it is
-# replaced by >=0.4.0.
-[tool.uv.sources]
-meerkat-beams = { git = "https://github.com/landmanbester/meerkat-beams", rev = "ffd28979893fd3278f533cde809817317d398c6b" }

@@ -1960,21 +1960,20 @@ wheels = [
 
 [[package]]
 name = "hip-cargo"
-version = "0.4.0"
+version = "0.5.0rc2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fsspec" },
     { name = "libcst" },
+    { name = "packaging" },
     { name = "pyyaml" },
     { name = "ruff" },
     { name = "typer" },
-    { name = "typing-extensions", version = "4.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and python_full_version < '3.14'" },
-    { name = "typing-extensions", version = "4.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' or python_full_version >= '3.14'" },
     { name = "universal-pathlib" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2b/60/40340800369673b76d135b5f991ee3c23bb38ac05a0e5c8ca580feb5cf38/hip_cargo-0.4.0.tar.gz", hash = "sha256:a4cb2ad39ac2eaec064885344bd91f3c1e02a278d007984dfc8593756055696d", size = 92979, upload-time = "2026-09-23T14:57:23.233Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/c1/37f420522695363c6a2082470acd4c044bda50048f254e77cce9ceef7d34/hip_cargo-0.5.0rc2.tar.gz", hash = "sha256:01600c856b81461d8cc378f001aa36c879c52bba4bb95bc68ca1baa3673a924e", size = 118159, upload-time = "2026-11-30T20:30:58.006Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/05/67/529d7a58c8bb624f1567bb27f9b9f66c878634b641f254b52bd9c0144c02/hip_cargo-0.4.0-py3-none-any.whl", hash = "sha256:cdb5756485ec31acbe76e4f5998b881a52886a91fd11733c54a1189499a8bdb5", size = 105858, upload-time = "2026-09-23T14:57:21.821Z" },
+    { url = "https://files.pythonhosted.org/packages/97/ec/55ae6dfc8f83cea6a5df5a4a034fccbf4e2191734d5b9c446d7a5c82f865/hip_cargo-0.5.0rc2-py3-none-any.whl", hash = "sha256:b4d079d3fd06f0ec6bfac706158c0e8610498a3a63d79c5b98d876cfed01e915", size = 127833, upload-time = "2026-11-30T20:30:56.803Z" },
 ]
 
 [package.optional-dependencies]
@@ -3159,10 +3158,14 @@ wheels = [
 
 [[package]]
 name = "meerkat-beams"
-version = "0.3.0"
-source = { git = "https://github.com/landmanbester/meerkat-beams?rev=ffd28979893fd3278f533cde809817317d398c6b#ffd28979893fd3278f533cde809817317d398c6b" }
+version = "0.4.0rc1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "hip-cargo", marker = "python_full_version >= '3.11'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/83/71/02ce390480030eecafb72f52022837d59dac0e7ff8fb68cdfa09f5522980/meerkat_beams-0.4.0rc1.tar.gz", hash = "sha256:81effcb746a449050c40c0ad6b7c493f0ca0220a552341f2a382771314e0024e", size = 66583, upload-time = "2026-11-30T20:58:10.724Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7a/9b/41a810d9472702828309b14e8d2de6602e6acaaa9bb76b58d8b03d6a5c98/meerkat_beams-0.4.0rc1-py3-none-any.whl", hash = "sha256:0a92578c9dfb31d102930fef652c0a5a06962acffaf7b08d962dd69c04dc2bf8", size = 73846, upload-time = "2026-11-30T20:58:09.423Z" },
 ]
 
 [package.optional-dependencies]
@@ -4475,15 +4478,15 @@ requires-dist = [
     { name = "codex-africanus", extras = ["dask", "scipy", "astropy"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.4" },
     { name = "codex-africanus", extras = ["python-casacore"], marker = "python_full_version >= '3.11' and extra == 'casacore'", specifier = ">=0.4.4" },
     { name = "ducc0", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.35.0" },
-    { name = "hip-cargo", specifier = ">=0.4.0" },
+    { name = "hip-cargo", specifier = ">=0.5.0rc2" },
     { name = "jax", extras = ["cpu"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.31" },
     { name = "katbeam", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.1" },
     { name = "katpoint", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = "<1" },
-    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/landmanbester/meerkat-beams?rev=ffd28979893fd3278f533cde809817317d398c6b" },
+    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.0rc1" },
     { name = "msv4-utils", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.0.3" },
     { name = "numba", marker = "python_full_version >= '3.11' and extra == 'full'" },
     { name = "numexpr", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=2.10.1" },
-    { name = "pfb-model-spec", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.1.0,<0.2" },
+    { name = "pfb-model-spec", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.1.1rc1,<0.2" },
     { name = "pillow", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=12.2.0" },
     { name = "psutil", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=5.9.8" },
     { name = "pywavelets", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=1.7.0" },
@@ -4522,14 +4525,14 @@ test = [
 
 [[package]]
 name = "pfb-model-spec"
-version = "0.1.0"
+version = "0.1.1rc1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "hip-cargo", marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b8/24/a8c83b93fb3fc5ed7c5caa7b9ec49f9e2e91df1786d53960c11293407b75/pfb_model_spec-0.1.0.tar.gz", hash = "sha256:f19a8231ff021d62ab1657730d01439cb26f0df1ee19c6b3ca0b688eb11794af", size = 36020, upload-time = "2026-11-05T06:52:32.23Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/29/ec/8d8f1a248436429ee0cd29a622263efa23febe2e88ff3fea50be73859f9b/pfb_model_spec-0.1.1rc1.tar.gz", hash = "sha256:bb8e2a0ed108491fa7733fc274b8e76a209a685429a04ee6f9922c7c07a8a163", size = 35345, upload-time = "2026-11-30T20:48:33.766Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/5e/f4f67686be6bd41654166eb6e2f4d71e8b012378cf2f2d2bc78b9c7c74e2/pfb_model_spec-0.1.0-py3-none-any.whl", hash = "sha256:659c289f75542563db43f7098e0f72a1d211d5350a8175f2977c911d987d179c", size = 43495, upload-time = "2026-11-05T06:52:31.018Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/41/4f7556b7f1d6d7bba65ad367ef4930e4b43169d30268ec52f3f26f39b782/pfb_model_spec-0.1.1rc1-py3-none-any.whl", hash = "sha256:4c0605dcf89c5dadf4ecdc3f67d8877d0505e887f434106f6b3b78d35f379991", size = 42692, upload-time = "2026-11-30T20:48:32.678Z" },
 ]
 
 [package.optional-dependencies]

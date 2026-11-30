@@ -23,8 +23,8 @@ WORKDIR /app
 
 COPY --from=uv /uv /uvx /usr/local/bin/
 
-# git: any `git+` line in the `uv export` below needs it (today meerkat-beams,
-# pinned by [tool.uv.sources] until its 0.4.0 is on PyPI).
+# Any `git+` line in the `uv export` below would need git here; there are none
+# since meerkat-beams came from PyPI, so the image has no git.
 #
 # On arm64 several dependencies have no manylinux aarch64 wheel and are
 # compiled from sdist during the install below:
@@ -33,10 +33,10 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 #                    cfitsio, wcslib, and BLAS+LAPACK -- casacore's
 #                    FindCasacore.cmake marks both REQUIRED ([casacore] extra)
 #   python-lzf       tiny C extension -> C compiler         (via xarray-kat)
-# amd64 gets all of these as wheels and needs only git + gcc, so the heavy
+# amd64 gets all of these as wheels and needs only gcc, so the heavy
 # toolchain is installed conditionally and the amd64 image is unchanged.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git gcc build-essential curl \
+        gcc build-essential curl \
     && if [ "$TARGETARCH" = "arm64" ]; then \
          apt-get install -y --no-install-recommends \
            cmake ninja-build pkg-config python3-dev \
