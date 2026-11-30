@@ -280,6 +280,11 @@ def imager(
             "Defaults to the barycentre of the selected fields when more than one field is selected.",
             rich_help_panel="Imaging",
         ),
+        StimelaMeta(
+            metadata={
+                "requires_extra": "casacore",
+            },
+        ),
     ] = None,
     target: Annotated[
         str | None,

@@ -219,6 +219,7 @@ cabs:
         dtype: Optional[str]
         metadata:
           rich_help_panel: Imaging
+          requires_extra: casacore
       target:
         info:
           Predefined celestial objects known to astropy.

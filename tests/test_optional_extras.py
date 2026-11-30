@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 import tomllib
+import yaml
 from packaging.markers import default_environment
 from packaging.requirements import Requirement
 
@@ -138,6 +139,26 @@ def test_no_extra_installs_anything_on_python_310(machine):
         "these extra requirements would install on Python 3.10; add python_version >= '3.11' "
         "to each (joined with `and` to any other marker):\n  " + "\n  ".join(leaks)
     )
+
+
+# The options whose use needs the casacore extra, as each command's cab declares
+# them: hip-cargo's pre-flight then checks the extra before any work, and under
+# --backend auto falls back to the container. imager's --target is not here: a
+# coordinate target is an offset, which needs no casacore, and a named one is
+# refused by imager's own driver-side check before Ray starts.
+CASACORE_OPTIONS = {
+    "imager": {"phase-dir"},
+    "hci": {"phase-dir", "target"},
+}
+
+
+@pytest.mark.parametrize("command", ["imager", "hci", "deconv", "restore", "degrid"])
+def test_options_declare_the_casacore_extra(command):
+    cab = yaml.safe_load((SRC / "pfb_imaging" / "cabs" / f"{command}.yml").read_text())["cabs"][command]
+    declared = {
+        name for name, spec in cab["inputs"].items() if (spec.get("metadata") or {}).get("requires_extra") == "casacore"
+    }
+    assert declared == CASACORE_OPTIONS.get(command, set())
 
 
 @pytest.mark.parametrize("entry", CASACORE_FREE_ENTRY_POINTS)

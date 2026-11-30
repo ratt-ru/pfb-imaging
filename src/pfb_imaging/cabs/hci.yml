@@ -244,6 +244,7 @@ cabs:
         dtype: Optional[str]
         metadata:
           rich_help_panel: Imaging
+          requires_extra: casacore
       l2-reweight-dof:
         info:
           The degrees of freedom parameter for L2 reweighting.
@@ -323,6 +324,7 @@ cabs:
         dtype: Optional[str]
         metadata:
           rich_help_panel: Imaging
+          requires_extra: casacore
       epsilon:
         info:
           Gridder accuracy.

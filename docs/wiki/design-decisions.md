@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-11-30T12:00:00Z
+timestamp: 2026-11-30T22:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -2676,14 +2676,23 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     `full` only (which also keeps the casacore-free boundary tested), and
     `Lightweight install (3.10)`.
   - On 3.10, `pip install "pfb-imaging[full,casacore]"` installs exactly the lightweight set.
-  - `--phase-dir` and `--target` without the casacore extra raise an `ImportError` that names
-    it, before Ray starts, in both `hci` and `imager`. That is an error, not a container
-    fallback: the check runs inside the core call, outside the generated wrapper's guard.
-    Option-dependent fallback is landmanbester/hip-cargo#132.
+  - The options that need casacore declare it in their cab metadata
+    (`StimelaMeta(metadata={"requires_extra": "casacore"})`, landmanbester/hip-cargo#132):
+    `hci`'s `--phase-dir` and `--target`, and `imager`'s `--phase-dir`. hip-cargo's
+    pre-flight checks the extra before any work when such an option is set, so
+    `--backend auto` falls back to the container and `--backend native` stops with a message
+    naming the extra. `imager`'s `--target` declares nothing, because a coordinate target is an
+    offset and needs no casacore.
+  - What the metadata cannot see is still checked inside the core call, before Ray starts,
+    and raises an `ImportError` naming the extra: a named `imager --target`, and rephasing
+    implied by selecting several fields. Being inside the core call, it is an error, not a
+    container fallback.
   - Requirements added to an extra must carry the marker.
 - **Source:** `pyproject.toml` (`[project.optional-dependencies]`),
   `tests/test_optional_extras.py::test_no_extra_installs_anything_on_python_310`,
+  `tests/test_optional_extras.py::test_options_declare_the_casacore_extra`,
   `tests/test_imager.py::test_rephasing_without_casacore_names_the_extra_before_ray`,
+  `src/pfb_imaging/cli/imager.py`, `src/pfb_imaging/cli/hci.py`,
   `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/core/hci.py`, `.github/workflows/ci.yml`;
   #404, #280, landmanbester/hip-cargo#132, landmanbester/hip-cargo#141.
 

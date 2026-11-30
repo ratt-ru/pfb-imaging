@@ -332,6 +332,11 @@ def hci(
             "A named body moves between images, so it needs a single time bin.",
             rich_help_panel="Imaging",
         ),
+        StimelaMeta(
+            metadata={
+                "requires_extra": "casacore",
+            },
+        ),
     ] = None,
     l2_reweight_dof: Annotated[
         float | None,
@@ -411,6 +416,11 @@ def hci(
             help="Rephase visibilities to this phase center. "
             "Should be a string in the format 'HH:MM:SS,DD:MM:SS' (note the , delimiter)",
             rich_help_panel="Imaging",
+        ),
+        StimelaMeta(
+            metadata={
+                "requires_extra": "casacore",
+            },
         ),
     ] = None,
     epsilon: Annotated[
