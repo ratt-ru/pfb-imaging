@@ -73,7 +73,14 @@ RUN uv pip install --system --no-cache --no-deps .
 
 # CASA measures data. python-casacore needs it at runtime and, unlike the
 # x86_64 wheel, the arm source build bundles no copy. Skipped when the image
-# was built without the casacore extra.
+# was built without the casacore extra. The rc file is not /root/.casarc:
+# hip-cargo runs docker/podman as the calling user (HOME=/) and apptainer as
+# the user, and neither can read /root. casacore also reads the files listed in
+# CASARCFILES, so point that at a world-readable one.
+ENV CASARCFILES=/opt/measures/casarc
+# For the same reason matplotlib cannot create its cache under HOME=/ and warns
+# on every import; /tmp is writable for any user.
+ENV MPLCONFIGDIR=/tmp/matplotlib
 RUN if python -c "import casacore" 2>/dev/null; then \
       mkdir -p /opt/measures \
       && curl -sSL --disable-epsv --max-time 300 \
@@ -81,14 +88,15 @@ RUN if python -c "import casacore" 2>/dev/null; then \
            -o /tmp/WSRT_Measures.ztar \
       && tar xzf /tmp/WSRT_Measures.ztar -C /opt/measures \
       && rm /tmp/WSRT_Measures.ztar \
-      && echo "measures.directory: /opt/measures" > /root/.casarc ; \
+      && echo "measures.directory: /opt/measures" > /opt/measures/casarc \
+      && chmod -R a+rX /opt/measures ; \
     fi
 
 # So that TBB is visible to numba. Only meaningful on amd64 (python 3.11, see
 # the base stages): the tbb package is x86_64-only (no aarch64 wheel, no
 # sdist), so on arm64 it is not installed and pfb_imaging selects numba's
 # OpenMP layer instead. Harmless either way.
-ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages:$LD_LIBRARY_PATH
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages
 
 # Build-time smoke test. Importing pfb_imaging is where the threading-layer
 # selection and the TBB ctypes load happen, so a broken arm64 image fails here
