@@ -93,7 +93,9 @@ full = [
     # (BeamWizard.flip_y, landmanbester/meerkat-beams#62), and the per-call
     # get_time_variable_beamgain(pointing_centre=...) that hci's transient
     # injection needs, flipped like the patterns (landmanbester/meerkat-beams#64).
-    "meerkat-beams[full]>=0.4.0rc1 ; python_version >= '3.11'",
+    # >=0.4.0rc2: the first release without a <3.14 cap; pip refuses every earlier
+    # one on Python 3.14 (uv ignores the cap, so only pip installs saw it).
+    "meerkat-beams[full]>=0.4.0rc2 ; python_version >= '3.11'",
     "xarray ; python_version >= '3.11'",
     # zarr-python 3 (python>=3.11), still writing the v2 format: see
     # pfb_imaging.ZARR_ENV and D62. It allows numcodecs >= 0.16, the first
