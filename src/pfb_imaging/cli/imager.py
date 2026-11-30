@@ -1,8 +1,9 @@
-from pathlib import Path
-from typing import Annotated, Literal, NewType
+from typing import Annotated, Literal
 
 import typer
 from hip_cargo import (
+    URI,
+    Directory,
     ListStr,
     StimelaMeta,
     parse_list_str,
@@ -10,9 +11,6 @@ from hip_cargo import (
     stimela_cab,
     stimela_output,
 )
-
-Directory = NewType("Directory", Path)
-URI = NewType("URI", Path)
 
 
 @stimela_cab(
@@ -557,141 +555,83 @@ def imager(
     """
     Initialise Stokes data products.
     """
+    params = dict(
+        ms=ms,
+        output_filename=output_filename,
+        scan_names=scan_names,
+        spw_names=spw_names,
+        field_names=field_names,
+        freq_range=freq_range,
+        overwrite=overwrite,
+        rebuild_scratch=rebuild_scratch,
+        data_column=data_column,
+        data_group=data_group,
+        partition_columns=partition_columns,
+        weight_column=weight_column,
+        sigma_column=sigma_column,
+        flag_column=flag_column,
+        gain_table=gain_table,
+        transfer_model_from=transfer_model_from,
+        integrations_per_image=integrations_per_image,
+        channels_per_image=channels_per_image,
+        concat_row=concat_row,
+        precision=precision,
+        bda_decorr=bda_decorr,
+        max_field_of_view=max_field_of_view,
+        beam_model=beam_model,
+        baseline_groups=baseline_groups,
+        antenna_groups=antenna_groups,
+        phase_dir=phase_dir,
+        target=target,
+        chan_average=chan_average,
+        progressbar=progressbar,
+        product=product,
+        ray_address=ray_address,
+        ncpu=ncpu,
+        mem_limit=mem_limit,
+        wgt_mode=wgt_mode,
+        weight_grouping=weight_grouping,
+        robustness=robustness,
+        field_of_view=field_of_view,
+        super_resolution_factor=super_resolution_factor,
+        cell_size=cell_size,
+        nx=nx,
+        ny=ny,
+        psf_oversize=psf_oversize,
+        min_padding=min_padding,
+        weight_on_image_grid=weight_on_image_grid,
+        filter_counts_level=filter_counts_level,
+        npix_super=npix_super,
+        epsilon=epsilon,
+        do_wgridding=do_wgridding,
+        double_accum=double_accum,
+        keep_scratch=keep_scratch,
+        fits_mfs=fits_mfs,
+        fits_cubes=fits_cubes,
+        psf=psf,
+        beam=beam,
+        fits_per_partition=fits_per_partition,
+        fits_output_folder=fits_output_folder,
+        log_directory=log_directory,
+    )
+
     if backend == "native" or backend == "auto":
+        # Only a missing install falls back to the container, so only the
+        # imports and the pre-flight are guarded; the core call is not.
         try:
-            # Pre-flight must_exist for remote URIs before dispatching.
-            from hip_cargo.utils.runner import preflight_remote_must_exist  # noqa: E402
+            from hip_cargo.utils.runner import preflight  # noqa: E402
 
-            preflight_remote_must_exist(
-                imager,
-                dict(
-                    ms=ms,
-                    output_filename=output_filename,
-                    scan_names=scan_names,
-                    spw_names=spw_names,
-                    field_names=field_names,
-                    freq_range=freq_range,
-                    overwrite=overwrite,
-                    rebuild_scratch=rebuild_scratch,
-                    data_column=data_column,
-                    data_group=data_group,
-                    partition_columns=partition_columns,
-                    weight_column=weight_column,
-                    sigma_column=sigma_column,
-                    flag_column=flag_column,
-                    gain_table=gain_table,
-                    transfer_model_from=transfer_model_from,
-                    integrations_per_image=integrations_per_image,
-                    channels_per_image=channels_per_image,
-                    concat_row=concat_row,
-                    precision=precision,
-                    bda_decorr=bda_decorr,
-                    max_field_of_view=max_field_of_view,
-                    beam_model=beam_model,
-                    baseline_groups=baseline_groups,
-                    antenna_groups=antenna_groups,
-                    phase_dir=phase_dir,
-                    target=target,
-                    chan_average=chan_average,
-                    progressbar=progressbar,
-                    product=product,
-                    ray_address=ray_address,
-                    ncpu=ncpu,
-                    mem_limit=mem_limit,
-                    wgt_mode=wgt_mode,
-                    weight_grouping=weight_grouping,
-                    robustness=robustness,
-                    field_of_view=field_of_view,
-                    super_resolution_factor=super_resolution_factor,
-                    cell_size=cell_size,
-                    nx=nx,
-                    ny=ny,
-                    psf_oversize=psf_oversize,
-                    min_padding=min_padding,
-                    weight_on_image_grid=weight_on_image_grid,
-                    filter_counts_level=filter_counts_level,
-                    npix_super=npix_super,
-                    epsilon=epsilon,
-                    do_wgridding=do_wgridding,
-                    double_accum=double_accum,
-                    keep_scratch=keep_scratch,
-                    fits_mfs=fits_mfs,
-                    fits_cubes=fits_cubes,
-                    psf=psf,
-                    beam=beam,
-                    fits_per_partition=fits_per_partition,
-                    fits_output_folder=fits_output_folder,
-                    log_directory=log_directory,
-                ),
-            )
-
-            # Lazy import the core implementation
+            # Check the extras this run needs and remote must_exist URIs before any work.
+            preflight(imager, params)
             from pfb_imaging.core.imager import imager as imager_core  # noqa: E402
-
-            # Call the core function with all parameters
-            imager_core(
-                ms,
-                output_filename,
-                scan_names=scan_names,
-                spw_names=spw_names,
-                field_names=field_names,
-                freq_range=freq_range,
-                overwrite=overwrite,
-                rebuild_scratch=rebuild_scratch,
-                data_column=data_column,
-                data_group=data_group,
-                partition_columns=partition_columns,
-                weight_column=weight_column,
-                sigma_column=sigma_column,
-                flag_column=flag_column,
-                gain_table=gain_table,
-                transfer_model_from=transfer_model_from,
-                integrations_per_image=integrations_per_image,
-                channels_per_image=channels_per_image,
-                concat_row=concat_row,
-                precision=precision,
-                bda_decorr=bda_decorr,
-                max_field_of_view=max_field_of_view,
-                beam_model=beam_model,
-                baseline_groups=baseline_groups,
-                antenna_groups=antenna_groups,
-                phase_dir=phase_dir,
-                target=target,
-                chan_average=chan_average,
-                progressbar=progressbar,
-                product=product,
-                ray_address=ray_address,
-                ncpu=ncpu,
-                mem_limit=mem_limit,
-                wgt_mode=wgt_mode,
-                weight_grouping=weight_grouping,
-                robustness=robustness,
-                field_of_view=field_of_view,
-                super_resolution_factor=super_resolution_factor,
-                cell_size=cell_size,
-                nx=nx,
-                ny=ny,
-                psf_oversize=psf_oversize,
-                min_padding=min_padding,
-                weight_on_image_grid=weight_on_image_grid,
-                filter_counts_level=filter_counts_level,
-                npix_super=npix_super,
-                epsilon=epsilon,
-                do_wgridding=do_wgridding,
-                double_accum=double_accum,
-                keep_scratch=keep_scratch,
-                fits_mfs=fits_mfs,
-                fits_cubes=fits_cubes,
-                psf=psf,
-                beam=beam,
-                fits_per_partition=fits_per_partition,
-                fits_output_folder=fits_output_folder,
-                log_directory=log_directory,
-            )
-            return
-        except ImportError:
-            if backend == "native":
+        except ImportError as exc:
+            # A failed import from this package is a bug, not a missing install.
+            if backend == "native" or (exc.name or "").split(".")[0] == "pfb_imaging":
                 raise
+            typer.echo(f"Cannot run natively ({exc!r}); falling back to a container.", err=True)
+        else:
+            imager_core(**params)
+            return
 
     # Resolve container image from installed package metadata
     from hip_cargo.utils.config import get_container_image  # noqa: E402
@@ -703,65 +643,7 @@ def imager(
 
     run_in_container(
         imager,
-        dict(
-            ms=ms,
-            output_filename=output_filename,
-            scan_names=scan_names,
-            spw_names=spw_names,
-            field_names=field_names,
-            freq_range=freq_range,
-            overwrite=overwrite,
-            rebuild_scratch=rebuild_scratch,
-            data_column=data_column,
-            data_group=data_group,
-            partition_columns=partition_columns,
-            weight_column=weight_column,
-            sigma_column=sigma_column,
-            flag_column=flag_column,
-            gain_table=gain_table,
-            transfer_model_from=transfer_model_from,
-            integrations_per_image=integrations_per_image,
-            channels_per_image=channels_per_image,
-            concat_row=concat_row,
-            precision=precision,
-            bda_decorr=bda_decorr,
-            max_field_of_view=max_field_of_view,
-            beam_model=beam_model,
-            baseline_groups=baseline_groups,
-            antenna_groups=antenna_groups,
-            phase_dir=phase_dir,
-            target=target,
-            chan_average=chan_average,
-            progressbar=progressbar,
-            product=product,
-            ray_address=ray_address,
-            ncpu=ncpu,
-            mem_limit=mem_limit,
-            wgt_mode=wgt_mode,
-            weight_grouping=weight_grouping,
-            robustness=robustness,
-            field_of_view=field_of_view,
-            super_resolution_factor=super_resolution_factor,
-            cell_size=cell_size,
-            nx=nx,
-            ny=ny,
-            psf_oversize=psf_oversize,
-            min_padding=min_padding,
-            weight_on_image_grid=weight_on_image_grid,
-            filter_counts_level=filter_counts_level,
-            npix_super=npix_super,
-            epsilon=epsilon,
-            do_wgridding=do_wgridding,
-            double_accum=double_accum,
-            keep_scratch=keep_scratch,
-            fits_mfs=fits_mfs,
-            fits_cubes=fits_cubes,
-            psf=psf,
-            beam=beam,
-            fits_per_partition=fits_per_partition,
-            fits_output_folder=fits_output_folder,
-            log_directory=log_directory,
-        ),
+        params,
         image=image,
         backend=backend,
         always_pull_images=always_pull_images,
