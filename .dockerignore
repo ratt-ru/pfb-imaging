@@ -1,5 +1,6 @@
-# Keep the build context minimal: the image only needs pyproject.toml,
-# README.md and src/ (see Dockerfile COPY lines).
+# Keep the build context minimal: the image only needs pyproject.toml, uv.lock,
+# README.md, LICENSE and src/ (see the Dockerfile COPY lines). uv.lock must stay
+# in the context: the image installs from `uv export --locked`.
 .git
 .venv
 .claude
@@ -14,6 +15,5 @@ examples
 scripts
 tests
 tmp
-uv.lock
 Dockerfile
 .dockerignore
