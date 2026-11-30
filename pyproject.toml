@@ -214,6 +214,10 @@ markers = [
     # is sticky to the run rather than the test -- marking those would evict
     # tests without removing the cost.
     "slow: Tests that take more time to run",
+    # Registered as in hip-cargo's template, whose test_roundtrip.py and
+    # test_precommit.py set `pytestmark = pytest.mark.unit`. Nothing selects on them.
+    "unit: Unit tests",
+    "integration: Integration tests",
 ]
 
 [dependency-groups]
