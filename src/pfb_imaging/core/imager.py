@@ -888,6 +888,30 @@ def scan_ms(
     return derived, selected, all_freqs, vis_col, wgt_col
 
 
+def settled_free_resources(timeout: float = 10.0, poll: float = 0.1) -> dict:
+    """``ray.available_resources()``, once it shows a CPU and some memory free.
+
+    The figure is the GCS's view of the cluster, refreshed asynchronously, so just
+    after another run's tasks finish (a second imager call in one session) it can
+    still count their claims. It is read again every ``poll`` seconds, up to
+    ``timeout``, before a short cluster is believed; the last reading is returned
+    either way.
+
+    Args:
+        timeout: Seconds to wait for at least one CPU and some memory to show free.
+        poll: Seconds between readings.
+
+    Returns:
+        The last ``ray.available_resources()`` reading.
+    """
+    deadline = time.monotonic() + timeout
+    free = ray.available_resources()
+    while (free.get("CPU", 0) < 1 or free.get("memory", 0) <= 0) and time.monotonic() < deadline:
+        time.sleep(poll)
+        free = ray.available_resources()
+    return free
+
+
 def pointing_reach(field_centres, grid_radec, max_fov_rad):
     """How far from a pointing centre the scratch must describe the sky (deg).
 
@@ -1693,7 +1717,7 @@ def imager(
     # session's) has its own size, and other work may hold some of it -- deconv's
     # band actors claim nominal CPUs (D8). A claim beyond what is free waits forever.
     # Ray leaves a fully claimed resource out of available_resources().
-    free = ray.available_resources()
+    free = settled_free_resources()
     free_cpus = int(free.get("CPU", 0))
     free_memory = int(free.get("memory", 0))
     if free_cpus < 1 or free_memory <= 0:

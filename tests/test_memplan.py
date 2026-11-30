@@ -190,3 +190,23 @@ def test_cgroup_v1_limits_are_honoured(tmp_path):
     proc.write_text("4:memory:/job\n3:cpu,cpuacct:/job\n")
     assert available_memory(str(root), str(proc)) <= GIB
     assert available_cpus(str(root), str(proc)) == 1
+
+
+def test_free_resources_are_read_again_until_the_view_settles(monkeypatch):
+    """A stale Ray view (the last run's claims still counted) is re-read, not believed (#426)."""
+    import ray
+
+    from pfb_imaging.core.imager import settled_free_resources
+
+    readings = iter([{"CPU": 0.95, "memory": GIB}, {"CPU": 0.95, "memory": GIB}, {"CPU": 2.0, "memory": GIB}])
+    monkeypatch.setattr(ray, "available_resources", lambda: next(readings))
+    assert settled_free_resources(timeout=5.0, poll=0.0)["CPU"] == 2.0
+
+
+def test_a_short_cluster_is_still_reported_after_the_timeout(monkeypatch):
+    import ray
+
+    from pfb_imaging.core.imager import settled_free_resources
+
+    monkeypatch.setattr(ray, "available_resources", lambda: {"CPU": 0.5, "memory": GIB})
+    assert settled_free_resources(timeout=0.2, poll=0.05)["CPU"] == 0.5
