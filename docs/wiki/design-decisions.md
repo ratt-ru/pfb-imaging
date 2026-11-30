@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-11-29T18:00:00Z
+timestamp: 2026-11-30T12:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -2644,6 +2644,48 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `tests/test_hci_common.py::test_beam_for_band_places_the_beam_about_pointing_and_target`,
   `::test_hci_wizard_has_no_default_pointing`, `::test_injection_gain_follows_the_snapshot_pointing`,
   `::test_beam_for_band_stokes_order`; #402, #417, landmanbester/meerkat-beams#64.
+
+### D70 — Two extras, and Python 3.10 gets the lightweight install only
+
+- **Context:** pfb had four extras: `full`, `casacore`, `x86` (tbb) and `all` (the other three
+  plus `meerkat-beams[full]`). Two defects hid in the split:
+  - `full` took bare meerkat-beams, so a `[full]`-only install had no gdown and
+    `BeamWizard(band=...)` could not download a beam cube that was not already staged;
+  - `requires-python` was `>=3.10, <3.14`, but only some `full` requirements were marked off
+    3.10. A 3.10 `[full]` install got ray, ducc0 and jax but not meerkat-beams, xarray-ms or
+    arcae, so some commands imported, ran natively and failed part-way.
+  hip-cargo 0.5.0's template has one `full` extra, a lightweight-only 3.10, and CI on 3.11 and
+  3.14 plus one arm64 job (#404).
+- **Decision:** two extras. `full` takes tbb under its `platform_machine == 'x86_64'` marker and
+  `meerkat-beams[full]`; `casacore` stays separate. `requires-python = ">=3.10"`, with no upper
+  cap, and every requirement in either extra carries `python_version >= '3.11'`.
+- **Rationale:**
+  - `x86` added nothing the marker did not already do.
+  - `casacore` has to stay optional: python-casacore has no aarch64 release, and only two
+    options need it (rephasing and `--target`). Porting them off it is #280, and the extra
+    stays optional after that.
+  - Packaging has no per-extra `requires-python`: PEP 508 markers apply to single
+    requirements. So the marker goes on every line. A single-marker inner extra
+    (`full = ["pfb-imaging[full-deps] ; ..."]`) was rejected: it shows users a third extra,
+    and installing it directly on 3.10 still gives the partial stack.
+  - The cap protected no one, because a full install that cannot run falls back to the
+    container. All it did was stop stimela users on 3.14 from installing the lightweight CLI.
+- **Consequences:**
+  - Installs are `pfb-imaging[full]`, or `[full,casacore]` on x86_64. The image installs both.
+    CI runs `Tests (3.11)` and `Tests (3.14)` on x86_64 with both, `Tests (3.14, arm64)` with
+    `full` only (which also keeps the casacore-free boundary tested), and
+    `Lightweight install (3.10)`.
+  - On 3.10, `pip install "pfb-imaging[full,casacore]"` installs exactly the lightweight set.
+  - `--phase-dir` and `--target` without the casacore extra raise an `ImportError` that names
+    it, before Ray starts, in both `hci` and `imager`. That is an error, not a container
+    fallback: the check runs inside the core call, outside the generated wrapper's guard.
+    Option-dependent fallback is landmanbester/hip-cargo#132.
+  - Requirements added to an extra must carry the marker.
+- **Source:** `pyproject.toml` (`[project.optional-dependencies]`),
+  `tests/test_optional_extras.py::test_no_extra_installs_anything_on_python_310`,
+  `tests/test_imager.py::test_rephasing_without_casacore_names_the_extra_before_ray`,
+  `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/core/hci.py`, `.github/workflows/ci.yml`;
+  #404, #280, landmanbester/hip-cargo#132, landmanbester/hip-cargo#141.
 
 ## Known debt
 
