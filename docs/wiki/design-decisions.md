@@ -2239,9 +2239,10 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Consequences:** test fixtures standing in for third-party v2 writers must say so
   (`tests/test_gains.py` writes its fake QuartiCal tables with `zarr_format=2`, since QuartiCal
   writes v2). zarr 3 allows numcodecs >= 0.16 (python >= 3.11), whose aarch64 wheels end the
-  numcodecs source build on arm. On python 3.10 the lock keeps `zarr<3` explicitly: zarr 3
-  needs 3.11, and with `prerelease = "allow"` an uncapped 3.10 resolves the zarr 3.0.0a5 alpha.
-  zarr 2 has no `config`, so the `sys.modules` fallback is skipped there.
+  numcodecs source build on arm. Python 3.10 installs no zarr at all since D70 (every extra
+  line is marked off 3.10), so the `zarr<3` line that kept 3.10 off the zarr 3.0.0a5 alpha is
+  gone. The `hasattr(..., "config")` guard in `pfb_imaging/__init__.py` that skipped zarr 2
+  now only skips a process that has not imported zarr.
 - **Source:** PR #395.
 
 ### D63 — one `weight_data`, on the (time, baseline) grid
