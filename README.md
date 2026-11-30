@@ -6,6 +6,18 @@ lightweight CLI installation with auto-generated [stimela](https://github.com/ca
 
 ## Installation
 
+**Python support.** The lightweight install works on Python 3.10 and later. The
+full install needs Python 3.11 or later. On 3.10 the extras below install nothing
+more, and every command runs in the container (see [Execution backends](#execution-backends)).
+
+pip installs only final releases unless asked. To install a release candidate,
+add `--pre`, e.g. `pip install --pre "pfb-imaging[full]"`, or pin the version.
+
+**pip on Python 3.14.** radiomesh, a `full` dependency, declares
+`Requires-Python <3.14` up to its 0.1.2 release, so pip refuses `[full]` on 3.14
+until a radiomesh release lifts it. uv ignores that bound and installs it, which
+is what CI and the container image use. Until then, use uv or Python 3.11-3.13.
+
 **Lightweight (CLI + cabs only):**
 
 ```bash
@@ -185,7 +197,7 @@ This is provided by [hip-cargo](https://github.com/landmanbester/hip-cargo) and 
 
 Available backends:
 
-- `auto` (default) -- Try native execution first; if the core module import fails (lightweight install), fall back to the best available container runtime.
+- `auto` (default) -- Run natively if the local install can; otherwise fall back to the best available container runtime. Before any work a pre-flight checks that the `full` extra is installed, and the `casacore` extra if an option that needs it (`--phase-dir`, or `--target` on `hci`) is set. If either check, or the core module's import, fails, the command runs in the container.
 - `native` -- Run natively using the locally installed Python environment. Fails with `ImportError` if dependencies are missing.
 - `docker` -- Run inside a Docker container.
 - `podman` -- Run inside a Podman container (daemonless, rootless).
@@ -200,7 +212,7 @@ Example usage:
 # Run natively (requires full install)
 pfb imager --ms data.ms --output-filename out --backend native
 
-# Run in a Docker container (lightweight install only)
+# Run in a Docker container (any install)
 pfb imager --ms data.ms --output-filename out --backend docker
 
 # Auto-detect: native if available, otherwise container
