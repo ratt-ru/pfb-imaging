@@ -128,7 +128,7 @@ jobs:
             -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
   acceptance:
-    name: Acceptance (${{ matrix.arch }}, py${{ matrix.python-version }}, ${{ matrix.label }})
+    name: Acceptance (${{ matrix.python-version }}${{ matrix.arch-label }})
     needs: resolve
     runs-on: ${{ matrix.runner }}
 
@@ -144,6 +144,7 @@ jobs:
       contents: read
 
     env:
+      UV_PYTHON: ${{ matrix.python-version }}
       NUMBA_CACHE_DIR: /tmp/numba-cache
       # See ci.yml: ducc0 is compiled from sdist on arm and its CMakeLists
       # defaults to -march=native, which is not reproducible across runner
@@ -153,19 +154,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # ci.yml's newest Python on each architecture, with the same extras.
         include:
           - runner: ubuntu-latest
             arch: x86_64
-            python-version: "3.12"
+            python-version: "3.14"
             extras: "--extra full --extra casacore"
-            label: full+casacore
+            arch-label: ""
             cmake_args: ""
 
           - runner: ubuntu-24.04-arm
             arch: aarch64
-            python-version: "3.12"
+            python-version: "3.14"
             extras: "--extra full"
-            label: full-only
+            arch-label: ", arm64"
             cmake_args: "-DDUCC0_ARCH_FLAGS=-march=armv8.2-a"
 
     steps:
@@ -249,8 +251,8 @@ jobs:
         if: matrix.arch == 'aarch64'
         uses: actions/cache@v6
         with:
-          key: aarch64-builds-${{ matrix.python-version }}-${{ matrix.label }}-${{ hashFiles('uv.lock') }}
-          restore-keys: aarch64-builds-${{ matrix.python-version }}-${{ matrix.label }}-
+          key: aarch64-builds-${{ matrix.python-version }}-full-${{ hashFiles('uv.lock') }}
+          restore-keys: aarch64-builds-${{ matrix.python-version }}-full-
           path: ~/.cache/uv
 
       - name: Install pfb-imaging
