@@ -31,17 +31,45 @@ jobs:
       - name: Lint code
         run: uv run ruff check .
 
+  # The whole suite (-m "") on ci.yml's three legs: x86_64 at the oldest and
+  # newest Python the full install supports, with casacore, and aarch64 at the
+  # newest with `full` only, which is also the arm image's Python and extras.
+  # Keep this matrix in step with ci.yml's.
   test:
-    name: Tests
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.python-version }}${{ matrix.arch-label }})
+    runs-on: ${{ matrix.runner }}
 
     env:
+      # As in ci.yml: uv would otherwise fall back to .python-version (3.11)
+      # wherever no environment is active, making the matrix cosmetic.
+      UV_PYTHON: ${{ matrix.python-version }}
       NUMBA_CACHE_DIR: /tmp/numba-cache
+      # ducc0 compiles from sdist on aarch64; pin a portable baseline rather
+      # than its -march=native default (see ci.yml).
+      CMAKE_ARGS: ${{ matrix.cmake_args }}
 
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+            python-version: "3.11"
+            extras: "--extra full --extra casacore"
+            arch-label: ""
+            cmake_args: ""
+          - runner: ubuntu-latest
+            arch: x86_64
+            python-version: "3.14"
+            extras: "--extra full --extra casacore"
+            arch-label: ""
+            cmake_args: ""
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            python-version: "3.14"
+            extras: "--extra full"
+            arch-label: ", arm64"
+            cmake_args: "-DDUCC0_ARCH_FLAGS=-march=armv8.2-a"
 
     steps:
       - name: Check out code
@@ -53,6 +81,13 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+
+      - name: Install aarch64 build dependencies
+        if: matrix.arch == 'aarch64'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -72,14 +107,15 @@ jobs:
       - name: Cache Numba Kernels
         uses: actions/cache@v6
         with:
-          key: numba-cache-${{ matrix.python-version }}-${{ steps.numba-key.outputs.timestamp }}
-          restore-keys: numba-cache-${{ matrix.python-version }}-
+          key: numba-cache-${{ matrix.arch }}-${{ matrix.python-version }}-${{ steps.numba-key.outputs.timestamp }}
+          restore-keys: numba-cache-${{ matrix.arch }}-${{ matrix.python-version }}-
           path: ${{ env.NUMBA_CACHE_DIR }}
 
       # Bump the version suffix to refresh the measures data. The key is a
       # constant so no third-party request is made on a cache hit -- the
       # previous etag fingerprint contacted astron.nl on every matrix leg.
       - name: Load cached CASA Measures Data
+        if: contains(matrix.extras, 'casacore')
         id: load-cached-casa-measures
         uses: actions/cache@v6
         with:
@@ -89,7 +125,7 @@ jobs:
             ~/.casarc
 
       - name: Download and install CASA Measures Data
-        if: steps.load-cached-casa-measures.outputs.cache-hit != 'true'
+        if: contains(matrix.extras, 'casacore') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/measures
@@ -109,7 +145,7 @@ jobs:
           echo "measures.directory: ~/measures" > ~/.casarc
 
       - name: Install pfb-imaging
-        run: uv sync --extra full --extra casacore --group test --frozen
+        run: uv sync ${{ matrix.extras }} --group test --frozen
 
       - name: Run pfb-imaging
         run: uv run pfb --help
