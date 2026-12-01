@@ -301,7 +301,10 @@ Core implementations live in `core/` and are imported only when a command is exe
 
 ## Container images
 
-Container images are published to GitHub Container Registry at `ghcr.io/ratt-ru/pfb-imaging`.
+Container images are published to GitHub Container Registry at `ghcr.io/ratt-ru/pfb-imaging`,
+for linux/amd64 and linux/arm64. The amd64 image has the `full` and `casacore` extras. The arm64
+image has `full` only, since python-casacore has no aarch64 release, so the options that need
+casacore (see [What still requires python-casacore](#what-still-requires-python-casacore)) are unavailable on arm64, even in the container.
 The full image URL (including tag) is the single source of truth and lives in `src/pfb_imaging/_container_image.py` as the `CONTAINER_IMAGE` variable, loaded via `importlib` (no CWD dependency, no `uv sync` needed).
 
 ```python

@@ -14,10 +14,14 @@ FROM base-${TARGETARCH}
 # Set automatically by buildx; redeclared to use it inside this stage.
 ARG TARGETARCH
 
-# Which extras to install, as `uv export` flags: the full install plus the
-# casacore extra by default. Override to build a lean image without casacore:
+# Which extras to install, as `uv export` flags. Empty picks the default for
+# the architecture: `full` plus `casacore` on amd64, `full` only on arm64, as
+# ci.yml's legs do. python-casacore has no aarch64 wheel, and its source build
+# links the distro's libcasa_python3, which Debian builds for its own Python
+# (3.13): in this image's Python 3.14, `import casacore.tables` segfaults.
+# Override to build a lean amd64 image without casacore:
 #   --build-arg PFB_EXTRAS="--extra full"
-ARG PFB_EXTRAS="--extra full --extra casacore"
+ARG PFB_EXTRAS=""
 
 WORKDIR /app
 
@@ -26,22 +30,15 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 # Any `git+` line in the `uv export` below would need git here; there are none
 # since meerkat-beams came from PyPI, so the image has no git.
 #
-# On arm64 several dependencies have no manylinux aarch64 wheel and are
-# compiled from sdist during the install below:
+# On arm64 some dependencies have no manylinux aarch64 wheel and are compiled
+# from sdist during the install below:
 #   ducc0            scikit-build-core + nanobind/pybind11 -> cmake, C++17
-#   python-casacore  scikit-build-core -> cmake, casacore-dev, boost-python,
-#                    cfitsio, wcslib, and BLAS+LAPACK -- casacore's
-#                    FindCasacore.cmake marks both REQUIRED ([casacore] extra)
 #   python-lzf       tiny C extension -> C compiler         (via xarray-kat)
-# amd64 gets all of these as wheels and needs only gcc, so the heavy
-# toolchain is installed conditionally and the amd64 image is unchanged.
+# amd64 gets ducc0 as a wheel and needs only gcc, so cmake is arm64-only.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc build-essential curl \
     && if [ "$TARGETARCH" = "arm64" ]; then \
-         apt-get install -y --no-install-recommends \
-           cmake ninja-build pkg-config python3-dev \
-           casacore-dev libboost-python-dev libcfitsio-dev wcslib-dev \
-           libopenblas-dev ; \
+         apt-get install -y --no-install-recommends cmake ninja-build pkg-config ; \
        fi \
     && rm -rf /var/lib/apt/lists/*
 
@@ -62,7 +59,12 @@ ENV CMAKE_ARGS="-DDUCC0_ARCH_FLAGS=${DUCC0_ARCH_FLAGS}"
 # universal, so one export serves both base Pythons; it pins Python packages
 # only, and the arm64 source builds above still use the system toolchain.
 COPY pyproject.toml uv.lock ./
-RUN uv export --locked --no-dev ${PFB_EXTRAS} --no-emit-project --no-header -o /tmp/requirements.txt \
+RUN extras="${PFB_EXTRAS}" \
+    && if [ -z "$extras" ]; then \
+         if [ "$TARGETARCH" = "arm64" ]; then extras="--extra full"; \
+         else extras="--extra full --extra casacore"; fi ; \
+       fi \
+    && uv export --locked --no-dev $extras --no-emit-project --no-header -o /tmp/requirements.txt \
     && uv pip install --system --no-cache -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
@@ -71,9 +73,11 @@ COPY README.md LICENSE ./
 COPY src/ src/
 RUN uv pip install --system --no-cache --no-deps .
 
-# CASA measures data. python-casacore needs it at runtime and, unlike the
-# x86_64 wheel, the arm source build bundles no copy. Skipped when the image
-# was built without the casacore extra. The rc file is not /root/.casarc:
+# CASA measures data. python-casacore needs it at runtime, and the copy bundled
+# in its wheel goes stale. Skipped when the image was built without the casacore
+# extra, as the arm64 image is. An installed casacore that cannot load
+# its tables module fails the build: `import casacore` alone succeeds even
+# when the bindings segfault on first use. The rc file is not /root/.casarc:
 # hip-cargo runs docker/podman as the calling user (HOME=/) and apptainer as
 # the user, and neither can read /root. casacore also reads the files listed in
 # CASARCFILES, so point that at a world-readable one.
@@ -81,8 +85,9 @@ ENV CASARCFILES=/opt/measures/casarc
 # For the same reason matplotlib cannot create its cache under HOME=/ and warns
 # on every import; /tmp is writable for any user.
 ENV MPLCONFIGDIR=/tmp/matplotlib
-RUN if python -c "import casacore" 2>/dev/null; then \
-      mkdir -p /opt/measures \
+RUN if python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('casacore') is None)"; then \
+      python -c "import casacore.tables" \
+      && mkdir -p /opt/measures \
       && curl -sSL --disable-epsv --max-time 300 \
            ftp://ftp.astron.nl/outgoing/Measures/WSRT_Measures.ztar \
            -o /tmp/WSRT_Measures.ztar \
