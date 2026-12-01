@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-11-30T22:00:00Z
+timestamp: 2026-12-01T10:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -2672,7 +2672,12 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - The cap protected no one, because a full install that cannot run falls back to the
     container. All it did was stop stimela users on 3.14 from installing the lightweight CLI.
 - **Consequences:**
-  - Installs are `pfb-imaging[full]`, or `[full,casacore]` on x86_64. The image installs both.
+  - Installs are `pfb-imaging[full]`, or `[full,casacore]` on x86_64. The image follows CI's
+    legs: amd64 installs both, arm64 `full` only. An arm64 image with casacore was tried and
+    is broken: python-casacore's source build links Debian's `libcasa_python3`, built for
+    Debian's Python 3.13 (`libboost_python313`, `libpython3.13`), so in the image's 3.14
+    `import casacore.tables` segfaults. Measured on a DGX Spark, image `08f9560`. On arm64 the
+    casacore options therefore fail with the pre-flight's message, even in the container.
     CI runs `Tests (3.11)` and `Tests (3.14)` on x86_64 with both, `Tests (3.14, arm64)` with
     `full` only (which also keeps the casacore-free boundary tested), and
     `Lightweight install (3.10)`.
