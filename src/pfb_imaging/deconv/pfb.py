@@ -136,6 +136,10 @@ class PFBSolver:
         self._gamma = gamma
         self._l1_reweight_from = l1_reweight_from
         self._iter = 0
+        # whether the latest backward solve ran with the l1 weights in place:
+        # what the driver's convergence test needs, which is not the same as the
+        # weights being armed -- last() arms them after the solve (#427)
+        self._solved_reweighted = False
 
         if hessnorm is None:
             log.info("Finding spectral norm of Hessian approximation")
@@ -233,6 +237,7 @@ class PFBSolver:
         """
         if self._reweight_cb is not None:
             self._reweight_cb.reset()
+        self._solved_reweighted = self._armed
         self._install_grad()
         xtilde = self._form_xtilde()
         try:
@@ -256,10 +261,14 @@ class PFBSolver:
 
     def last(self) -> None:
         """Arm/refresh l1 reweighting once the threshold is reached."""
-        if not hasattr(self.reg, "init_reweighting"):
+        if not self._reweightable:
             return
         if self._l1_reweight_from < 0 or self._iter < self._l1_reweight_from:
             return
+        self._arm()
+
+    def _arm(self) -> None:
+        """Estimate the component rms from the update and weight the current model."""
         log.info("Computing L1 weights")
         self.reg.init_reweighting(self._update)
         self.reg.update_weights(self._model)
@@ -268,11 +277,43 @@ class PFBSolver:
 
     @property
     def reweight_active(self) -> bool:
-        """True when the driver should stop at convergence rather than trigger reweighting."""
-        if not hasattr(self.reg, "init_reweighting") or self._l1_reweight_from < 0:
+        """True when the driver should stop at convergence rather than trigger reweighting.
+
+        That is when there is nothing to reweight, or when the latest backward
+        solve already ran with the weights. Armed weights that no solve has used
+        yet do not count: ``last()`` arms them after the solve, so stopping on
+        them would end the run on the un-reweighted model (#427).
+        """
+        if not self._reweightable or self._l1_reweight_from < 0:
             return True  # no reweighting to trigger (plain regulariser, or disabled)
-        return self.reg.reweight_active
+        return self._solved_reweighted
+
+    @property
+    def reweight_pending(self) -> bool:
+        """True when weights are armed but no backward solve has used them yet."""
+        return self._armed and not self._solved_reweighted
+
+    @property
+    def _reweightable(self) -> bool:
+        """The regulariser carries the reweighting state the solver drives."""
+        return hasattr(self.reg, "init_reweighting") and hasattr(self.reg, "reweight_active")
+
+    @property
+    def _armed(self) -> bool:
+        """The regulariser holds l1 weights (armed by ``last``/``trigger_reweight``)."""
+        return self._reweightable and bool(self.reg.reweight_active)
 
     def trigger_reweight(self) -> None:
-        """Force reweighting to arm at the next :meth:`last` call."""
-        self._l1_reweight_from = self._iter
+        """Arm reweighting now, so the next backward solve uses the weights.
+
+        Called by the driver at convergence. If ``last()`` has not armed the
+        weights yet (convergence before ``l1_reweight_from``), they are computed
+        here from this iteration's update and model -- what ``last()`` would have
+        used -- instead of waiting for the next ``last()``, which only runs after
+        another unweighted solve. Already-armed weights are left alone.
+        """
+        if not self._reweightable or self._l1_reweight_from < 0:
+            return
+        if self._iter < self._l1_reweight_from:
+            self._l1_reweight_from = self._iter
+            self._arm()

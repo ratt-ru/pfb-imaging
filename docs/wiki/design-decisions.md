@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-01T10:00:00Z
+timestamp: 2026-12-01T12:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -100,11 +100,24 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Context:** The driver needs to know whether outer convergence should terminate the
   run or trigger reweighting instead.
 - **Decision:** `PFBSolver.reweight_active` returns True when there is nothing left to
-  trigger (no reweighting support, `l1_reweight_from < 0`, or already armed); the
-  driver does `if not reweight_active: trigger_reweight() else: break`.
+  trigger (no reweighting support, `l1_reweight_from < 0`) or when the latest backward
+  solve already **ran with** the weights; the driver does
+  `if not reweight_active: trigger_reweight() else: break`. `trigger_reweight()` arms the
+  weights immediately (from this iteration's update and model) when the threshold has not
+  been reached, rather than moving the threshold for the next `last()`.
+- **Rationale:** "Armed" and "applied" differ by one major cycle: `last()` arms after the
+  backward solve. The original test read "armed" (`L21.reweight_active`), so convergence on
+  the arming iteration stopped with weights no solve had used, and `trigger_reweight()`
+  only moving the threshold let the next, still unweighted, solve converge and stop the
+  same way — #104 again. A production SARA run kept ~14× the nonzero pixels of a
+  reweighted one (#427).
 - **Consequences:** The name reads inverted ("active" ⇒ stop); do not "fix" the
-  polarity without changing both sides.
-- **Source:** `deconv/pfb.py::reweight_active`; `core/deconv.py` convergence block.
+  polarity without changing both sides. A converged exit always follows at least one
+  weighted solve; an exit that does not (`--niter` running out, or divergence, on the
+  arming iteration) is reported by a warning off `PFBSolver.reweight_pending`.
+- **Source:** `deconv/pfb.py::reweight_active`/`trigger_reweight`; `core/deconv.py`
+  convergence block; #427; `tests/test_pfb_solver.py::test_the_driver_contract_never_stops_before_a_weighted_solve`,
+  `tests/test_deconv.py::test_deconv_never_converges_before_a_reweighted_solve`.
 
 ### D7 — `first()` is the preprocessing hook; `forward()` consumes its cache
 

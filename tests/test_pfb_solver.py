@@ -130,15 +130,15 @@ def test_reweight_on_converge_counter():
     assert cb2(x, 0, 1e-6) is True  # not armed -> stop at convergence
 
 
-def test_trigger_reweight_arms_last():
-    rng = np.random.default_rng(1)
-    b = rng.standard_normal((1, 16, 16))
+def _l21_solver(l1_reweight_from, seed=1):
+    """A reweightable PFBSolver (L21 over two bases) on a diagonal Hessian."""
     from pfb_imaging.deconv.pfb import PFBSolver
     from pfb_imaging.prox.l21 import L21
     from tests.test_regularisers import SlicePsi
 
-    psi = SlicePsi(1, 16, 16, 2, 20, 20)
-    reg = L21(psi, bases=("self", "db1"))
+    rng = np.random.default_rng(seed)
+    b = rng.standard_normal((1, 16, 16))
+    reg = L21(SlicePsi(1, 16, 16, 2, 20, 20), bases=("self", "db1"))
     solver = PFBSolver(
         DiagOp(rng.uniform(1.0, 2.0, size=b.shape)),
         PCG(tol=1e-10, maxit=100, minit=1, verbosity=0),
@@ -147,16 +147,133 @@ def test_trigger_reweight_arms_last():
         model=np.zeros_like(b),
         update=np.zeros_like(b),
         hessnorm=2.0,
-        l1_reweight_from=100,  # far in the future
+        l1_reweight_from=l1_reweight_from,
+        verbosity=0,
+    )
+    return solver, reg, b
+
+
+def _major_cycle(solver, b, lam=0.1):
+    """One driver major cycle up to the convergence test; True if the solve was weighted."""
+    weighted = bool(solver.reg.reweight_active)
+    solver.first(b)
+    solver.forward(b)
+    solver.backward(lam)
+    solver.last()
+    return weighted
+
+
+def test_weights_armed_by_last_do_not_stop_the_run_until_a_solve_uses_them():
+    """#427: last() arms after the solve, so arming alone must not read as 'stop'."""
+    solver, reg, b = _l21_solver(l1_reweight_from=1)
+    assert _major_cycle(solver, b) is False  # first solve: nothing armed yet
+    assert reg.reweight_active  # armed by last() at the threshold
+    assert not solver.reweight_active  # ... but no solve has used the weights
+    assert solver.reweight_pending
+
+    assert _major_cycle(solver, b) is True  # the next solve is weighted
+    assert solver.reweight_active
+    assert not solver.reweight_pending
+
+
+def test_trigger_reweight_arms_without_waiting_for_last():
+    """Convergence before the threshold arms the weights for the very next solve."""
+    solver, reg, b = _l21_solver(l1_reweight_from=100)  # far in the future
+    _major_cycle(solver, b)
+    assert not reg.reweight_active  # threshold not reached
+    assert not solver.reweight_active
+
+    solver.trigger_reweight()  # no last() in between: that is the point
+    assert reg.reweight_active
+    assert not solver.reweight_active  # armed, not yet applied
+    assert solver.reweight_pending
+
+    solver.first(b)
+    solver.forward(b)
+    solver.backward(0.1)
+    assert solver.reweight_active
+
+
+def test_trigger_reweight_leaves_armed_weights_alone(monkeypatch):
+    """Once last() has armed this iteration, a trigger must not recompute them."""
+    solver, reg, b = _l21_solver(l1_reweight_from=1)
+    _major_cycle(solver, b)
+    calls = []
+    monkeypatch.setattr(reg, "init_reweighting", lambda u: calls.append(u))
+    solver.trigger_reweight()
+    assert calls == []
+
+
+def test_trigger_reweight_is_a_no_op_when_disabled():
+    solver, reg, b = _l21_solver(l1_reweight_from=-1)
+    _major_cycle(solver, b)
+    solver.trigger_reweight()
+    assert not reg.reweight_active
+    assert solver.reweight_active  # disabled: always stop at convergence
+
+
+def test_a_half_reweighting_regulariser_never_blocks_convergence():
+    """``init_reweighting`` without ``reweight_active`` is not reweightable.
+
+    Treating it as reweightable would leave every solve unweighted, so the run
+    would ignore convergence until --niter, and with no warning.
+    """
+    from pfb_imaging.deconv.pfb import PFBSolver
+
+    class HalfL1(L1):
+        def init_reweighting(self, update):
+            raise AssertionError("must not be armed")
+
+    rng = np.random.default_rng(3)
+    b = rng.standard_normal((1, 4, 4))
+    solver = PFBSolver(
+        DiagOp(rng.uniform(1.0, 2.0, size=b.shape)),
+        PCG(tol=1e-12, maxit=20, minit=1, verbosity=0),
+        ForwardBackward(tol=1e-10, maxit=50, verbosity=0, gamma=0.45),
+        HalfL1(IdentityPsi(1, 4, 4)),
+        model=np.zeros_like(b),
+        update=np.zeros_like(b),
+        hessnorm=2.0,
+        l1_reweight_from=0,
     )
     solver.first(b)
     solver.forward(b)
     solver.backward(0.1)
     solver.last()
-    assert not solver.reweight_active  # threshold not reached
     solver.trigger_reweight()
-    solver.last()
-    assert solver.reweight_active  # armed by trigger
+    assert solver.reweight_active
+    assert not solver.reweight_pending
+
+
+@pytest.mark.parametrize(
+    "l1_reweight_from, converge_from, nsolves",
+    [
+        (3, 3, 4),  # convergence on the arming iteration (#427's log)
+        (3, 1, 2),  # convergence before the threshold (#104)
+        (0, 1, 2),  # armed after the very first solve
+        (1, 4, 4),  # convergence well after arming: weighted solves already ran
+    ],
+)
+def test_the_driver_contract_never_stops_before_a_weighted_solve(l1_reweight_from, converge_from, nsolves):
+    """Follow core/deconv.py's convergence test with eps < tol from `converge_from` on.
+
+    The run must stop at the first converged iteration whose solve used the
+    weights -- never at one that only armed them.
+    """
+    solver, reg, b = _l21_solver(l1_reweight_from=l1_reweight_from)
+    weighted = []
+    for k in range(10):
+        weighted.append(_major_cycle(solver, b))
+        if k + 1 >= converge_from:  # eps < tol
+            if not solver.reweight_active:
+                solver.trigger_reweight()
+            else:
+                break
+    else:
+        pytest.fail(f"never stopped; weighted solves: {weighted}")
+
+    assert weighted[-1], f"stopped after an unweighted solve: {weighted}"
+    assert len(weighted) == nsolves, weighted
 
 
 def _delta_partitions(nband, nx, ny, wsum=1.0):
