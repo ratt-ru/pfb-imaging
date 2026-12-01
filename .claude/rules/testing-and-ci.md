@@ -173,6 +173,15 @@ OWNER/MEMBER/COLLABORATOR, reports a commit status named `acceptance`, and repli
 with the result. `acceptance.yml`'s install steps are a subset of `ci.yml`'s and must stay in
 step with them.
 
+**Never write `/test-acceptance` in a comment unless you mean to start a run.** The trigger is
+`contains(comment.body, '/test-acceptance')`, so the string anywhere in a comment starts the
+slow set, ~25 minutes on two runners, and posts a result. That includes inside backticks or a
+sentence about the command. Agents have started it twice by explaining a run (#417, #426). When
+a comment has to refer to the command, call it "the acceptance command". A comment-triggered run
+also uses **main's** `acceptance.yml`, so a PR that changes the install (extras, groups) cannot be
+tested that way. Dispatch the branch's own workflow instead:
+`gh workflow run acceptance.yml --ref <branch> -f pr=<n>`.
+
 **Marking rule: a test is `slow` when its _cheapest_ parametrisation costs ≥ 2 s.** The
 "cheapest" qualifier is load-bearing and the reasoning is **D45** — marking a warm-up carrier
 evicts the test without removing the time. Do not chase warm-up spikes; it is whack-a-mole.
