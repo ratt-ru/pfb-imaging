@@ -1,19 +1,17 @@
 version: 2
 
-# Policy: upgrade Python packages only when it is actually necessary.
+# Policy: Dependabot opens a PR only for a security advisory. Every ecosystem
+# has `open-pull-requests-limit: 0`, and version bumps are done by hand.
 #
 # `open-pull-requests-limit: 0` disables *version* updates for an ecosystem.
 # Security updates are unaffected by it — they come from the repository's
-# "Dependabot security updates" setting and fire when an advisory is published,
-# so they ignore both the limit and the `schedule`. The net effect is silence
-# until something we depend on is found vulnerable.
+# "Dependabot security updates" setting (which must be on) and fire when an
+# advisory is published, so they ignore both the limit and the `schedule`.
+# These entries still shape them: commit prefix and grouping.
 #
-# Do NOT express this with `allow: dependency-type: "direct"` instead. That
-# looks like the right way to suppress transitive churn (most of the noise here
-# is transitive — aiohttp, pyasn1, tornado arrive via ray/stimela) but `allow`
-# filters security updates too, and transitive packages are exactly where the
-# real advisories land: the September 2026 batch was cryptography and aiohttp,
-# neither of them direct. The limit is the clean lever.
+# Do NOT express this with `allow: dependency-type: "direct"` instead: `allow`
+# filters security updates too, and transitive packages are exactly where most
+# real advisories land. The limit is the clean lever.
 #
 # Consequence to stay aware of: uv.lock drifts while this is 0, and it conflicts
 # with itself, so each deliberate refresh gets more painful the longer it waits.
@@ -23,83 +21,37 @@ version: 2
 # with targeted `uv lock --upgrade-package <name>` and check the resulting
 # prerelease set, as #322 did.
 #
-# A `groups` entry only applies to version updates unless it says otherwise
-# (`applies-to` defaults to `version-updates`), which is why security advisories
-# used to arrive one PR per package despite the grouping below. The
-# `*-security` groups batch them, so a multi-advisory week is a single PR
-# against a single ~25 min test matrix rather than N serial rebase-and-wait
-# cycles (#284, #289, #290, #292, #293, #299, #300, #315, #316 -> #322).
+# There is no `docker` entry: Dependabot has no security updates for Docker, so
+# at limit 0 it would do nothing. The Dockerfile's uv stage is bumped by hand.
 updates:
-  # Monitor Python dependencies (uses uv under the hood; updates pyproject.toml + uv.lock)
+  # Python dependencies (uv ecosystem keeps uv.lock in sync, unlike pip)
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
-      interval: "weekly" # unused while the limit is 0; kept for when it isn't
-      day: "monday"
-      time: "09:00"
-    # 0 = no routine version-update PRs. Security advisories still come through.
+      interval: "monthly" # required, but unused while the limit is 0
     open-pull-requests-limit: 0
     commit-message:
       prefix: "deps"
       prefix-development: "deps-dev"
     groups:
-      # All security advisories in one PR — these bypass the update-type groups
+      # A multi-advisory week arrives as a single PR
       python-security:
         applies-to: security-updates
         patterns:
           - "*"
-      # Retained so that raising the limit above restores grouped version
-      # updates without having to rebuild this config
-      python-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - "minor"
-          - "patch"
-      python-major:
-        applies-to: version-updates
-        update-types:
-          - "major"
 
-  # Monitor GitHub Actions. Left on version updates, unlike the uv ecosystem
-  # above: actions almost never carry security advisories, so a limit of 0 here
-  # would freeze them permanently, and GitHub retires action major versions and
-  # runner images on its own schedule — a stale pin eventually breaks CI with no
-  # warning PR. Moved weekly -> monthly to cut the noise instead.
+  # GitHub Actions. Pins only move by hand: GitHub retires old action majors
+  # (and their Node runtimes) on its own schedule, announced as deprecation
+  # warnings in the workflow logs, so bump them when those appear.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 1
+      interval: "monthly" # required, but unused while the limit is 0
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "ci"
     groups:
       github-actions-security:
         applies-to: security-updates
-        patterns:
-          - "*"
-      github-actions:
-        applies-to: version-updates
-        patterns:
-          - "*"
-  # The Dockerfile's uv stage (and its python bases). Minor and major python
-  # updates are ignored: each base's Python minor is chosen by hand to match a
-  # ci.yml leg, and -slim already picks up patches.
-  - package-ecosystem: "docker"
-    directory: "/"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 1
-    commit-message:
-      prefix: "deps"
-    ignore:
-      - dependency-name: "python"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
-    groups:
-      docker-security:
-        applies-to: security-updates
-        patterns:
-          - "*"
-      docker:
-        applies-to: version-updates
         patterns:
           - "*"

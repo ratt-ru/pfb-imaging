@@ -164,8 +164,8 @@ pfb = "pfb_imaging.cli:app"
 
 
 [build-system]
-# The cap follows hip-cargo's template; raise it whenever a Dependabot bump of
-# the Dockerfile's uv stage moves past it.
+# The cap follows hip-cargo's template; raise it whenever a bump of the
+# Dockerfile's uv stage moves past it.
 requires = ["uv_build>=0.8.3,<0.14.0"]
 build-backend = "uv_build"
 
@@ -220,8 +220,8 @@ markers = [
     # is sticky to the run rather than the test -- marking those would evict
     # tests without removing the cost.
     "slow: Tests that take more time to run",
-    # Registered as in hip-cargo's template, whose test_roundtrip.py and
-    # test_precommit.py set `pytestmark = pytest.mark.unit`. Nothing selects on them.
+    # Registered as in hip-cargo's template, whose test_roundtrip.py sets
+    # `pytestmark = pytest.mark.unit`. Nothing selects on them.
     "unit: Unit tests",
     "integration: Integration tests",
 ]
