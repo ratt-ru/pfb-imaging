@@ -1,7 +1,7 @@
 # uv is a named stage, not `COPY --from=<image>`, because Dependabot only reads
 # FROM lines; .github/dependabot.yml bumps it. Keep it no older than the uv that
 # writes uv.lock, since `uv export --locked` below re-checks the lock with it.
-FROM ghcr.io/astral-sh/uv:0.13.9 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 
 # One base per architecture, picked by buildx's TARGETARCH ("amd64" or
 # "arm64"), each on a Python ci.yml tests on that architecture: arm64 on 3.14
