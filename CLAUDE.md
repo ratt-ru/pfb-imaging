@@ -112,6 +112,10 @@ rediscovery:
   hardly touch the disk; only compare wall times at matching cache state.
 * **One mechanism per commit,** with the measured before/after in the commit message. It keeps
   cluster-run bisection possible when a change must be re-litigated.
+* **Never write `/test-acceptance` in a GitHub comment unless you mean to start a run.** Any
+  comment containing the string starts the slow set (~25 min), even inside backticks. Say "the
+  acceptance command" instead. `.claude/rules/testing-and-ci.md` §1 has the details and how to
+  test a branch that changes the install.
 * **`gh issue view` and `gh pr edit` are permanently broken on this machine — use `gh api`.**
   The distro `gh` (2.46.0) asks GraphQL for the sunset Projects-classic `projectCards` field;
   upstream feature-detects from 2.71.0/2.73.0 but the machine stays on the distro package. Use
