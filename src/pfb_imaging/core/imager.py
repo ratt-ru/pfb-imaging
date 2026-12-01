@@ -1,4 +1,5 @@
 import gc
+import importlib.util
 import json
 import os
 import time
@@ -887,6 +888,30 @@ def scan_ms(
     return derived, selected, all_freqs, vis_col, wgt_col
 
 
+def settled_free_resources(timeout: float = 10.0, poll: float = 0.1) -> dict:
+    """``ray.available_resources()``, once it shows a CPU and some memory free.
+
+    The figure is the GCS's view of the cluster, refreshed asynchronously, so just
+    after another run's tasks finish (a second imager call in one session) it can
+    still count their claims. It is read again every ``poll`` seconds, up to
+    ``timeout``, before a short cluster is believed; the last reading is returned
+    either way.
+
+    Args:
+        timeout: Seconds to wait for at least one CPU and some memory to show free.
+        poll: Seconds between readings.
+
+    Returns:
+        The last ``ray.available_resources()`` reading.
+    """
+    deadline = time.monotonic() + timeout
+    free = ray.available_resources()
+    while (free.get("CPU", 0) < 1 or free.get("memory", 0) <= 0) and time.monotonic() < deadline:
+        time.sleep(poll)
+        free = ray.available_resources()
+    return free
+
+
 def pointing_reach(field_centres, grid_radec, max_fov_rad):
     """How far from a pointing centre the scratch must describe the sky (deg).
 
@@ -1499,6 +1524,23 @@ def imager(
     # tangent point of the output image grid
     grid_radec = radec_new if radec_new is not None else field_centres[0]
 
+    # pyrap (the casacore extra) resolves a named --target here on the driver, and
+    # rephases in every pass-1 task whose field is off the new centre (a reused
+    # scratch runs no pass 1). Name the missing extra before either starts, as hci
+    # does, instead of a bare ModuleNotFoundError from inside a Ray task (#404).
+    named_target = target is not None and len(target.split(",")) != 2
+    rephase = (
+        not reuse
+        and radec_new is not None
+        and not all(np.allclose(radec_new, fc, rtol=0, atol=1e-9) for fc in field_centres)
+    )
+    if (named_target or rephase) and importlib.util.find_spec("pyrap") is None:
+        log.error_and_raise(
+            "Rephasing (--phase-dir, or several fields) and a named --target need python-casacore: "
+            "install pfb-imaging[casacore]",
+            ImportError,
+        )
+
     def target_offset(time_out):
         """(l0, m0) of --target w.r.t. the tangent point, at time_out (unix s)."""
         if target is None:
@@ -1675,7 +1717,7 @@ def imager(
     # session's) has its own size, and other work may hold some of it -- deconv's
     # band actors claim nominal CPUs (D8). A claim beyond what is free waits forever.
     # Ray leaves a fully claimed resource out of available_resources().
-    free = ray.available_resources()
+    free = settled_free_resources()
     free_cpus = int(free.get("CPU", 0))
     free_memory = int(free.get("memory", 0))
     if free_cpus < 1 or free_memory <= 0:

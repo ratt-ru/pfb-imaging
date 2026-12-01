@@ -51,6 +51,15 @@ The single source of truth is `CONTAINER_IMAGE` in `src/pfb_imaging/_container_i
 
 Every CLI command gets `--backend` (`auto`|`native`|`docker`|`podman`|`apptainer`|`singularity`) and `--always-pull-images` options from hip-cargo. Both are marked `{"stimela": {"skip": True}}`. Volume mounts are resolved from type hints: input paths read-only, output paths read-write.
 
+Before any work, the generated wrapper's pre-flight checks the `full` extra from package
+metadata, and also the extra named by any option set away from its default that declares
+`StimelaMeta(metadata={"requires_extra": "<extra>"})`. A missing extra falls back to the
+container under `--backend auto`. **An option that needs `casacore` declares it**: today
+`hci --phase-dir/--target` and `imager --phase-dir`
+(`tests/test_optional_extras.py::test_options_declare_the_casacore_extra`). A need that
+depends on the option's value, such as a named `imager --target`, cannot be declared; check it
+in `core/` before Ray starts instead (D70).
+
 ## 5. Mathematical Operators
 
 Operators are callable classes with `dot` (forward/analysis) and `hdot`

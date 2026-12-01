@@ -34,7 +34,7 @@ name = "post"
 default = ""
 
 [git]
-message_template = "chore: bump version to {new_version}"
+message_template = "chore(release): bump version to {new_version}"
 tag_template = "v{new_version}"
 
 # before_commit hooks run before tbump's version-bump commit.
@@ -53,7 +53,7 @@ cmd = "python -c \"import re; p = 'src/pfb_imaging/_container_image.py'; t = ope
 
 [[before_commit]]
 name = "Regenerate cab definitions with release version"
-cmd = "hip-cargo generate-cabs --module 'src/pfb_imaging/cli/*.py' --output-dir src/pfb_imaging/cabs"
+cmd = "uv run --no-sync hip-cargo generate-cabs --module 'src/pfb_imaging/cli/*.py' --output-dir src/pfb_imaging/cabs"
 
 [[before_commit]]
 name = "Stage updated cab definitions"

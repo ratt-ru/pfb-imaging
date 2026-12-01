@@ -7,7 +7,7 @@ gospotless:
   name: pfb-spotless
   info:
     Example stimela recipe using the SARA algorithm on GC data.
-    This replicates the SGRA.yml recipe using the new imager+deconv track.
+    It runs the imager+deconv track.
 
   # make them all the same size
   assign:
@@ -20,15 +20,15 @@ gospotless:
       sgra:
         ms: [/home/bester/projects/GC/msdir/1590089458_sdp_l0_1024ch_SGRA.ms]
         data-column: CORRECTED_DATA
-        tmf: /home/bester/projects/GC/output/sgra/run0_I_main_model.mds
+        transfer-model-from: /home/bester/projects/GC/output/sgra/run0_I_main_model.mds
       gcx17:
         ms: [/home/bester/projects/GC/msdir/1590089458_sdp_l0_1024ch_GCX17.ms]
         data-column: CORRECTED_DATA+MODEL_DATA
-        tmf: /home/bester/projects/GC/output/gcx17/run0_I_main_model.mds
+        transfer-model-from: /home/bester/projects/GC/output/gcx17/run0_I_main_model.mds
       gcx30:
         ms: [/home/bester/projects/GC/msdir/1590089458_sdp_l0_1024ch_GCX30.ms]
         data-column: CORRECTED_DATA+MODEL_DATA
-        tmf: /home/bester/projects/GC/output/gcx30/run0_I_main_model.mds
+        transfer-model-from: /home/bester/projects/GC/output/gcx30/run0_I_main_model.mds
 
   inputs:
     obs:

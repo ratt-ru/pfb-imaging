@@ -1,8 +1,9 @@
-from pathlib import Path
-from typing import Annotated, Literal, NewType
+from typing import Annotated, Literal
 
 import typer
 from hip_cargo import (
+    URI,
+    Directory,
     ListStr,
     StimelaMeta,
     parse_list_str,
@@ -10,9 +11,6 @@ from hip_cargo import (
     stimela_cab,
     stimela_output,
 )
-
-Directory = NewType("Directory", Path)
-URI = NewType("URI", Path)
 
 
 @stimela_cab(
@@ -334,6 +332,11 @@ def hci(
             "A named body moves between images, so it needs a single time bin.",
             rich_help_panel="Imaging",
         ),
+        StimelaMeta(
+            metadata={
+                "requires_extra": "casacore",
+            },
+        ),
     ] = None,
     l2_reweight_dof: Annotated[
         float | None,
@@ -413,6 +416,11 @@ def hci(
             help="Rephase visibilities to this phase center. "
             "Should be a string in the format 'HH:MM:SS,DD:MM:SS' (note the , delimiter)",
             rich_help_panel="Imaging",
+        ),
+        StimelaMeta(
+            metadata={
+                "requires_extra": "casacore",
+            },
         ),
     ] = None,
     epsilon: Annotated[
@@ -569,141 +577,83 @@ def hci(
     """
     High cadence imaging of MSv4 data.
     """
+    params = dict(
+        ms=ms,
+        product=product,
+        scan_names=scan_names,
+        spw_names=spw_names,
+        field_names=field_names,
+        freq_range=freq_range,
+        overwrite=overwrite,
+        transfer_model_from=transfer_model_from,
+        data_column=data_column,
+        data_group=data_group,
+        model_column=model_column,
+        weight_column=weight_column,
+        sigma_column=sigma_column,
+        flag_column=flag_column,
+        gain_table=gain_table,
+        max_simul_chunks=max_simul_chunks,
+        images_per_chunk=images_per_chunk,
+        spatial_chunk=spatial_chunk,
+        integrations_per_image=integrations_per_image,
+        channels_per_image=channels_per_image,
+        channels_per_bin=channels_per_bin,
+        precision=precision,
+        beam_model=beam_model,
+        field_of_view=field_of_view,
+        super_resolution_factor=super_resolution_factor,
+        cell_size=cell_size,
+        nx=nx,
+        ny=ny,
+        psf_relative_size=psf_relative_size,
+        robustness=robustness,
+        target=target,
+        l2_reweight_dof=l2_reweight_dof,
+        eta=eta,
+        psf_out=psf_out,
+        weight_grid_out=weight_grid_out,
+        natural_grad=natural_grad,
+        inject_transients=inject_transients,
+        filter_counts_level=filter_counts_level,
+        npix_super=npix_super,
+        min_padding=min_padding,
+        phase_dir=phase_dir,
+        epsilon=epsilon,
+        do_wgridding=do_wgridding,
+        double_accum=double_accum,
+        ray_address=ray_address,
+        nworkers=nworkers,
+        nthreads=nthreads,
+        cg_tol=cg_tol,
+        cg_maxit=cg_maxit,
+        object_store_memory=object_store_memory,
+        fits_vars=fits_vars,
+        wgt_mode=wgt_mode,
+        obs_label=obs_label,
+        flag_excess_rms=flag_excess_rms,
+        output_dataset=output_dataset,
+        log_directory=log_directory,
+        fits_output_folder=fits_output_folder,
+    )
+
     if backend == "native" or backend == "auto":
+        # Only a missing install falls back to the container, so only the
+        # imports and the pre-flight are guarded; the core call is not.
         try:
-            # Pre-flight must_exist for remote URIs before dispatching.
-            from hip_cargo.utils.runner import preflight_remote_must_exist  # noqa: E402
+            from hip_cargo.utils.runner import preflight  # noqa: E402
 
-            preflight_remote_must_exist(
-                hci,
-                dict(
-                    ms=ms,
-                    product=product,
-                    scan_names=scan_names,
-                    spw_names=spw_names,
-                    field_names=field_names,
-                    freq_range=freq_range,
-                    overwrite=overwrite,
-                    transfer_model_from=transfer_model_from,
-                    data_column=data_column,
-                    data_group=data_group,
-                    model_column=model_column,
-                    weight_column=weight_column,
-                    sigma_column=sigma_column,
-                    flag_column=flag_column,
-                    gain_table=gain_table,
-                    max_simul_chunks=max_simul_chunks,
-                    images_per_chunk=images_per_chunk,
-                    spatial_chunk=spatial_chunk,
-                    integrations_per_image=integrations_per_image,
-                    channels_per_image=channels_per_image,
-                    channels_per_bin=channels_per_bin,
-                    precision=precision,
-                    beam_model=beam_model,
-                    field_of_view=field_of_view,
-                    super_resolution_factor=super_resolution_factor,
-                    cell_size=cell_size,
-                    nx=nx,
-                    ny=ny,
-                    psf_relative_size=psf_relative_size,
-                    robustness=robustness,
-                    target=target,
-                    l2_reweight_dof=l2_reweight_dof,
-                    eta=eta,
-                    psf_out=psf_out,
-                    weight_grid_out=weight_grid_out,
-                    natural_grad=natural_grad,
-                    inject_transients=inject_transients,
-                    filter_counts_level=filter_counts_level,
-                    npix_super=npix_super,
-                    min_padding=min_padding,
-                    phase_dir=phase_dir,
-                    epsilon=epsilon,
-                    do_wgridding=do_wgridding,
-                    double_accum=double_accum,
-                    ray_address=ray_address,
-                    nworkers=nworkers,
-                    nthreads=nthreads,
-                    cg_tol=cg_tol,
-                    cg_maxit=cg_maxit,
-                    object_store_memory=object_store_memory,
-                    fits_vars=fits_vars,
-                    wgt_mode=wgt_mode,
-                    obs_label=obs_label,
-                    flag_excess_rms=flag_excess_rms,
-                    output_dataset=output_dataset,
-                    log_directory=log_directory,
-                    fits_output_folder=fits_output_folder,
-                ),
-            )
-
-            # Lazy import the core implementation
+            # Check the extras this run needs and remote must_exist URIs before any work.
+            preflight(hci, params)
             from pfb_imaging.core.hci import hci as hci_core  # noqa: E402
-
-            # Call the core function with all parameters
-            hci_core(
-                ms,
-                output_dataset,
-                product=product,
-                scan_names=scan_names,
-                spw_names=spw_names,
-                field_names=field_names,
-                freq_range=freq_range,
-                overwrite=overwrite,
-                transfer_model_from=transfer_model_from,
-                data_column=data_column,
-                data_group=data_group,
-                model_column=model_column,
-                weight_column=weight_column,
-                sigma_column=sigma_column,
-                flag_column=flag_column,
-                gain_table=gain_table,
-                max_simul_chunks=max_simul_chunks,
-                images_per_chunk=images_per_chunk,
-                spatial_chunk=spatial_chunk,
-                integrations_per_image=integrations_per_image,
-                channels_per_image=channels_per_image,
-                channels_per_bin=channels_per_bin,
-                precision=precision,
-                beam_model=beam_model,
-                field_of_view=field_of_view,
-                super_resolution_factor=super_resolution_factor,
-                cell_size=cell_size,
-                nx=nx,
-                ny=ny,
-                psf_relative_size=psf_relative_size,
-                robustness=robustness,
-                target=target,
-                l2_reweight_dof=l2_reweight_dof,
-                eta=eta,
-                psf_out=psf_out,
-                weight_grid_out=weight_grid_out,
-                natural_grad=natural_grad,
-                inject_transients=inject_transients,
-                filter_counts_level=filter_counts_level,
-                npix_super=npix_super,
-                min_padding=min_padding,
-                phase_dir=phase_dir,
-                epsilon=epsilon,
-                do_wgridding=do_wgridding,
-                double_accum=double_accum,
-                ray_address=ray_address,
-                nworkers=nworkers,
-                nthreads=nthreads,
-                cg_tol=cg_tol,
-                cg_maxit=cg_maxit,
-                object_store_memory=object_store_memory,
-                fits_vars=fits_vars,
-                wgt_mode=wgt_mode,
-                obs_label=obs_label,
-                flag_excess_rms=flag_excess_rms,
-                log_directory=log_directory,
-                fits_output_folder=fits_output_folder,
-            )
-            return
-        except ImportError:
-            if backend == "native":
+        except ImportError as exc:
+            # A failed import from this package is a bug, not a missing install.
+            if backend == "native" or (exc.name or "").split(".")[0] == "pfb_imaging":
                 raise
+            typer.echo(f"Cannot run natively ({exc!r}); falling back to a container.", err=True)
+        else:
+            hci_core(**params)
+            return
 
     # Resolve container image from installed package metadata
     from hip_cargo.utils.config import get_container_image  # noqa: E402
@@ -715,65 +665,7 @@ def hci(
 
     run_in_container(
         hci,
-        dict(
-            ms=ms,
-            product=product,
-            scan_names=scan_names,
-            spw_names=spw_names,
-            field_names=field_names,
-            freq_range=freq_range,
-            overwrite=overwrite,
-            transfer_model_from=transfer_model_from,
-            data_column=data_column,
-            data_group=data_group,
-            model_column=model_column,
-            weight_column=weight_column,
-            sigma_column=sigma_column,
-            flag_column=flag_column,
-            gain_table=gain_table,
-            max_simul_chunks=max_simul_chunks,
-            images_per_chunk=images_per_chunk,
-            spatial_chunk=spatial_chunk,
-            integrations_per_image=integrations_per_image,
-            channels_per_image=channels_per_image,
-            channels_per_bin=channels_per_bin,
-            precision=precision,
-            beam_model=beam_model,
-            field_of_view=field_of_view,
-            super_resolution_factor=super_resolution_factor,
-            cell_size=cell_size,
-            nx=nx,
-            ny=ny,
-            psf_relative_size=psf_relative_size,
-            robustness=robustness,
-            target=target,
-            l2_reweight_dof=l2_reweight_dof,
-            eta=eta,
-            psf_out=psf_out,
-            weight_grid_out=weight_grid_out,
-            natural_grad=natural_grad,
-            inject_transients=inject_transients,
-            filter_counts_level=filter_counts_level,
-            npix_super=npix_super,
-            min_padding=min_padding,
-            phase_dir=phase_dir,
-            epsilon=epsilon,
-            do_wgridding=do_wgridding,
-            double_accum=double_accum,
-            ray_address=ray_address,
-            nworkers=nworkers,
-            nthreads=nthreads,
-            cg_tol=cg_tol,
-            cg_maxit=cg_maxit,
-            object_store_memory=object_store_memory,
-            fits_vars=fits_vars,
-            wgt_mode=wgt_mode,
-            obs_label=obs_label,
-            flag_excess_rms=flag_excess_rms,
-            output_dataset=output_dataset,
-            log_directory=log_directory,
-            fits_output_folder=fits_output_folder,
-        ),
+        params,
         image=image,
         backend=backend,
         always_pull_images=always_pull_images,

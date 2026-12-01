@@ -41,8 +41,7 @@ def _default_threading_layer():
     Intel TBB publishes manylinux_2_28_x86_64 and win_amd64 wheels only, and no
     sdist, for every version ever released. On aarch64 (DGX Spark / Grace,
     Graviton, arm64 Linux generally) it therefore cannot be installed at all,
-    and since it now lives behind the optional [x86] extra it can be absent on
-    x86_64 too.
+    and it is absent on x86_64 too whenever the full extra is not installed.
 
     "default" is numba's own fallback chain -- tbb, then omp, then workqueue,
     first one that loads -- and never raises. Set PFB_NUMBA_THREADING_LAYER to
@@ -73,7 +72,7 @@ def _load_tbb(log=None):
         dist = importlib.metadata.distribution("tbb")
     except PackageNotFoundError:
         # Only reachable when PFB_NUMBA_THREADING_LAYER=tbb was forced.
-        msg = "TBB was requested but the tbb package is not installed. Install pfb-imaging[x86]."
+        msg = "TBB was requested but the tbb package is not installed. Install pfb-imaging[full]."
         (log.warning if log else logging.warning)(msg)
         return None
     for f in dist.files or ():
@@ -304,12 +303,12 @@ def setup_ray_worker():
         pass
     else:
         set_console_logging_level(logging.WARNING)
-    # TBB is optional now that it lives behind the [x86] extra (and cannot be
-    # installed at all off x86_64). Warn rather than raise: numba falls back to
+    # TBB is optional: it comes with the full extra on x86_64 only (and cannot
+    # be installed at all elsewhere). Warn rather than raise: numba falls back to
     # its OpenMP layer on its own, and a worker that threads through libgomp is
     # far better than a worker that refuses to start.
     if _default_threading_layer() == "tbb" and _load_tbb() is None:
         logger.warning(
             "Could not initialise the TBB threading layer for numba in this worker process; "
-            "numba will fall back to its default layer. Install pfb-imaging[x86] to restore TBB."
+            "numba will fall back to its default layer. Install pfb-imaging[full] to restore TBB."
         )

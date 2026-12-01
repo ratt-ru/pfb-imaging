@@ -128,7 +128,7 @@ jobs:
             -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
   acceptance:
-    name: Acceptance (${{ matrix.arch }}, py${{ matrix.python-version }}, ${{ matrix.label }})
+    name: Acceptance (${{ matrix.python-version }}${{ matrix.arch-label }})
     needs: resolve
     runs-on: ${{ matrix.runner }}
 
@@ -144,6 +144,7 @@ jobs:
       contents: read
 
     env:
+      UV_PYTHON: ${{ matrix.python-version }}
       NUMBA_CACHE_DIR: /tmp/numba-cache
       # See ci.yml: ducc0 is compiled from sdist on arm and its CMakeLists
       # defaults to -march=native, which is not reproducible across runner
@@ -153,19 +154,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # ci.yml's newest Python on each architecture, with the same extras.
         include:
           - runner: ubuntu-latest
             arch: x86_64
-            python-version: "3.12"
-            extras: "--extra all"
-            label: all
+            python-version: "3.14"
+            extras: "--extra full --extra casacore"
+            arch-label: ""
             cmake_args: ""
 
           - runner: ubuntu-24.04-arm
             arch: aarch64
-            python-version: "3.12"
+            python-version: "3.14"
             extras: "--extra full"
-            label: full-only
+            arch-label: ", arm64"
             cmake_args: "-DDUCC0_ARCH_FLAGS=-march=armv8.2-a"
 
     steps:
@@ -216,7 +218,7 @@ jobs:
       # Shares ci.yml's cache key so the measures data is fetched once for the
       # whole repository, not once per workflow.
       - name: Load cached CASA Measures Data
-        if: contains(matrix.extras, 'all')
+        if: contains(matrix.extras, 'casacore')
         id: load-cached-casa-measures
         uses: actions/cache@v6
         with:
@@ -226,7 +228,7 @@ jobs:
             ~/.casarc
 
       - name: Download and install CASA Measures Data
-        if: contains(matrix.extras, 'all') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
+        if: contains(matrix.extras, 'casacore') && steps.load-cached-casa-measures.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/measures
@@ -245,16 +247,8 @@ jobs:
           tar xzf WSRT_Measures.ztar -C ~/measures
           echo "measures.directory: ~/measures" > ~/.casarc
 
-      - name: Cache source builds (aarch64)
-        if: matrix.arch == 'aarch64'
-        uses: actions/cache@v6
-        with:
-          key: aarch64-builds-${{ matrix.python-version }}-${{ matrix.label }}-${{ hashFiles('uv.lock') }}
-          restore-keys: aarch64-builds-${{ matrix.python-version }}-${{ matrix.label }}-
-          path: ~/.cache/uv
-
       - name: Install pfb-imaging
-        run: uv sync ${{ matrix.extras }} --group dev --frozen
+        run: uv sync ${{ matrix.extras }} --group test --frozen
 
       # `-m slow` overrides the `-m "not slow"` in pyproject's addopts (pytest
       # keeps a single value, last wins). The fast set is ci.yml's job; running

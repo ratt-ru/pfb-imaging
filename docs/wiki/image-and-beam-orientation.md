@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-11-29T18:00:00Z
-last_verified_commit: 0283531
+timestamp: 2026-11-30T21:30:00Z
+last_verified_commit: e494df8
 ---
 
 # Image and beam orientation conventions (hci)
@@ -118,11 +118,11 @@ It also silently required `nx == ny`. **The lesson generalises: a symmetric test
 distinguish an orientation bug from correctness.** Validate orientation with an asymmetric beam.
 
 The `[:, ::-1, :]` flip was *not* the physical feed-plane→sky flip. Only the wizard path
-survives, so that parity question is owned entirely by meerkat-beams (PR #8 M1 validation) and
-would have to be re-answered from scratch if raw MdV zarr beams ever came back.
+survives, so that parity question is owned entirely by meerkat-beams (landmanbester/meerkat-beams#8,
+M1 validation) and would have to be re-answered from scratch if raw MdV zarr beams ever came back.
 
-**Interim answer: flip vertically.** pfb now depends on a meerkat-beams git revision
-(`pyproject.toml`'s `[tool.uv.sources]`) whose `BeamWizard.flip_y` (default `True`) negates
+**Interim answer: flip vertically.** pfb depends on meerkat-beams >= 0.4.0rc1, whose
+`BeamWizard.flip_y` (default `True`, landmanbester/meerkat-beams#62) negates
 the beam-frame `m` after the parallactic rotation, as meerkat-beams'
 `docs/beam_orientation_diagram.pdf` says the supplied patterns need. Every pfb beam (imager
 `BEAM`/`BEAM_SMALL`, degrid's Mueller beams, hci's `beam_weight`) goes through the renders
@@ -131,7 +131,7 @@ that take it, and so does hci's point-evaluated injection gain since meerkat-bea
 evidence is an ESO137-006 MeerKAT+ residual diagnostic: with a fixed model the flipped per-scan beams
 lowered the residual near the brightest sources by up to 14-19% while `flip_x` was neutral.
 It stays a stop-gap until the reference beams are regenerated; the parity is still
-meerkat-beams' to settle (its issues #9-#12).
+meerkat-beams' to settle (landmanbester/meerkat-beams#9 to landmanbester/meerkat-beams#12).
 
 ## 6. The corrected construction (validated)
 

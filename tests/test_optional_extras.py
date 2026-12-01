@@ -1,16 +1,20 @@
 """Guards for the optional-extra split that keeps pfb-imaging installable on arm.
 
-python-casacore has never published a linux-aarch64 wheel and dask-ms depends
-on it unconditionally, so both sit behind the ``[casacore]`` extra; ``tbb`` is
-x86_64-only and sits behind ``[x86]``. These tests pin the two invariants that
-split depends on:
+python-casacore has never published a linux-aarch64 wheel, so it sits behind
+the ``[casacore]`` extra; ``tbb`` is x86_64-only and sits in ``[full]`` under a
+``platform_machine`` marker. These tests pin the two invariants that split
+depends on:
 
 1. no command's import graph reaches an optional dependency at module scope --
    a stray top-level ``from daskms import ...`` in a shared helper is the easy
    way to silently re-break an arm install;
 2. the threading layer numba is handed matches what is installed.
 
-Neither needs the optional packages installed, so both run everywhere.
+A third guard pins which options declare the casacore extra in their cab
+metadata. That no extra installs anything on Python 3.10 is hip-cargo's
+template test, ``tests/test_extras.py``.
+
+None needs the optional packages installed, so all run everywhere.
 """
 
 import ast
@@ -18,6 +22,7 @@ import platform
 from pathlib import Path
 
 import pytest
+import yaml
 
 import pfb_imaging
 
@@ -103,6 +108,26 @@ def _reachable_optional_imports(entry):
     return violations
 
 
+# The options whose use needs the casacore extra, as each command's cab declares
+# them: hip-cargo's pre-flight then checks the extra before any work, and under
+# --backend auto falls back to the container. imager's --target is not here: a
+# coordinate target is an offset, which needs no casacore, and a named one is
+# refused by imager's own driver-side check before Ray starts.
+CASACORE_OPTIONS = {
+    "imager": {"phase-dir"},
+    "hci": {"phase-dir", "target"},
+}
+
+
+@pytest.mark.parametrize("command", ["imager", "hci", "deconv", "restore", "degrid"])
+def test_options_declare_the_casacore_extra(command):
+    cab = yaml.safe_load((SRC / "pfb_imaging" / "cabs" / f"{command}.yml").read_text())["cabs"][command]
+    declared = {
+        name for name, spec in cab["inputs"].items() if (spec.get("metadata") or {}).get("requires_extra") == "casacore"
+    }
+    assert declared == CASACORE_OPTIONS.get(command, set())
+
+
 @pytest.mark.parametrize("entry", CASACORE_FREE_ENTRY_POINTS)
 def test_entry_point_does_not_import_optional_deps(entry):
     violations = _reachable_optional_imports(entry)
@@ -119,7 +144,7 @@ def test_entry_point_does_not_import_optional_deps(entry):
         # TBB only when it is both plausible (x86_64) and actually installed.
         ("x86_64", True, "tbb"),
         ("AMD64", True, "tbb"),
-        # x86_64 without the [x86] extra: must NOT demand tbb, or numba raises
+        # x86_64 without tbb installed: must NOT demand it, or numba raises
         # "No threading layer could be loaded" at first parallel dispatch.
         ("x86_64", False, "default"),
         # No aarch64 tbb distribution exists, so the answer never depends on

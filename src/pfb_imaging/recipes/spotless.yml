@@ -156,21 +156,26 @@ gospotless:
       dtype: str
       info:
         Model to start from
-    nworkers:
-      dtype: int
-      required: true
+    ncpu:
+      dtype: Optional[int]
       info:
-        Number of workers.
-        This controls the level of horizontal scaling.
-        More workers mean a larger memory footprint.
-        Set to the expected number of imaging bands if unsure.
+        Number of CPU cores the imager may use.
+        Defaults to the logical cores the process may use.
+    mem-limit:
+      dtype: Optional[float]
+      info:
+        Memory budget of the imager in GiB.
+        Defaults to 80% of the memory available at start-up.
+    nworkers:
+      dtype: Optional[int]
+      info:
+        Number of Ray workers for deconvolution.
+        Defaults to the number of imaging bands.
     nthreads:
       dtype: int
-      required: true
+      default: 2
       info:
-        Number of threads per worker.
-        This controls the degree of vertical parallelism.
-        The total number of threads used will be nworkers * nthreads.
+        Total number of threads deconvolution uses.
     product:
       default: I
       aliases: ['*.product']
@@ -208,8 +213,8 @@ gospotless:
       params:
         ms: =recipe.ms
         gain-table: =IFSET(recipe.gains)
-        nthreads: =recipe.nthreads
-        nworkers: =recipe.nworkers
+        ncpu: =IFSET(recipe.ncpu)
+        mem-limit: =IFSET(recipe.mem-limit)
         data-column: =recipe.data-column
         weight-column: =IFSET(recipe.weight-column)
         sigma-column: =IFSET(recipe.sigma-column)
@@ -251,7 +256,7 @@ gospotless:
         alpha: =recipe.alpha
         eta: 5e-4
         positivity: =IF( recipe.product == 'I', 1, 0)
-        nworkers: =recipe.nworkers
+        nworkers: =IFSET(recipe.nworkers)
         nthreads: =recipe.nthreads
         init-factor: =IFSET(recipe.transfer-model-from, 1.0, 0.5)
         hess-norm: =IFSET(recipe.hess-norm)

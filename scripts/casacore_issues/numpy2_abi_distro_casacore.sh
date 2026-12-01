@@ -5,7 +5,9 @@
 #   RuntimeError: PycArray: failed to load the numpy API
 #   A module that was compiled using NumPy 1.x cannot be run in NumPy 2.x
 #
-# This is why pfb-imaging's informational aarch64 `--extra all` CI leg fails.
+# This is why `[casacore]` fails on aarch64 with the distro casacore, and why
+# CI's aarch64 leg installs `--extra full` only (the informational `--extra all`
+# leg this was found on is gone, with the `all` extra; D70).
 # It is NOT arm-specific: it reproduces on x86_64, as below. aarch64 only hits
 # it in practice because python-casacore has never published an aarch64 wheel,
 # so sdist is the only route there. The x86_64 wheel bundles its own casacore

@@ -81,3 +81,25 @@ updates:
         applies-to: version-updates
         patterns:
           - "*"
+  # The Dockerfile's uv stage (and its python bases). Minor and major python
+  # updates are ignored: each base's Python minor is chosen by hand to match a
+  # ci.yml leg, and -slim already picks up patches.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: "deps"
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      docker-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      docker:
+        applies-to: version-updates
+        patterns:
+          - "*"

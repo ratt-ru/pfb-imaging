@@ -53,10 +53,12 @@ memory discipline, and `docs/wiki/memory-and-ray.md` has the measured story.
 ## Core Dependencies
 
 * Minimize external dependencies. The lightweight install provides CLI and cab definitions
-  only (sole dependency: `hip-cargo`); the scientific stack is the optional `[full]` extra.
-* One `dev` group, with the scientific stack behind extras. Local work and tests want
-  **`uv sync --extra all --group dev`** (what CI installs); `--group dev` alone is lint/cab
-  tooling only. **Never put `pfb-imaging[full]` into `dev`** —
+  only (sole dependency: `hip-cargo`); the scientific stack is the optional `[full]` extra,
+  and python-casacore (rephasing, `--target`) the optional `[casacore]` extra.
+* Two groups, with the scientific stack behind extras: `dev` (tooling, a uv default group) and
+  `test`. Local work and tests want **`uv sync --all-extras --group test`** (what CI installs on
+  x86_64); `--group dev` alone is lint/cab tooling only. **Never put `pfb-imaging[full]` into
+  `dev`** —
   `.claude/rules/testing-and-ci.md` §1 says why.
 
 ## Mandatory Development Workflow
@@ -74,7 +76,7 @@ uv run pytest tests/
 ```
 
 **Never run the slow set (`-m slow`) or the full suite (`-m ""`) locally** — the fast set runs
-on every PR push across four legs, which is broader coverage than one local run can give, and the
+on every PR push across three legs (plus a lightweight 3.10 install check), which is broader coverage than one local run can give, and the
 slow set runs in `acceptance.yml`, opt-in only: comment `/test-acceptance` once, just before
 merging a big PR. The single exception is a change to `conftest.py`'s session fixtures. Counts,
 timings, the marking rule and the CI split: `.claude/rules/testing-and-ci.md` §1.

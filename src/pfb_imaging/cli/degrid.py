@@ -1,8 +1,9 @@
-from pathlib import Path
-from typing import Annotated, Literal, NewType
+from typing import Annotated, Literal
 
 import typer
 from hip_cargo import (
+    URI,
+    Directory,
     ListStr,
     StimelaMeta,
     parse_list_str,
@@ -10,9 +11,6 @@ from hip_cargo import (
     stimela_cab,
     stimela_output,
 )
-
-Directory = NewType("Directory", Path)
-URI = NewType("URI", Path)
 
 
 @stimela_cab(
@@ -325,83 +323,54 @@ def degrid(
     Degrid visibilities from a component model into MSv4 measurement sets.
     The model image needs to be in component format.
     """
+    params = dict(
+        ms=ms,
+        output_filename=output_filename,
+        channels_per_chunk=channels_per_chunk,
+        suffix=suffix,
+        mds=mds,
+        model_column=model_column,
+        product=product,
+        scan_names=scan_names,
+        spw_names=spw_names,
+        field_names=field_names,
+        freq_range=freq_range,
+        data_group=data_group,
+        partition_columns=partition_columns,
+        auto_corrs=auto_corrs,
+        integrations_per_chunk=integrations_per_chunk,
+        accumulate=accumulate,
+        region_file=region_file,
+        epsilon=epsilon,
+        do_wgridding=do_wgridding,
+        spectral=spectral,
+        beam_model=beam_model,
+        baseline_groups=baseline_groups,
+        antenna_groups=antenna_groups,
+        ray_address=ray_address,
+        nworkers=nworkers,
+        nthreads=nthreads,
+        progressbar=progressbar,
+        log_directory=log_directory,
+    )
+
     if backend == "native" or backend == "auto":
+        # Only a missing install falls back to the container, so only the
+        # imports and the pre-flight are guarded; the core call is not.
         try:
-            # Pre-flight must_exist for remote URIs before dispatching.
-            from hip_cargo.utils.runner import preflight_remote_must_exist  # noqa: E402
+            from hip_cargo.utils.runner import preflight  # noqa: E402
 
-            preflight_remote_must_exist(
-                degrid,
-                dict(
-                    ms=ms,
-                    output_filename=output_filename,
-                    channels_per_chunk=channels_per_chunk,
-                    suffix=suffix,
-                    mds=mds,
-                    model_column=model_column,
-                    product=product,
-                    scan_names=scan_names,
-                    spw_names=spw_names,
-                    field_names=field_names,
-                    freq_range=freq_range,
-                    data_group=data_group,
-                    partition_columns=partition_columns,
-                    auto_corrs=auto_corrs,
-                    integrations_per_chunk=integrations_per_chunk,
-                    accumulate=accumulate,
-                    region_file=region_file,
-                    epsilon=epsilon,
-                    do_wgridding=do_wgridding,
-                    spectral=spectral,
-                    beam_model=beam_model,
-                    baseline_groups=baseline_groups,
-                    antenna_groups=antenna_groups,
-                    ray_address=ray_address,
-                    nworkers=nworkers,
-                    nthreads=nthreads,
-                    progressbar=progressbar,
-                    log_directory=log_directory,
-                ),
-            )
-
-            # Lazy import the core implementation
+            # Check the extras this run needs and remote must_exist URIs before any work.
+            preflight(degrid, params)
             from pfb_imaging.core.degrid import degrid as degrid_core  # noqa: E402
-
-            # Call the core function with all parameters
-            degrid_core(
-                ms,
-                output_filename,
-                channels_per_chunk=channels_per_chunk,
-                suffix=suffix,
-                mds=mds,
-                model_column=model_column,
-                product=product,
-                scan_names=scan_names,
-                spw_names=spw_names,
-                field_names=field_names,
-                freq_range=freq_range,
-                data_group=data_group,
-                partition_columns=partition_columns,
-                auto_corrs=auto_corrs,
-                integrations_per_chunk=integrations_per_chunk,
-                accumulate=accumulate,
-                region_file=region_file,
-                epsilon=epsilon,
-                do_wgridding=do_wgridding,
-                spectral=spectral,
-                beam_model=beam_model,
-                baseline_groups=baseline_groups,
-                antenna_groups=antenna_groups,
-                ray_address=ray_address,
-                nworkers=nworkers,
-                nthreads=nthreads,
-                progressbar=progressbar,
-                log_directory=log_directory,
-            )
-            return
-        except ImportError:
-            if backend == "native":
+        except ImportError as exc:
+            # A failed import from this package is a bug, not a missing install.
+            if backend == "native" or (exc.name or "").split(".")[0] == "pfb_imaging":
                 raise
+            typer.echo(f"Cannot run natively ({exc!r}); falling back to a container.", err=True)
+        else:
+            degrid_core(**params)
+            return
 
     # Resolve container image from installed package metadata
     from hip_cargo.utils.config import get_container_image  # noqa: E402
@@ -413,36 +382,7 @@ def degrid(
 
     run_in_container(
         degrid,
-        dict(
-            ms=ms,
-            output_filename=output_filename,
-            channels_per_chunk=channels_per_chunk,
-            suffix=suffix,
-            mds=mds,
-            model_column=model_column,
-            product=product,
-            scan_names=scan_names,
-            spw_names=spw_names,
-            field_names=field_names,
-            freq_range=freq_range,
-            data_group=data_group,
-            partition_columns=partition_columns,
-            auto_corrs=auto_corrs,
-            integrations_per_chunk=integrations_per_chunk,
-            accumulate=accumulate,
-            region_file=region_file,
-            epsilon=epsilon,
-            do_wgridding=do_wgridding,
-            spectral=spectral,
-            beam_model=beam_model,
-            baseline_groups=baseline_groups,
-            antenna_groups=antenna_groups,
-            ray_address=ray_address,
-            nworkers=nworkers,
-            nthreads=nthreads,
-            progressbar=progressbar,
-            log_directory=log_directory,
-        ),
+        params,
         image=image,
         backend=backend,
         always_pull_images=always_pull_images,

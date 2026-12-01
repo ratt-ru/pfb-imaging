@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-11-29T18:00:00Z
+timestamp: 2026-11-30T22:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -2239,9 +2239,10 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Consequences:** test fixtures standing in for third-party v2 writers must say so
   (`tests/test_gains.py` writes its fake QuartiCal tables with `zarr_format=2`, since QuartiCal
   writes v2). zarr 3 allows numcodecs >= 0.16 (python >= 3.11), whose aarch64 wheels end the
-  numcodecs source build on arm. On python 3.10 the lock keeps `zarr<3` explicitly: zarr 3
-  needs 3.11, and with `prerelease = "allow"` an uncapped 3.10 resolves the zarr 3.0.0a5 alpha.
-  zarr 2 has no `config`, so the `sys.modules` fallback is skipped there.
+  numcodecs source build on arm. Python 3.10 installs no zarr at all since D70 (every extra
+  line is marked off 3.10), so the `zarr<3` line that kept 3.10 off the zarr 3.0.0a5 alpha is
+  gone. The `hasattr(..., "config")` guard in `pfb_imaging/__init__.py` that skipped zarr 2
+  now only skips a process that has not imported zarr.
 - **Source:** PR #395.
 
 ### D63 — one `weight_data`, on the (time, baseline) grid
@@ -2644,6 +2645,57 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `tests/test_hci_common.py::test_beam_for_band_places_the_beam_about_pointing_and_target`,
   `::test_hci_wizard_has_no_default_pointing`, `::test_injection_gain_follows_the_snapshot_pointing`,
   `::test_beam_for_band_stokes_order`; #402, #417, landmanbester/meerkat-beams#64.
+
+### D70 — Two extras, and Python 3.10 gets the lightweight install only
+
+- **Context:** pfb had four extras: `full`, `casacore`, `x86` (tbb) and `all` (the other three
+  plus `meerkat-beams[full]`). Two defects hid in the split:
+  - `full` took bare meerkat-beams, so a `[full]`-only install had no gdown and
+    `BeamWizard(band=...)` could not download a beam cube that was not already staged;
+  - `requires-python` was `>=3.10, <3.14`, but only some `full` requirements were marked off
+    3.10. A 3.10 `[full]` install got ray, ducc0 and jax but not meerkat-beams, xarray-ms or
+    arcae, so some commands imported, ran natively and failed part-way.
+  hip-cargo 0.5.0's template has one `full` extra, a lightweight-only 3.10, and CI on 3.11 and
+  3.14 plus one arm64 job (#404).
+- **Decision:** two extras. `full` takes tbb under its `platform_machine == 'x86_64'` marker and
+  `meerkat-beams[full]`; `casacore` stays separate. `requires-python = ">=3.10"`, with no upper
+  cap, and every requirement in either extra carries `python_version >= '3.11'`.
+- **Rationale:**
+  - `x86` added nothing the marker did not already do.
+  - `casacore` has to stay optional: python-casacore has no aarch64 release, and only two
+    options need it (rephasing and `--target`). Porting them off it is #280, and the extra
+    stays optional after that.
+  - Packaging has no per-extra `requires-python`: PEP 508 markers apply to single
+    requirements. So the marker goes on every line. A single-marker inner extra
+    (`full = ["pfb-imaging[full-deps] ; ..."]`) was rejected: it shows users a third extra,
+    and installing it directly on 3.10 still gives the partial stack.
+  - The cap protected no one, because a full install that cannot run falls back to the
+    container. All it did was stop stimela users on 3.14 from installing the lightweight CLI.
+- **Consequences:**
+  - Installs are `pfb-imaging[full]`, or `[full,casacore]` on x86_64. The image installs both.
+    CI runs `Tests (3.11)` and `Tests (3.14)` on x86_64 with both, `Tests (3.14, arm64)` with
+    `full` only (which also keeps the casacore-free boundary tested), and
+    `Lightweight install (3.10)`.
+  - On 3.10, `pip install "pfb-imaging[full,casacore]"` installs exactly the lightweight set.
+  - The options that need casacore declare it in their cab metadata
+    (`StimelaMeta(metadata={"requires_extra": "casacore"})`, landmanbester/hip-cargo#132):
+    `hci`'s `--phase-dir` and `--target`, and `imager`'s `--phase-dir`. hip-cargo's
+    pre-flight checks the extra before any work when such an option is set, so
+    `--backend auto` falls back to the container and `--backend native` stops with a message
+    naming the extra. `imager`'s `--target` declares nothing, because a coordinate target is an
+    offset and needs no casacore.
+  - What the metadata cannot see is still checked inside the core call, before Ray starts,
+    and raises an `ImportError` naming the extra: a named `imager --target`, and rephasing
+    implied by selecting several fields. Being inside the core call, it is an error, not a
+    container fallback.
+  - Requirements added to an extra must carry the marker.
+- **Source:** `pyproject.toml` (`[project.optional-dependencies]`),
+  `tests/test_extras.py::test_no_extra_installs_anything_on_python_310`,
+  `tests/test_optional_extras.py::test_options_declare_the_casacore_extra`,
+  `tests/test_imager.py::test_rephasing_without_casacore_names_the_extra_before_ray`,
+  `src/pfb_imaging/cli/imager.py`, `src/pfb_imaging/cli/hci.py`,
+  `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/core/hci.py`, `.github/workflows/ci.yml`;
+  #404, #280, landmanbester/hip-cargo#132, landmanbester/hip-cargo#141.
 
 ## Known debt
 

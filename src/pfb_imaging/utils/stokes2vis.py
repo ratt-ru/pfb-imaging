@@ -419,11 +419,12 @@ def stokes_vis(
     # and uv counts are all consistent with the new centre automatically.
     # chgcentre-style w-difference, as in stokes2im.
     if radec_new is not None and not np.allclose(radec_new, np.asarray(radec).squeeze(), rtol=0, atol=1e-9):
-        # deferred: synthesize_uvw pulls pyrap (python-casacore); only
-        # mosaic / phase_dir runs pay the import
-        from pfb_imaging.utils.astrometry import synthesize_uvw
-
         try:
+            # deferred: synthesize_uvw pulls pyrap (python-casacore); only
+            # mosaic / phase_dir runs pay the import. Inside the try, so a
+            # missing extra is named (the imager driver checks first).
+            from pfb_imaging.utils.astrometry import synthesize_uvw
+
             # MSv4 time is unix seconds; casacore measures wants MJD seconds
             mjd_time = to_mjd_time(time)
             uvw_new = synthesize_uvw(antpos, mjd_time, ant1, ant2, np.asarray(radec_new))
@@ -440,7 +441,7 @@ def stokes_vis(
             uvw_old = synthesize_uvw(antpos, mjd_time, ant1, ant2, np.asarray(radec).squeeze())
         except ImportError as e:
             raise ImportError(
-                "Rephasing (multi-field mosaics or phase_dir) requires python-casacore. Install pfb-imaging[full]."
+                "Rephasing (multi-field mosaics or phase_dir) requires python-casacore. Install pfb-imaging[casacore]."
             ) from e
         w_diff = uvw_new[:, 2:] - uvw_old[:, 2:]
         freqfactor = -2j * np.pi * freq[None, :] / lightspeed

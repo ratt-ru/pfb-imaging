@@ -50,7 +50,7 @@ What skips now is only what genuinely needs the extra, and each declares it for 
 | `drop_column`, `make_multi_spw_ms` | python-casacore | same |
 | `test_stokes_vis_beam_on_image_grid` | pyrap | rephasing calls africanus' `synthesize_uvw` |
 | the `needs_rephasing` fixture (`--phase-dir`, `--target` tests in `test_imager.py`, `test_hci.py`) | pyrap | `utils/astrometry` wraps pyrap measures |
-| the `l_band_wizard` fixture (`test_hci_common.py`) | gdown, unless the L cube is already staged | the cube downloads through gdown, which only `meerkat-beams[full]` installs, and only the `[all]` extra pulls that in |
+| the `l_band_wizard` fixture (`test_hci_common.py`) | gdown, unless the L cube is already staged | the cube downloads through gdown, which `[full]` brings in through `meerkat-beams[full]`; it skips only in an environment built by hand |
 
 No test needs dask-ms any more: `ms_meta`, `sky_truth` and every test that writes the MS go
 through arcae, and the dask-ms `hci` and its tests are gone (D61).
@@ -84,21 +84,23 @@ with that, each established by breaking it:
 
 `tests/test_band_pool.py` pins the reuse equivalence. Why each of these holds: **D44**.
 
-### Dependency groups: one `dev` group, `full` is the heavy axis
+### Dependency groups: `dev` and `test`, with the extras as the heavy axis
 
-There is a single `dev` dependency group (ruff, pre-commit, pytest, tbump, stimela — the
-former `test` group was folded into it; nothing ever installed one without the other).
-The distinction that *is* load-bearing is the `full` extra:
+Two groups, as in the hip-cargo template: `dev` is tooling (ruff, pre-commit, tbump, mypy,
+ipdb) and `test` is what the suite needs on top of an extra (pytest, pytest-timeout,
+pytest-cov, memray). `dev` is a uv default group, so every `uv sync` installs it and the
+test jobs get it too; the split keeps the test dependencies out of the Code Quality job.
+The distinction that is load-bearing is the extras:
 
 ```bash
-uv sync --group dev                 # lint/cab tooling only — the Code Quality job
-uv sync --extra all --group dev    # + the scientific stack — tests, and local work
+uv sync --group dev                  # lint/cab tooling only — the Code Quality job
+uv sync --all-extras --group test    # + the full install, casacore and pytest — tests, local work
 ```
 
 **Never put `pfb-imaging[full]` into the `dev` group.** `dev` is a uv default group, so
 doing so drags ray/ducc0/jax/africanus into `uv sync --group dev` — i.e. into the
 Code Quality job, whose entire body is `ruff format --check .` and `ruff check .`, and into
-`update-cabs`, which only needs hip-cargo. Jobs that need the stack name `--extra all`
+`update-cabs`, which only needs hip-cargo. Jobs that need the stack name their extras
 explicitly.
 
 ### arcae / python-casacore coexistence
@@ -113,18 +115,18 @@ wiki design-decisions D14).
 `pyproject.toml`'s `addopts` carries `-m "not slow"`, so the bare command is the loop:
 
 ```bash
-uv run pytest tests/          # 1186 tests, ~115 s -- run THIS
+uv run pytest tests/          # 1219 tests, ~115 s -- run THIS
 ```
 
-(On a `[full]`-only install 14 of those skip -- casacore's write API, rephasing, and the real L-band beam, which needs `[all]`; the rest pass. Counts here are *collected*
+(Without the `[casacore]` extra 12 of those skip -- casacore's write API and rephasing; the rest pass. Counts here are *collected*
 counts, which `scripts/check_docs.py` measures and checks — pass/skip totals are not pinned
 because they depend on which extras are installed.)
 
 **Never run the slow set unless you changed a shared fixture.** `uv run pytest -m slow tests/`
 runs the 78 deselected ones and costs ~465 s; `uv run pytest -m "" tests/` costs ~9.6 min. CI
-already runs the fast set on every PR push across four legs — x86_64 3.11 and 3.13 with
-`--extra all`, x86_64 3.12 and aarch64 3.12 with `--extra full` — and the slow set separately
-(see below).
+already runs the fast set on every PR push across three legs — x86_64 3.11 and 3.14 with
+`--extra full --extra casacore`, aarch64 3.14 with `--extra full` — plus a lightweight
+3.10 install that runs `pfb --help`, and the slow set separately (see below).
 Reproducing one leg locally costs more than a push and covers less. Run fast, push, read the
 result.
 
@@ -140,7 +142,7 @@ Which workflow passes what is the whole design:
 
 | workflow | selection | when |
 |---|---|---|
-| `ci.yml` | the fast set (`addopts`, no override) | every PR push, four legs |
+| `ci.yml` | the fast set (`addopts`, no override) | every PR push, three legs + lightweight 3.10 |
 | `acceptance.yml` | `-m slow` | opt-in only: `/test-acceptance` on a PR; `workflow_dispatch` |
 | `publish.yml` | `-m ""` | version tags — a release is gated on the whole suite |
 | `warm-caches.yml` | none | push to `main` — aarch64 build + CASA measures caches only, no tests |
@@ -156,7 +158,7 @@ since setup-uv prunes pre-built wheels before saving. The numba cache is not war
 because that means running the suite, so a PR's first run JIT-compiles cold and its later
 pushes restore their own cache.
 
-The slow set is 78 of the 1264 collected tests and ~80% of the suite's wall time, so running it
+The slow set is 78 of the 1297 collected tests and ~80% of the suite's wall time, so running it
 on every leg of every push was the bulk of the repo's CI bill. `ci.yml` still runs
 `pytest -m slow --collect-only` as a guard, so a broken marker or `-m` override cannot silently
 empty `acceptance.yml` (pytest exits 5 when a selection collects nothing) — that guard matters
@@ -201,19 +203,20 @@ help-text formatting constraints that test imposes).
 The CI pipeline uses a custom `[skip checks]` tag (not GitHub's `[skip ci]`).
 * The `update-cabs` workflow commits with `[skip checks]` after regenerating cab definitions on merge to main.
   `warm-caches.yml` is the only test-adjacent workflow that runs on main, and it skips on that commit.
-* Each `ci.yml` job checks the PR head commit's message via `gh api` and sets `SKIP_CHECKS=true` to skip heavy
-  steps while still reporting success. `acceptance.yml` has no such guard: it only runs when asked.
+* `ci.yml` has no such gate. It runs on pull requests only, so the bot's commit on `main` is never
+  tested there, and a gate would only let any PR skip its checks with one commit message (#404).
+  `acceptance.yml` has no gate either: it only runs when asked.
 
 ## 5. GitHub Actions Workflows
 
 * **`ci.yml`**: Code quality (ruff) and the fast test set on pull requests, across Python
-  3.11-3.13, as a single `pytest tests/` invocation (arcae and python-casacore coexist as of
+  3.11 and 3.14 on x86_64 and 3.14 on aarch64, plus a lightweight-install job on 3.10, as a single `pytest tests/` invocation (arcae and python-casacore coexist as of
   arcae 0.5.2; see §1).
 * **`warm-caches.yml`**: on push to `main`, refreshes the aarch64 source-build and CASA measures
   caches that new PRs restore; runs no tests (§1's CI-split table).
 * **`acceptance.yml`**: the slow set (`-m slow`) on x86_64 and aarch64. Triggers and the
   reasoning: §1's CI-split table.
-* **`publish.yml`**: PyPI publishing on version tags. Runs quality + tests before publishing.
+* **`publish.yml`**: PyPI publishing on version tags. Runs quality and the whole suite (`-m ""`) on `ci.yml`'s three legs before publishing; keep its matrix in step with `ci.yml`'s.
 * **`publish-container.yml`**: Build and push container images to GHCR -- automatically as `:latest`
   on push to `main` and as semver on version tags; a feature-branch image only on demand, via
   `gh workflow run publish-container.yml --ref <branch>` (tagged with the branch name).

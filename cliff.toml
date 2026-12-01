@@ -23,7 +23,7 @@ body = """
 {% for group, commits in commits | group_by(attribute="group") %}
     ### {{ group | striptags | trim }}
     {% for commit in commits %}
-        - {% if commit.scope %}**{{ commit.scope }}**: {% endif %}{{ commit.message | split(pat="\n") | first | upper_first }}\
+        - {% if commit.breaking %}**BREAKING:** {% endif %}{% if commit.scope %}**{{ commit.scope }}**: {% endif %}{{ commit.message | split(pat="\n") | first | trim | upper_first }}\
           {% if commit.remote.pr_number %} ([#{{ commit.remote.pr_number }}]({{ self::remote_url() }}/pull/{{ commit.remote.pr_number }})){% endif %}\
     {% endfor %}
 {% endfor %}
@@ -54,6 +54,15 @@ trim = true
 conventional_commits = true
 filter_unconventional = false
 split_commits = false
+# No commit_preprocessors, unlike hip-cargo's template: it strips the "(#N)"
+# that GitHub appends to squash-merge subjects, because the body links the PR
+# from commit.remote.pr_number. pfb merges with merge commits, so most "(#N)"
+# are issue references in commit subjects with no PR behind them, and stripping
+# them dropped 17 of them from the 0.1.0 changelog.
+commit_preprocessors = [
+    # The CI-skip tag (testing-and-ci.md §4) is not part of the change.
+    { pattern = " ?\\[skip checks\\]", replace = "" },
+]
 commit_parsers = [
     { message = "^feat", group = "Added" },
     { message = "^fix", group = "Fixed" },
@@ -62,6 +71,8 @@ commit_parsers = [
     { message = "^docs", group = "Documentation" },
     { message = "^deps", group = "Dependencies" },
     { message = "^chore\\(deps\\)", group = "Dependencies" },
+    { message = "^chore\\(release\\)", skip = true },
+    # releases before 0.1.0 were bumped as "chore: bump version"
     { message = "^chore: bump version", skip = true },
     { message = "^chore: update cab", skip = true },
     { message = "^chore", group = "Miscellaneous" },
@@ -74,7 +85,9 @@ commit_parsers = [
     { message = "^Merge", skip = true },
     { message = ".*", group = "Other" },
 ]
-protect_breaking_commits = false
+# A breaking commit (`type!:` or a `BREAKING CHANGE:` footer) is never dropped by a
+# skip parser, and the body template prefixes it with **BREAKING:**.
+protect_breaking_commits = true
 filter_commits = false
 tag_pattern = "v[0-9].*"
 skip_tags = ""

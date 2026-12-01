@@ -6,8 +6,9 @@ authors = [
     { name = "landmanbester", email = "lbester@sarao.ac.za" }
 ]
 license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
-requires-python = ">=3.10, <3.14"
+requires-python = ">=3.10"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -16,82 +17,92 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Astronomy"
 ]
 
 dependencies = [
-    # >=0.4.0: meerkat-beams requires it, so it is already in the
-    # resolution; stating it here keeps the lightweight install honest. 0.4.0
-    # also generates `X | None` for options defaulting to None, which
-    # tests/test_roundtrip.py enforces against the committed CLI sources.
-    "hip-cargo>=0.4.0",
+    # >=0.5.0rc2: the generated cli/ modules call its extras pre-flight
+    # (hip_cargo.utils.runner) and read requires_extra from option metadata,
+    # both new in 0.5.0; tests/test_roundtrip.py enforces the generator's output
+    # against the committed CLI sources. A pre-release floor also lets pip pick
+    # the rc.
+    "hip-cargo>=0.5.0rc2",
 ]
 
 [project.urls]
 Homepage = "https://github.com/ratt-ru/pfb-imaging"
 
 [project.optional-dependencies]
-# Cross-platform scientific stack. Everything here installs from wheels, or
-# from a source build that needs nothing beyond a C/C++ compiler and cmake, on
-# both linux-x86_64 and linux-aarch64. This is what `deconv`, `restore` and the
-# MSv4/xarray-ms path need.
+# The full install: everything any command needs to run natively, on
+# linux-x86_64 and linux-aarch64 alike, on Python 3.11 and later. Everything here installs from wheels, or
+# from a source build that needs nothing beyond a C/C++ compiler and cmake.
 #
-# Deliberately NOT here (see the casacore/x86 extras below):
-#   * anything that drags in python-casacore -- no aarch64 wheel has ever been
-#     published, and casacore is on its way out of this project anyway;
-#   * tbb -- Intel ships x86_64/win_amd64 wheels only, and no sdist at all.
+# Deliberately NOT here: anything that drags in python-casacore, which has never
+# published an aarch64 wheel. It is the casacore extra below.
+#
+# Python 3.10 gets the lightweight install only, and a whole extra cannot carry
+# a Python requirement, so EVERY requirement in `full` and `casacore` carries
+# python_version >= '3.11' (joined with `and` to any other marker). On 3.10,
+# `pip install pfb-imaging[full]` then installs exactly the lightweight install
+# and every command falls back to the container, rather than running natively
+# on a partial stack. tests/test_extras.py fails on a line without it.
 full = [
-    "katbeam>=0.1",
+    "katbeam>=0.1 ; python_version >= '3.11'",
     # spec 0.1 holds for every 0.1.x release; a breaking spec change bumps the minor.
-    # Floor moves to >=0.1 once 0.1.0 is on PyPI.
-    "pfb-model-spec[full]>=0.1.0,<0.2",
-    "codex-africanus[dask,scipy,astropy] >= 0.4.4",
+    # >=0.1.1rc1: the release built on hip-cargo 0.5.0.
+    "pfb-model-spec[full]>=0.1.1rc1,<0.2 ; python_version >= '3.11'",
+    "codex-africanus[dask,scipy,astropy] >= 0.4.4 ; python_version >= '3.11'",
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
-    "numba",
-    "ray[default,serve]>=2.55.0",
+    "numba ; python_version >= '3.11'",
+    "ray[default,serve]>=2.55.0 ; python_version >= '3.11'",
     "radiomesh>=0.1.2 ; python_version >= '3.11'",
-    "rarg-numba-patterns>=0.0.1",
+    "rarg-numba-patterns>=0.0.1 ; python_version >= '3.11'",
     "rarg-python-patterns>=0.0.4 ; python_version >= '3.11'",
-    "scikit-image>=0.24.0",
-    "PyWavelets>=1.7.0",
-    "numexpr>=2.10.1",
-    "ducc0>=0.35.0",
-    "jax[cpu]>=0.4.31",
+    "scikit-image>=0.24.0 ; python_version >= '3.11'",
+    "PyWavelets>=1.7.0 ; python_version >= '3.11'",
+    "numexpr>=2.10.1 ; python_version >= '3.11'",
+    "ducc0>=0.35.0 ; python_version >= '3.11'",
+    "jax[cpu]>=0.4.31 ; python_version >= '3.11'",
     # fsspec resolves s3:// URLs (utils/naming, core/hci, core/degrid) through
     # s3fs lazily. It used to arrive incidentally via dask-ms[s3]; with dask-ms
     # gone it has to be requested directly.
     # Pure-python, so it costs nothing on any arch.
-    "s3fs",
-    # regions 0.12 is the first release with a manylinux aarch64 wheel, but it
-    # requires python>=3.11. Keep the floor low on 3.10, which is x86-only in
-    # practice anyway (arcae publishes no cp310 aarch64 wheel either).
-    "regions>=0.9 ; python_version < '3.11'",
+    "s3fs ; python_version >= '3.11'",
+    # regions 0.12 is the first release with a manylinux aarch64 wheel.
     "regions>=0.12 ; python_version >= '3.11'",
-    "psutil>=5.9.8",
+    "psutil>=5.9.8 ; python_version >= '3.11'",
+    # numba's TBB threading layer. Intel publishes manylinux_2_28_x86_64 and
+    # win_amd64 wheels only, and no sdist, so the marker makes this a no-op
+    # elsewhere; numba then uses its OpenMP layer (see
+    # pfb_imaging.__init__._default_threading_layer()).
+    "tbb>=2021.13.1 ; python_version >= '3.11' and platform_machine == 'x86_64'",
     # Not imported by pfb: a security floor on a transitive dependency
     # (scikit-image, imageio), raised by dependabot in #230.
-    "pillow>=12.2.0",
-    # meerkat-beams WITHOUT its [full] extra, plus the deps pfb's imports from
-    # it actually need. meerkat_beams.utils.BeamWizard uses
-    # astropy/numpy/scipy/xarray/numcodecs/zarr, and beam_on_grid numba
-    # (declared above). The [full] extra adds its CLI converters' dependencies
-    # (matplotlib, xarray-fits, ...), which pfb never imports; [all] still pulls it.
+    "pillow>=12.2.0 ; python_version >= '3.11'",
+    # With its own [full] extra: BeamWizard(band=...) downloads the beam cube
+    # through gdown, which only meerkat-beams[full] installs, so without it
+    # --beam-model cannot fetch a beam that is not already staged (#404).
     # >=0.2.0: get_rotation_averaged_beam/partition_mueller take nthreads and
     # pa_tolerance (landmanbester/meerkat-beams#40), which pass 1 and degrid pass.
-    # >=0.3.0: lambda/D frequency extrapolation for band-edge beams
-    # (landmanbester/meerkat-beams#42, D59).
-    "meerkat-beams>=0.3.0 ; python_version >= '3.11'",
-    "xarray",
+    # >=0.4.0rc1: beam_on_grid (landmanbester/meerkat-beams#60), the
+    # set_pointing_centre / partition_mueller(pointing_centre=...) renames
+    # (landmanbester/meerkat-beams#58), the vertical flip of the beam patterns
+    # (BeamWizard.flip_y, landmanbester/meerkat-beams#62), and the per-call
+    # get_time_variable_beamgain(pointing_centre=...) that hci's transient
+    # injection needs, flipped like the patterns (landmanbester/meerkat-beams#64).
+    # >=0.4.0rc2: the first release without a <3.14 cap; pip refuses every earlier
+    # one on Python 3.14 (uv ignores the cap, so only pip installs saw it).
+    "meerkat-beams[full]>=0.4.0rc2 ; python_version >= '3.11'",
+    "xarray ; python_version >= '3.11'",
     # zarr-python 3 (python>=3.11), still writing the v2 format: see
     # pfb_imaging.ZARR_ENV and D62. It allows numcodecs >= 0.16, the first
     # release with aarch64 wheels, so arm no longer compiles numcodecs.
-    # The <3 cap on 3.10 is load bearing: zarr 3 needs 3.11, and with
-    # prerelease="allow" an uncapped 3.10 resolves the 3.0.0a5 alpha.
     "zarr>=3 ; python_version >= '3.11'",
-    "zarr<3 ; python_version < '3.11'",
-    "astropy",
-    "scipy",
+    "astropy ; python_version >= '3.11'",
+    "scipy ; python_version >= '3.11'",
     # write support lives on the 0.4.0-alpha line, which is cut from commits
     # LATER than 0.5.x -- these version numbers do not order by capability.
     # NEVER raise the <0.5.0 ceilings: 0.5.x has no write support at all.
@@ -107,12 +118,11 @@ full = [
     "xarray-ms>=0.4.0a12,<0.5.0 ; python_version >= '3.11'",
     "arcae>=0.4.0a14,<0.5.0 ; python_version >= '3.11'",
     "msv4-utils>=0.0.3 ; python_version >= '3.11'",
-    "xarray-kat>=0.0.6 ; python_version >= '3.11'",
-    # xarray-kat (<=0.0.8) vendors a katdal that imports katpoint.is_iterable,
-    # which katpoint 1.0 removed. prerelease="allow" makes the container's
-    # `uv pip install` pick 1.0a4, and xarray then fails to load xarray-kat's
-    # chunk-manager entrypoint on the first dask to_zarr (hci's scaffold).
-    "katpoint<1 ; python_version >= '3.11'",
+    # >=0.0.9: its chunk-manager entrypoint, which xarray loads on any dask
+    # to_zarr (hci's scaffold), no longer imports the vendored katdal, and it
+    # caps katpoint<1 itself (ratt-ru/xarray-kat#82). 0.0.8 under katpoint
+    # 1.0a4 broke every chunked write with "cannot import name 'is_iterable'".
+    "xarray-kat>=0.0.9 ; python_version >= '3.11'",
 ]
 
 # python-casacore (via africanus).
@@ -146,28 +156,7 @@ full = [
 # ABI is in the casacore .so. A NumPy-2 casacore is required; conda-forge has
 # one for linux-aarch64 (casacore 3.8.1). See README's aarch64 section.
 casacore = [
-    "codex-africanus[python-casacore] >= 0.4.4",
-]
-
-# x86_64-only accelerators. The marker is deliberate and not redundant with the
-# extra name: it makes `[x86]` a harmless no-op on other architectures, so the
-# `all` aggregate below and any copy-pasted install command stay valid on arm.
-#
-# tbb: Intel publishes manylinux_2_28_x86_64 + win_amd64 wheels and no sdist,
-# for every version ever released. numba falls back to its OpenMP layer
-# elsewhere -- see pfb_imaging.__init__._default_threading_layer().
-x86 = [
-    "tbb>=2021.13.1 ; platform_machine == 'x86_64'",
-]
-
-# Everything, i.e. the pre-split `full`. Safe on every architecture: the x86
-# extra resolves to nothing off x86_64.
-all = [
-    "pfb-imaging[full]",
-    # restores meerkat-beams' own [full] extra (its CLI converters' deps)
-    "meerkat-beams[full]>=0.3.0 ; python_version >= '3.11'",
-    "pfb-imaging[casacore]",
-    "pfb-imaging[x86]",
+    "codex-africanus[python-casacore] >= 0.4.4 ; python_version >= '3.11'",
 ]
 
 [project.scripts]
@@ -175,12 +164,14 @@ pfb = "pfb_imaging.cli:app"
 
 
 [build-system]
-requires = ["uv_build>=0.8.3,<0.12.0"]
+# The cap follows hip-cargo's template; raise it whenever a Dependabot bump of
+# the Dockerfile's uv stage moves past it.
+requires = ["uv_build>=0.8.3,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py310"
 # "*.md": ruff 0.16+ formats Python code blocks embedded in Markdown; our
 # README/wiki snippets are illustrative signature fragments (e.g. `] = 10,`)
 # that ruff would rewrite into standalone-valid but misleading code
@@ -229,9 +220,15 @@ markers = [
     # is sticky to the run rather than the test -- marking those would evict
     # tests without removing the cost.
     "slow: Tests that take more time to run",
+    # Registered as in hip-cargo's template, whose test_roundtrip.py and
+    # test_precommit.py set `pytestmark = pytest.mark.unit`. Nothing selects on them.
+    "unit: Unit tests",
+    "integration: Integration tests",
 ]
 
 [dependency-groups]
+# Tooling: what the Code Quality job and the hooks need. A uv default group, so
+# every `uv sync` installs it.
 dev = [
     "tbump>=6.11.0",
     "ruff>=0.8.0",
@@ -240,27 +237,15 @@ dev = [
     "ipdb",
     "ipykernel>=7.2.0",
     "ipywidgets>=8.1.8",
+]
+# What the test suite needs on top of an extra: `uv sync --all-extras --group test`.
+test = [
     "pytest>=9.0.3",
+    "pytest-cov>=5.0.0",
     "pytest-timeout>=2.3",
-    "stimela>=2",
+    # tests/test_memprof.py; also the optional PFB_MEMRAY_DIR profiler
     "memray>=1.20.0",
 ]
 
 [tool.uv]
 prerelease="allow"
-
-# meerkat-beams from git until 0.4.0 is released: main's beam_on_grid
-# (landmanbester/meerkat-beams#60), the set_pointing_centre /
-# partition_mueller(pointing_centre=...) renames (#58), the interim vertical
-# flip of the beam patterns (BeamWizard.flip_y), and landmanbester/meerkat-beams#64: the per-call
-# get_time_variable_beamgain(pointing_centre=...) hci's transient injection
-# needs, with flip_y applied to that point gain too. Pinned by rev on
-# meerkat-beams' pin/pfb-417 branch (that PR's commits without its merge of main):
-# main pins hip-cargo to its git main, uv carries that pin into this lock, and
-# its 0.5.0 generator breaks tests/test_roundtrip.py here until pfb's cli/ is
-# regenerated with it.
-# Only uv reads this table, so a wheel built with it in place still says
-# >=0.3.0 and breaks on the renames: do not release pfb-imaging until it is
-# replaced by >=0.4.0.
-[tool.uv.sources]
-meerkat-beams = { git = "https://github.com/landmanbester/meerkat-beams", rev = "ffd28979893fd3278f533cde809817317d398c6b" }
