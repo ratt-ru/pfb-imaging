@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-11-16T12:30:00Z
-last_verified_commit: 6a3fbc8
+timestamp: 2026-12-01T12:00:00Z
+last_verified_commit: 08f9560
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -41,7 +41,8 @@ cycle (`core/deconv.py`):
    (FITS, λ/rms, `RESIDUAL`) and the gradient residual (`BRESIDUAL`, next
    iteration's forward rhs); the model-free term of the latter is the imager's
    stored `BDIRTY = Σ_p B_p·dirty_p`.
-5. **last()** — arms/refreshes ℓ1 reweighting once past `l1_reweight_from`.
+5. **last()** — arms/refreshes ℓ1 reweighting once past `l1_reweight_from`. It runs
+   *after* the backward solve, so weights it arms are first used by the next one.
 
 **λ schedule:** `lam = rmsfactor · rms(residual_mfs)` each major iteration, with
 `init_factor` (default 0.5) applied **only at the very first iteration of a fresh run**
@@ -165,8 +166,16 @@ inner convergence: reweight and continue, up to `maxreweight` consecutive times.
 
 **Semantics trap:** `PFBSolver.reweight_active` means "the driver should STOP at
 convergence" — it returns True when there is nothing to trigger (plain regulariser or
-`l1_reweight_from < 0`), else defers to the regulariser. The driver contract is
-`if not reweight_active: trigger_reweight() else: break` (`core/deconv.py`).
+`l1_reweight_from < 0`), or when the **latest backward solve ran with the weights**. Armed
+is not enough: it once deferred to `L21.reweight_active` ("armed"), and because `last()`
+arms after the solve, a run converging on the arming iteration stopped on the
+un-reweighted model (#427, D6). The driver contract is
+`if not reweight_active: trigger_reweight() else: break` (`core/deconv.py`);
+`trigger_reweight()` arms the weights on the spot when the threshold has not been reached,
+so the very next solve is weighted. A run that ends with weights armed but unused (`--niter`
+ran out, or divergence, on the arming iteration; `PFBSolver.reweight_pending`) logs a
+warning. Pinned by `tests/test_pfb_solver.py::test_the_driver_contract_never_stops_before_a_weighted_solve`
+and `tests/test_deconv.py::test_deconv_never_converges_before_a_reweighted_solve`.
 
 ## Composition: Protocols and the code map
 

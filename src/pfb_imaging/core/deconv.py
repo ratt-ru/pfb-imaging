@@ -631,7 +631,10 @@ def deconv(
             log.info(f"Iter {k + 1}: peak residual = {rmax:.3e}, rms = {rms:.3e}, eps = {eps:.3e}")
 
             if eps < tol:
+                # reweight_active is True only once a backward solve has used the
+                # l1 weights, so a run cannot stop on the un-reweighted model (#427)
                 if not getattr(solver, "reweight_active", True):
+                    log.info("Converged without a reweighted solve; continuing with l1 reweighting.")
                     solver.trigger_reweight()  # reweight instead of stopping
                 else:
                     log.info(f"Converged after {k + 1} iterations.")
@@ -642,6 +645,14 @@ def deconv(
                 if diverge_count_curr > diverge_count:
                     log.info("Algorithm is diverging. Terminating.")
                     break
+
+        # a converged exit always follows a reweighted solve, but --niter running
+        # out (or divergence) on the iteration that armed the weights leaves them unused
+        if getattr(solver, "reweight_pending", False):
+            log.warning(
+                "Stopped with l1 weights armed but never applied by a backward solve, "
+                "so the final model is not reweighted. Raise --niter to apply them."
+            )
 
         if mop:
             # Mopped products (#311). A prior necessarily makes the residual look

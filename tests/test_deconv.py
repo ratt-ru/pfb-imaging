@@ -980,3 +980,61 @@ def test_the_model_fit_does_not_re_enter_the_solver(tmp_path, monkeypatch):
             assert peak < sentinel / 100.0, (
                 f"{n}/{var} peaks at {peak:.3e}: the fitted cube reached the deconvolution loop"
             )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "l1_reweight_from, niter, weighted, warns",
+    [
+        (1, 5, [False, True], False),  # converges on the arming iteration (#427)
+        (100, 5, [False, True], False),  # converges before the threshold (#104)
+        (1, 1, [False], True),  # --niter runs out on the arming iteration
+    ],
+)
+def test_deconv_never_converges_before_a_reweighted_solve(
+    tmp_path, monkeypatch, l1_reweight_from, niter, weighted, warns
+):
+    """The real major-cycle loop, with a tol that every iteration meets.
+
+    eps < tol from the first iteration on, so the loop stops at the first
+    converged iteration whose backward solve used the l1 weights. Before #427
+    it stopped as soon as the weights were armed (one unweighted solve), or,
+    converging before --l1-reweight-from, after a second unweighted one. When
+    --niter leaves no solve to apply the armed weights, the run says so.
+    """
+    import pfb_imaging.core.deconv as deconv_mod
+    from pfb_imaging.core.deconv import deconv as deconv_core
+    from pfb_imaging.deconv.pfb import PFBSolver
+
+    seen = []
+    backward = PFBSolver.backward
+
+    def spy(self, lam):
+        seen.append(bool(self.reg.reweight_active))
+        return backward(self, lam)
+
+    monkeypatch.setattr(PFBSolver, "backward", spy)
+    warnings = []
+    monkeypatch.setattr(deconv_mod.log, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
+
+    rng = np.random.default_rng(427)
+    output_filename = str(tmp_path / "rw")
+    _write_synthetic_dt(f"{output_filename}_I.dt", 32, 32, 64, 1, rng)
+
+    deconv_core(
+        output_filename,
+        product="I",
+        niter=niter,
+        tol=np.inf,  # every finite eps converges
+        l1_reweight_from=l1_reweight_from,
+        nthreads=1,
+        bases=["self", "db1"],
+        nlevels=2,
+        mop=False,
+        fits_mfs=False,
+        fits_cubes=False,
+        log_directory=str(tmp_path),
+    )
+
+    assert seen == weighted
+    assert any("never applied" in w for w in warnings) is warns, warnings
