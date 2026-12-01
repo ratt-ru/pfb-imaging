@@ -467,6 +467,7 @@ def deconv(
         # what was last written to each band node's attrs; the mop block writes
         # again afterwards and to_zarr replaces attrs wholesale
         final_attrs = [dict(a) for a in band_attrs]
+        diverged = False
         mrange = range(iter0, iter0 + niter)
         for k in mrange:
             log.info("Solving for update")
@@ -644,14 +645,16 @@ def deconv(
                 diverge_count_curr += 1
                 if diverge_count_curr > diverge_count:
                     log.info("Algorithm is diverging. Terminating.")
+                    diverged = True
                     break
 
         # a converged exit always follows a reweighted solve, but --niter running
         # out (or divergence) on the iteration that armed the weights leaves them unused
         if getattr(solver, "reweight_pending", False):
+            why = "on divergence" if diverged else f"at --niter {niter}"
             log.warning(
-                "Stopped with l1 weights armed but never applied by a backward solve, "
-                "so the final model is not reweighted. Raise --niter to apply them."
+                f"Stopped {why} with l1 weights armed but never applied by a backward solve, "
+                "so the final model is not reweighted."
             )
 
         if mop:

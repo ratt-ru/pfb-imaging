@@ -212,6 +212,39 @@ def test_trigger_reweight_is_a_no_op_when_disabled():
     assert solver.reweight_active  # disabled: always stop at convergence
 
 
+def test_a_half_reweighting_regulariser_never_blocks_convergence():
+    """``init_reweighting`` without ``reweight_active`` is not reweightable.
+
+    Treating it as reweightable would leave every solve unweighted, so the run
+    would ignore convergence until --niter, and with no warning.
+    """
+    from pfb_imaging.deconv.pfb import PFBSolver
+
+    class HalfL1(L1):
+        def init_reweighting(self, update):
+            raise AssertionError("must not be armed")
+
+    rng = np.random.default_rng(3)
+    b = rng.standard_normal((1, 4, 4))
+    solver = PFBSolver(
+        DiagOp(rng.uniform(1.0, 2.0, size=b.shape)),
+        PCG(tol=1e-12, maxit=20, minit=1, verbosity=0),
+        ForwardBackward(tol=1e-10, maxit=50, verbosity=0, gamma=0.45),
+        HalfL1(IdentityPsi(1, 4, 4)),
+        model=np.zeros_like(b),
+        update=np.zeros_like(b),
+        hessnorm=2.0,
+        l1_reweight_from=0,
+    )
+    solver.first(b)
+    solver.forward(b)
+    solver.backward(0.1)
+    solver.last()
+    solver.trigger_reweight()
+    assert solver.reweight_active
+    assert not solver.reweight_pending
+
+
 @pytest.mark.parametrize(
     "l1_reweight_from, converge_from, nsolves",
     [

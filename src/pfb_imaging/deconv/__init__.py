@@ -50,8 +50,19 @@ class DeconvSolver(Protocol):
         update = solver.forward(residual)
         lam = rmsfactor * rms           # computed externally
         model = solver.backward(lam)
-        solver.last()
         residual = compute_residual(model)  # gridder, always external
+        solver.last()                   # after the solve: arms weights for the NEXT one
+
+    Optional extras sniffed by the driver (``getattr`` with defaults, not
+    required):
+
+    - ``reweight_active``: True when convergence may stop the run (default
+      True). ``PFBSolver`` returns False while reweighting is possible and the
+      latest backward solve did not use the weights.
+    - ``trigger_reweight()``: called at convergence when ``reweight_active`` is
+      False; must make the next backward solve a weighted one.
+    - ``reweight_pending``: weights armed but never used; the driver warns
+      when a run ends this way (default False).
     """
 
     def first(self, residual: np.ndarray) -> None:

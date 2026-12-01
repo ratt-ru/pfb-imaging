@@ -237,7 +237,7 @@ class PFBSolver:
         """
         if self._reweight_cb is not None:
             self._reweight_cb.reset()
-        self._solved_reweighted = bool(getattr(self.reg, "reweight_active", False))
+        self._solved_reweighted = self._armed
         self._install_grad()
         xtilde = self._form_xtilde()
         try:
@@ -261,7 +261,7 @@ class PFBSolver:
 
     def last(self) -> None:
         """Arm/refresh l1 reweighting once the threshold is reached."""
-        if not hasattr(self.reg, "init_reweighting"):
+        if not self._reweightable:
             return
         if self._l1_reweight_from < 0 or self._iter < self._l1_reweight_from:
             return
@@ -284,14 +284,24 @@ class PFBSolver:
         yet do not count: ``last()`` arms them after the solve, so stopping on
         them would end the run on the un-reweighted model (#427).
         """
-        if not hasattr(self.reg, "init_reweighting") or self._l1_reweight_from < 0:
+        if not self._reweightable or self._l1_reweight_from < 0:
             return True  # no reweighting to trigger (plain regulariser, or disabled)
         return self._solved_reweighted
 
     @property
     def reweight_pending(self) -> bool:
         """True when weights are armed but no backward solve has used them yet."""
-        return bool(getattr(self.reg, "reweight_active", False)) and not self._solved_reweighted
+        return self._armed and not self._solved_reweighted
+
+    @property
+    def _reweightable(self) -> bool:
+        """The regulariser carries the reweighting state the solver drives."""
+        return hasattr(self.reg, "init_reweighting") and hasattr(self.reg, "reweight_active")
+
+    @property
+    def _armed(self) -> bool:
+        """The regulariser holds l1 weights (armed by ``last``/``trigger_reweight``)."""
+        return self._reweightable and bool(self.reg.reweight_active)
 
     def trigger_reweight(self) -> None:
         """Arm reweighting now, so the next backward solve uses the weights.
@@ -302,7 +312,7 @@ class PFBSolver:
         used -- instead of waiting for the next ``last()``, which only runs after
         another unweighted solve. Already-armed weights are left alone.
         """
-        if not hasattr(self.reg, "init_reweighting") or self._l1_reweight_from < 0:
+        if not self._reweightable or self._l1_reweight_from < 0:
             return
         if self._iter < self._l1_reweight_from:
             self._l1_reweight_from = self._iter
