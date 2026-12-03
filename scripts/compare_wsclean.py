@@ -501,6 +501,9 @@ def pfb_cmd(a, prefix):
             str(a.npix_super),
             "--weight-grouping",
             a.weight_grouping,
+            # wsclean's density sums the visibility weights; pfb's default counts samples (#432)
+            "--weight-density",
+            "weights",
         ]
     return cmd + a.pfb_extra.split()
 
@@ -809,9 +812,10 @@ def scratch_time_chunks(prefix, product):
 def read_pfb_counts(prefix, product, bandid, grouping, filter_counts_level, npix_super):
     """Rebuild the density grid pfb actually used, from the ``.scratch`` store.
 
-    The reduced counts grid never reaches the ``.dt``, so it is re-summed here
-    from the per-piece sparse counts (``COUNTS_INDEX``/``COUNTS_VALUE``, see
-    ``weighting.sparse_counts``) over the same group the driver would use, then
+    The reduced density grid never reaches the ``.dt``, so it is re-summed here
+    from the per-piece sparse weight sums (``COUNTS_INDEX``/``WSUM_VALUE``, see
+    ``weighting.sparse_counts``; the pfb run uses ``--weight-density weights``,
+    as wsclean does) over the same group the driver would use, then
     put through pfb's
     own ``filter_extreme_counts`` and ``box_sum_counts`` so the script cannot
     drift from the code it is checking.
@@ -862,9 +866,10 @@ def read_pfb_counts(prefix, product, bandid, grouping, filter_counts_level, npix
             ds = child.ds
             if "COUNTS_INDEX" not in ds:
                 raise ValueError(f"{store} holds no uv counts; pfb only stores them under robust weighting")
+            wsum = ds.WSUM_VALUE.values
             if counts is None:
-                counts = np.zeros(ds.COUNTS_INDEX.attrs["shape"], dtype=ds.COUNTS_VALUE.dtype)
-            counts.reshape(-1)[ds.COUNTS_INDEX.values] += ds.COUNTS_VALUE.values
+                counts = np.zeros((wsum.shape[0], *ds.COUNTS_INDEX.attrs["shape"]), dtype=wsum.dtype)
+            counts.reshape(wsum.shape[0], -1)[:, ds.COUNTS_INDEX.values] += wsum
     counts = filter_extreme_counts(counts, level=filter_counts_level)
     counts = box_sum_counts(counts, npix_super)
     return np.asarray(counts[0], dtype=np.float64), sorted(members)

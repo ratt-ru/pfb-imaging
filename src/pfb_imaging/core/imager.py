@@ -59,7 +59,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.weighting import write_group_counts
+from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, write_group_counts
 
 ignore_xarray_ms_warnings()
 
@@ -176,7 +176,7 @@ def _load_piece(node):
     Returns:
         The piece as an in-memory Dataset.
     """
-    return load_detached(node.ds.drop_vars(["COUNTS_INDEX", "COUNTS_VALUE"], errors="ignore"))
+    return load_detached(node.ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore"))
 
 
 def _load_transfer_model(path: str) -> xr.Dataset:
@@ -443,6 +443,7 @@ def _grid_image_body(
     freq_nominal,
     meta,
     robustness=None,
+    weight_density="counts",
     counts_nx=None,
     counts_ny=None,
     counts_cell=None,
@@ -491,7 +492,7 @@ def _grid_image_body(
 
     # the applied (filtered, box-summed) group counts, written once by the driver
     # (write_group_counts); grid_partition copies before use
-    counts = dt[counts_group].ds.COUNTS.values if robustness is not None else None
+    counts = dt[counts_group].ds.DENSITY.values if robustness is not None else None
 
     # a lazy piece, for the correlations and the dtype: reading nothing else
     first = dt[next(iter(groups.values()))[0]].ds
@@ -703,6 +704,8 @@ def _grid_image_body(
         "m0": meta.get("m0", 0.0),
         "cell_rad": cell_rad,
         "robustness": robustness,
+        # what the Briggs density summed (#432); only meaningful when robust
+        "weight_density": weight_density if robustness is not None else None,
         "niters": 0,
     }
     band_attrs = {k: v for k, v in band_attrs.items() if v is not None}
@@ -961,7 +964,8 @@ def check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad):
 
 
 # Bump when what pass 1 writes changes, so older scratches are refused (#354).
-SCRATCH_SCHEMA = 1
+# 2: the counts beside the weight sums, on a cell-only sparse index (#432).
+SCRATCH_SCHEMA = 2
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
@@ -1210,6 +1214,7 @@ def imager(
     wgt_mode: str = "l2",
     weight_grouping: str = "per-band-time",
     robustness: float | None = None,
+    weight_density: str = "counts",
     field_of_view: float | None = None,
     super_resolution_factor: float = 2.0,
     cell_size: float | None = None,
@@ -1300,6 +1305,8 @@ def imager(
     if (eff := effective_robustness(robustness)) != robustness:
         log.info(f"robustness {robustness} > 2: using natural weighting")
         robustness = eff
+    if weight_density not in DENSITIES:
+        log.error_and_raise(f"weight_density must be one of {DENSITIES}, got {weight_density!r}", ValueError)
 
     msnames = []
     for ms_path in ms:
@@ -1747,6 +1754,8 @@ def imager(
         itemsize=itemsize,
         counts_cells=counts_nx * counts_ny if robustness is not None else 0,
         model_bytes=model_bytes,
+        # the counts are one plane shared by every correlation (#432)
+        counts_planes=1 if weight_density == "counts" else ncorr_out,
     )
     p2_floor = pass2_image_bytes([0], **p2_geometry)
     if p2_floor > node_memory:
@@ -2007,7 +2016,7 @@ def imager(
             # partition and in-memory size (as _load_piece loads it), for pass 2's estimate
             piece_mem[f"{name}/{c}"] = (
                 (a["msid"], a["field_name"], a["spw_name"], a["baseline_group"]),
-                int(ds.drop_vars(["COUNTS_INDEX", "COUNTS_VALUE"], errors="ignore").nbytes),
+                int(ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore").nbytes),
             )
             node_pieces.setdefault(name, []).append(f"{name}/{c}")
         node_info[name] = {
@@ -2071,11 +2080,17 @@ def imager(
     wsum_img = {path: info[0] for path, info in piece_info.items()}
     if robustness is not None:
         counts_groups, wsum_img = write_group_counts(
-            scratch_url, counts_sources, robustness, filter_level=filter_counts_level, npix_super=npix_super
+            scratch_url,
+            counts_sources,
+            robustness,
+            density=weight_density,
+            filter_level=filter_counts_level,
+            npix_super=npix_super,
         )
         # the counts groups were written after pass 1's consolidation
         zarr.consolidate_metadata(scratch_url)
-    log.info(f"Applied uv counts grouping '{grouping_eff}' over {len(counts_groups)} group(s)")
+    if robustness is not None:
+        log.info(f"Applied uv {weight_density} grouping '{grouping_eff}' over {len(counts_groups)} group(s)")
 
     # every image's effective frequency, before pass 2 (wiki D28): the model is
     # rendered at it, so pass 2 can form residuals while the vis are in memory
@@ -2169,6 +2184,7 @@ def imager(
             band_centres[meta["bandid"]],
             meta,
             robustness=robustness,
+            weight_density=weight_density,
             counts_nx=counts_nx,
             counts_ny=counts_ny,
             counts_cell=counts_cell,

@@ -21,8 +21,13 @@ JIT_OPTIONS = {
 
 
 @njit(nogil=True, cache=True)
-def _accumulate_counts(uvw, freq, mask, wgt, counts, seen, cell_size_x, cell_size_y, usign, vsign):
-    """Nearest-cell sum of the weights into ``counts`` (folded, v >= 0 padded uv grid).
+def _accumulate_counts(uvw, freq, mask, wgt, nsamp, counts, nsum, seen, cell_size_x, cell_size_y, usign, vsign):
+    """Nearest-cell sums of the weights and the sample counts (folded, v >= 0 padded uv grid).
+
+    ``counts`` ``(corr, nx, ny)`` accumulates the weight sums. With a non-empty
+    ``nsum`` ``(nx, ny)``, the scatter also adds ``nsamp[r, f]`` -- the
+    unflagged raw samples behind each (possibly averaged) visibility -- into
+    it: the counts (#432). One loop fills both, so they share their cells.
 
     Serial on purpose: per-thread grids plus their sum held nthreads + 1 padded
     grids (1.6 GiB at 3840^2 with 4 threads) and, measured on 1.3M-27M samples
@@ -44,6 +49,7 @@ def _accumulate_counts(uvw, freq, mask, wgt, counts, seen, cell_size_x, cell_siz
     vmax = np.abs(1 / cell_size_y / 2)
 
     track = seen.size > 0
+    count = nsum.size > 0
     cells = np.empty(1024 if track else 0, dtype=np.int64)
     ncell = 0
     ncorr = wgt.shape[0]
@@ -90,27 +96,40 @@ def _accumulate_counts(uvw, freq, mask, wgt, counts, seen, cell_size_x, cell_siz
 
             # nearest neighbour
             counts[:, u_idx, v_idx] += wgt_row[:, f]
+            if count:
+                nsum[u_idx, v_idx] += nsamp[r, f]
 
     return cells[:ncell], offgrid
 
 
 @njit(nogil=True, cache=True)
 def _compute_counts(uvw, freq, mask, wgt, nx, ny, cell_size_x, cell_size_y, dtype, usign=1.0, vsign=-1.0):
-    """Dense ``(corr, nx, ny)`` counts grid; see ``_accumulate_counts``."""
+    """Dense ``(corr, nx, ny)`` weight-sum grid; see ``_accumulate_counts``."""
     counts = np.zeros((wgt.shape[0], nx, ny), dtype=dtype)
     _accumulate_counts(
-        uvw, freq, mask, wgt, counts, np.empty(0, dtype=np.uint8), cell_size_x, cell_size_y, usign, vsign
+        uvw,
+        freq,
+        mask,
+        wgt,
+        np.empty((0, 0), dtype=np.int64),
+        counts,
+        np.empty((0, 0), dtype=np.int64),
+        np.empty(0, dtype=np.uint8),
+        cell_size_x,
+        cell_size_y,
+        usign,
+        vsign,
     )
     return counts
 
 
 def compute_sparse_counts(
-    uvw, freq, mask, wgt, nx, ny, cell_size_x, cell_size_y, dtype, usign=1.0, vsign=-1.0, accum_dtype=None
+    uvw, freq, mask, wgt, nsamp, nx, ny, cell_size_x, cell_size_y, dtype, usign=1.0, vsign=-1.0, accum_dtype=None
 ):
-    """A piece's counts as its occupied cells, without scanning the dense grid (#365).
+    """A piece's counts and weight sums as its occupied cells, without scanning the dense grid (#365).
 
-    Equal to ``sparse_counts(_compute_counts(...))`` when ``accum_dtype`` is
-    ``dtype``. The grid and the touched mask are allocated by numpy, whose
+    Equal to ``sparse_counts`` of the dense grids when ``accum_dtype`` is
+    ``dtype``. The grids and the touched mask are allocated by numpy, whose
     zeroed allocations are lazily mapped, so only the pages the piece's samples
     land on are ever touched; the occupied cells come from the scatter itself
     rather than ``np.flatnonzero`` over the whole padded grid, which #365
@@ -119,46 +138,69 @@ def compute_sparse_counts(
     Args:
         uvw, freq, mask, wgt, nx, ny, cell_size_x, cell_size_y, usign, vsign:
             as ``_compute_counts``.
-        dtype: dtype of the stored ``COUNTS_VALUE`` (the data precision, D27).
-        accum_dtype: dtype the cells are accumulated in (``--double-accum``
+        nsamp: ``(row, chan)`` unflagged raw samples behind each visibility
+            (1 everywhere without averaging); summed into the counts (#432).
+        dtype: dtype of the stored ``WSUM_VALUE`` (the data precision, D27).
+        accum_dtype: dtype the weight sums are accumulated in (``--double-accum``
             gives float64); defaults to ``dtype``. Values are rounded to
             ``dtype`` once, after accumulation.
 
     Returns:
-        ``(data_vars, wsum_offgrid)``: ``COUNTS_INDEX``/``COUNTS_VALUE`` as
-        ``sparse_counts`` gives them, and the corr-summed natural weight of the
-        unflagged samples beyond the grid (float).
+        ``(data_vars, wsum_offgrid)``: ``COUNTS_INDEX``/``COUNTS_VALUE``/``WSUM_VALUE``
+        as ``sparse_counts`` gives them, and the corr-summed natural weight of
+        the unflagged samples beyond the grid (float).
     """
     ncorr = wgt.shape[0]
+    nsamp = np.require(nsamp, dtype=np.int64)
     counts = np.zeros((ncorr, nx, ny), dtype=dtype if accum_dtype is None else accum_dtype)
+    # int32 halves the dense grid (0.9 GB at 14872^2) and cannot overflow while
+    # the piece's whole sample count fits; stored as int64 either way
+    nsum = np.zeros((nx, ny), dtype=np.int32 if nsamp.sum() < 2**31 else np.int64)
     seen = np.zeros(nx * ny, dtype=np.uint8)
-    cells, offgrid = _accumulate_counts(uvw, freq, mask, wgt, counts, seen, cell_size_x, cell_size_y, usign, vsign)
+    cells, offgrid = _accumulate_counts(
+        uvw,
+        freq,
+        mask,
+        wgt,
+        nsamp,
+        counts,
+        nsum,
+        seen,
+        cell_size_x,
+        cell_size_y,
+        usign,
+        vsign,
+    )
     del seen
     cells.sort()
     values = counts.reshape(ncorr, -1)[:, cells].astype(dtype, copy=False)
     del counts
-    index = np.arange(ncorr, dtype=np.int64)[:, None] * (nx * ny) + cells[None, :]
-    # a cell touched only by zero weights is empty, as flatnonzero would have it
-    keep = values != 0
+    nvalues = nsum.reshape(-1)[cells].astype(np.int64)
+    del nsum
+    # every touched cell holds at least one unflagged sample, so it is kept even
+    # when its weights are all zero: the counts see it (#432)
     data_vars = {
-        "COUNTS_INDEX": (("counts_cell",), index[keep], {"shape": [ncorr, nx, ny]}),
-        "COUNTS_VALUE": (("counts_cell",), values[keep]),
+        "COUNTS_INDEX": (("counts_cell",), cells, {"shape": [nx, ny]}),
+        "COUNTS_VALUE": (("counts_cell",), nvalues),
+        "WSUM_VALUE": (("corr", "counts_cell"), values),
     }
     return data_vars, float(offgrid.sum())
 
 
 @njit(**JIT_OPTIONS)
 def briggs_denominator(counts, robust):
-    """Turn an applied counts grid into the per-cell Briggs divisor, in place.
+    """Turn an applied density grid into the per-cell Briggs divisor, in place.
 
     The imaging weight of a sample in cell ``k`` is ``w_nat / D[k]`` wherever
-    ``D[k] > 0``. For ``robust > -2`` that is ``D = 1 + ssq * counts``; at
-    ``robust <= -2`` (uniform) it is the counts themselves. The single source
-    of the divisor for both ``counts_to_weights`` and the pre-pass-2 imaging
-    wsum (``piece_imaging_wsum``), so the two cannot drift.
+    ``D[k] > 0``. For ``robust > -2`` that is ``D = 1 + ssq * density``; at
+    ``robust <= -2`` (uniform) it is the density itself. ``ssq`` scales as
+    ``1 / density``, so ``ssq * density`` is the same whether the density is
+    the counts or the weight sums (#432). The single source of the divisor for
+    both ``counts_to_weights`` and the pre-pass-2 imaging wsum
+    (``piece_imaging_wsum``), so the two cannot drift.
 
     Args:
-        counts: Applied ``(corr, u, v)`` counts grid; overwritten.
+        counts: Applied ``(plane, u, v)`` density grid; overwritten.
         robust: Briggs robustness.
 
     Returns:
@@ -197,6 +239,7 @@ def counts_to_weights(counts, uvw, freq, weight, mask, nx, ny, cell_size_x, cell
     vmax = np.abs(1 / cell_size_y / 2)
 
     ncorr, nrow, nchan = weight.shape
+    nplane = counts.shape[0]
 
     counts = briggs_denominator(counts, robust)
 
@@ -227,10 +270,12 @@ def counts_to_weights(counts, uvw, freq, weight, mask, nx, ny, cell_size_x, cell
                 # raising an error means we can't grid at sub-Nyquist
                 continue
 
-            # counts can be zero if there are zero weights
+            # the density can be zero if there are zero weights; a single
+            # plane (the counts, #432) is shared by every correlation
             for c in range(ncorr):
-                if counts[c, u_idx, v_idx] > 0:
-                    wgt_row[c, f] /= counts[c, u_idx, v_idx]
+                cc = c if nplane > 1 else 0
+                if counts[cc, u_idx, v_idx] > 0:
+                    wgt_row[c, f] /= counts[cc, u_idx, v_idx]
 
     return weight
 
@@ -454,8 +499,8 @@ def nb_weight_data_impl(data, weight, flag, jones, ant1, ant2, pol, product, nc,
     return _impl
 
 
-def sparse_counts(counts):
-    """A piece's uv counts grid as its occupied cells, for the scratch store.
+def sparse_counts(nsum, wsum):
+    """A piece's uv counts and weight sums as their occupied cells, for the scratch store.
 
     A piece covers a sliver of the padded uv plane: on a 4608^2 MeerKAT image
     the grid is 491 MB of float64 with 0.05% of its cells occupied. Stored
@@ -463,52 +508,64 @@ def sparse_counts(counts):
     and add in the driver's reduction.
 
     Args:
-        counts: ``(corr, u, v)`` counts grid.
+        nsum: ``(u, v)`` integer counts grid (unflagged raw samples per cell).
+        wsum: ``(corr, u, v)`` weight-sum grid.
 
     Returns:
-        Data variables ``COUNTS_INDEX`` (flat indices of the occupied cells,
-        carrying the grid's ``shape`` as an attribute) and ``COUNTS_VALUE``.
+        Data variables ``COUNTS_INDEX`` (flat ``u * ny + v`` indices of the
+        cells either grid occupies, carrying the grid's ``(u, v)`` ``shape`` as
+        an attribute), ``COUNTS_VALUE`` (the counts there, int64) and
+        ``WSUM_VALUE`` (``(corr, counts_cell)`` weight sums there).
     """
-    flat = counts.reshape(-1)
-    idx = np.flatnonzero(flat)
+    ncorr = wsum.shape[0]
+    idx = np.flatnonzero((nsum.reshape(-1) != 0) | (wsum.reshape(ncorr, -1) != 0).any(axis=0))
     return {
-        "COUNTS_INDEX": (("counts_cell",), idx, {"shape": list(counts.shape)}),
-        "COUNTS_VALUE": (("counts_cell",), flat[idx]),
+        "COUNTS_INDEX": (("counts_cell",), idx, {"shape": list(nsum.shape)}),
+        "COUNTS_VALUE": (("counts_cell",), nsum.reshape(-1)[idx].astype(np.int64)),
+        "WSUM_VALUE": (("corr", "counts_cell"), wsum.reshape(ncorr, -1)[:, idx]),
     }
 
 
-def piece_imaging_wsum(index, value, denom, wsum_offgrid):
-    """A piece's imaging-weight sum, from its sparse counts and the group's Briggs divisor.
+DENSITIES = ("counts", "weights")
+# a scratch piece's sparse counts and weight sums (compute_sparse_counts), read
+# only by the counts reduction: pass 2 drops them when it loads the piece
+SPARSE_COUNTS_VARS = ("COUNTS_INDEX", "COUNTS_VALUE", "WSUM_VALUE")
+
+
+def piece_imaging_wsum(index, wsum, denom, wsum_offgrid):
+    """A piece's imaging-weight sum, from its sparse weight sums and the group's Briggs divisor.
 
     The imaging weight is ``w_nat / D[cell]`` (``briggs_denominator``), so the
-    samples a piece put in a cell sum to ``N[cell] / D[cell]``, where ``N`` is
-    the piece's own counts. Samples beyond the padded uv grid are in neither
-    ``N`` nor the divisor and keep their natural weight in
-    ``counts_to_weights``; the scatter records their sum directly
-    (``wsum_offgrid``). Deriving it as ``wsum_nat - sum(N)`` instead cancelled
-    catastrophically with float32 counts: 1.3e-3 relative error at 2e8
-    samples on a 256^2 grid at robust -2, against 2e-9 recorded directly.
+    samples a piece put in a cell sum to ``W[cell] / D[cell]``, where ``W`` is
+    the piece's own weight sum, whichever density ``D`` was built from.
+    Samples beyond the padded uv grid are in neither ``W`` nor the divisor and
+    keep their natural weight in ``counts_to_weights``; the scatter records
+    their sum directly (``wsum_offgrid``). Deriving it as ``wsum_nat - sum(W)``
+    instead cancelled catastrophically with float32 sums: 1.3e-3 relative
+    error at 2e8 samples on a 256^2 grid at robust -2, against 2e-9 recorded
+    directly.
 
     Args:
         index: The piece's ``COUNTS_INDEX`` (flat cell indices).
-        value: The piece's ``COUNTS_VALUE``.
-        denom: The group's divisor ``D`` ``(corr, u, v)``, or ``None`` for an
-            all-zero group grid (natural weights throughout).
+        wsum: The piece's ``WSUM_VALUE`` ``(corr, counts_cell)``.
+        denom: The group's divisor ``D`` ``(plane, u, v)``, one plane shared by
+            every correlation (counts) or one per correlation (weight sums),
+            or ``None`` for an all-zero group grid (natural weights throughout).
         wsum_offgrid: The piece's corr-summed natural weight beyond the grid.
 
     Returns:
         The piece's corr-summed imaging-weight sum.
     """
-    value = value.astype(np.float64)
+    wsum = np.asarray(wsum, dtype=np.float64)
     if denom is None:
-        return float(value.sum()) + float(wsum_offgrid)
-    d = denom.reshape(-1)[index].astype(np.float64)
-    inside = float(np.sum(np.divide(value, d, out=value.copy(), where=d > 0)))
+        return float(wsum.sum()) + float(wsum_offgrid)
+    d = np.broadcast_to(denom.reshape(denom.shape[0], -1)[:, index].astype(np.float64), wsum.shape)
+    inside = float(np.sum(np.divide(wsum, d, out=wsum.copy(), where=d > 0)))
     return inside + float(wsum_offgrid)
 
 
-def write_group_counts(store, sources, robust, filter_level=5.0, npix_super=0):
-    """Reduce pass-1 piece COUNTS into one applied grid per weighting group, on disk.
+def write_group_counts(store, sources, robust, density="counts", filter_level=5.0, npix_super=0):
+    """Reduce pass-1 piece counts or weight sums into one applied density grid per weighting group, on disk.
 
     Streams: each piece's occupied cells (``sparse_counts``) are read and added
     into the group's dense accumulator, so the caller holds one grid whatever
@@ -519,6 +576,11 @@ def write_group_counts(store, sources, robust, filter_level=5.0, npix_super=0):
     ``box_sum_counts``) is written once per group, so pass-2 workers read it from
     the store instead of receiving a copy per task through the Ray object store.
 
+    The density is the counts (one plane shared by every correlation,
+    accumulated in float64 and stored at the data precision, D27) or the
+    weight sums (one plane per correlation, as before #432). Every piece
+    carries both, so the choice needs no new pass 1.
+
     With the applied grid in hand, a second (sparse) read of the group's pieces
     gives each piece's imaging-weight sum (``piece_imaging_wsum``). That is the
     reduction that needs a full scan of the data, done here so the driver knows
@@ -528,31 +590,49 @@ def write_group_counts(store, sources, robust, filter_level=5.0, npix_super=0):
         store: scratch store URL holding the pass-1 pieces.
         sources: weighting-group key -> scratch node paths of the group's pieces.
         robust: Briggs robustness the grids will be applied with.
+        density: ``"counts"`` or ``"weights"``: what the Briggs density sums.
         filter_level: ``filter_extreme_counts`` level.
         npix_super: ``box_sum_counts`` half-width (0 = standard uniform).
 
     Returns:
         ``(groups, wsum_img)``: weighting-group key -> node path
-        (``counts/group####``) of its applied ``COUNTS`` grid in ``store``, and
+        (``counts/group####``) of its applied ``DENSITY`` grid in ``store``, and
         piece node path -> corr-summed imaging-weight sum.
+
+    Raises:
+        ValueError: for an unknown ``density``.
     """
+    if density not in DENSITIES:
+        raise ValueError(f"density must be one of {DENSITIES}, got {density!r}")
     dt = xr.open_datatree(store, engine="zarr", chunks=None, cache=False)
     out = {}
     wsum_img = {}
     try:
         for gi, key in enumerate(sorted(sources)):
             acc = None
+            dtype = None
             for path in sources[key]:
                 ds = dt[path].ds
                 index = ds.COUNTS_INDEX
-                if acc is None:
-                    acc = np.zeros(index.attrs["shape"], dtype=ds.COUNTS_VALUE.dtype)
-                # cells are unique within a piece, so the fancy-indexed add is
-                # exact and sums each cell in the same order as a dense add
-                acc.reshape(-1)[index.values] += ds.COUNTS_VALUE.values
-            acc = box_sum_counts(filter_extreme_counts(acc, level=filter_level), npix_super)
+                cells = index.values
+                if density == "counts":
+                    if acc is None:
+                        dtype = ds.WSUM_VALUE.dtype
+                        acc = np.zeros((1, *index.attrs["shape"]), dtype=np.float64)
+                    acc.reshape(-1)[cells] += ds.COUNTS_VALUE.values
+                else:
+                    wsum = ds.WSUM_VALUE.values
+                    if acc is None:
+                        dtype = wsum.dtype
+                        acc = np.zeros((wsum.shape[0], *index.attrs["shape"]), dtype=dtype)
+                    # cells are unique within a piece, so the fancy-indexed add is
+                    # exact and sums each cell in the same order as a dense add
+                    acc.reshape(wsum.shape[0], -1)[:, cells] += wsum
+            acc = box_sum_counts(filter_extreme_counts(acc, level=filter_level), npix_super).astype(dtype, copy=False)
             group = f"counts/group{gi:04d}"
-            xr.Dataset({"COUNTS": (("corr", "u", "v"), acc)}).to_zarr(store, group=group, mode="w", consolidated=False)
+            xr.Dataset({"DENSITY": (("plane", "u", "v"), acc)}).to_zarr(
+                store, group=group, mode="w", consolidated=False
+            )
             out[key] = group
             # counts_to_weights leaves an all-zero grid's weights natural
             denom = briggs_denominator(acc, robust) if acc.any() else None
@@ -560,7 +640,7 @@ def write_group_counts(store, sources, robust, filter_level=5.0, npix_super=0):
             for path in sources[key]:
                 ds = dt[path].ds
                 wsum_img[path] = piece_imaging_wsum(
-                    ds.COUNTS_INDEX.values, ds.COUNTS_VALUE.values, denom, ds.attrs["wsum_offgrid"]
+                    ds.COUNTS_INDEX.values, ds.WSUM_VALUE.values, denom, ds.attrs["wsum_offgrid"]
                 )
             del denom
     finally:

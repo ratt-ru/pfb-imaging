@@ -368,6 +368,15 @@ def imager(
             rich_help_panel="Weighting",
         ),
     ] = None,
+    weight_density: Annotated[
+        Literal["counts", "weights"],
+        typer.Option(
+            help="What the density of a uv cell sums for robust weighting. "
+            "counts -> its unflagged raw samples, before any averaging. "
+            "weights -> the natural weights of its samples.",
+            rich_help_panel="Weighting",
+        ),
+    ] = "counts",
     field_of_view: Annotated[
         float | None,
         typer.Option(
@@ -597,6 +606,7 @@ def imager(
         wgt_mode=wgt_mode,
         weight_grouping=weight_grouping,
         robustness=robustness,
+        weight_density=weight_density,
         field_of_view=field_of_view,
         super_resolution_factor=super_resolution_factor,
         cell_size=cell_size,

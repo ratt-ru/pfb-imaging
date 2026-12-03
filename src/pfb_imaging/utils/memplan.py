@@ -163,10 +163,13 @@ def pass1_task_bytes(
     ``--precision`` and one output product (complex visibilities and real
     weights) for 4-correlation data. Each further output correlation adds one
     such product, counted from ``nvis`` (#399 review: code-derived, not measured).
-    The dense counts accumulator (``compute_sparse_counts``, one grid per output
-    correlation) is counted whole, with its uint8 touched-mask. Its pages are
-    touched only where the task's samples land, but a task covering much of the
-    uv plane touches most of them.
+    The dense accumulators (``compute_sparse_counts``: one weight-sum grid per
+    output correlation and the int32 counts grid) are counted whole, with their
+    uint8 touched-mask. Their pages are touched only where the task's samples
+    land, but a task covering much of the uv plane touches most of them. The
+    per-visibility raw-sample counts carried through the averaging (a float64
+    and an int64 array, #432) are counted from ``nvis`` (code-derived, not
+    measured).
 
     Args:
         loaded_bytes: bytes of the MS variables ``stokes_vis`` loads (the lazy
@@ -180,8 +183,8 @@ def pass1_task_bytes(
     Returns:
         Bytes.
     """
-    products = (ncorr - 1) * 3 * itemsize * nvis
-    counts = (ncorr * accum_itemsize + 1) * counts_cells
+    products = (ncorr - 1) * 3 * itemsize * nvis + 16 * nvis
+    counts = (ncorr * accum_itemsize + 4 + 1) * counts_cells
     peak = P1_PER_LOADED_BYTE * loaded_bytes + products + counts + P1_WORKER_BASELINE
     return int(MARGIN * peak)
 
@@ -194,6 +197,7 @@ def pass2_image_bytes(
     itemsize: int,
     counts_cells: int,
     model_bytes: int = 0,
+    counts_planes: int | None = None,
 ) -> int:
     """Estimated peak RSS of one pass-2 task (one output image), margin included.
 
@@ -209,8 +213,11 @@ def pass2_image_bytes(
         npsf: PSF pixels, or 0 without ``--psf``.
         ncorr: output correlations.
         itemsize: the tree's real itemsize (4 single, 8 double).
-        counts_cells: cells of the applied counts grid, or 0 under natural weighting.
+        counts_cells: cells of the applied density grid, or 0 under natural weighting.
         model_bytes: in-memory bytes of the transferred model, or 0 without one.
+        counts_planes: planes of the applied density grid: 1 for the counts
+            (shared by every correlation, #432), ``ncorr`` (the default) for
+            the weight sums.
 
     Returns:
         Bytes.
@@ -222,7 +229,8 @@ def pass2_image_bytes(
     sums = ncorr * (itemsize * npix * (6 if model else 3) + itemsize * npsf)
     # the partition's DIRTY and BEAM (+ RESIDUAL), PSF and PSFHAT
     prod = ncorr * (itemsize * npix * (3 if model else 2) + itemsize * npsf + csize * npsf // 2)
-    fixed = ncorr * itemsize * counts_cells + MODEL_FACTOR * model_bytes + P2_WORKER_BASELINE
+    planes = ncorr if counts_planes is None else counts_planes
+    fixed = planes * itemsize * counts_cells + MODEL_FACTOR * model_bytes + P2_WORKER_BASELINE
     concat = 2 * part + sums + fixed
     grid = part + sums + prod + DUCC_BYTES_PER_PIXEL * ncorr * (npsf or npix) + fixed
     return int(MARGIN * max(concat, grid))
