@@ -1,10 +1,10 @@
 ---
 type: Glossary
 title: Domain glossary
-description: The canonical names for the imaging and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
-tags: [glossary, imager, deconv, datatree, parallelism, install, extras, container]
-timestamp: 2026-11-30T09:00:00Z
-last_verified_commit: ea8a8a7
+description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
+tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
+timestamp: 2026-12-03T12:00:00Z
+last_verified_commit: 4d792a7
 ---
 
 # Domain glossary
@@ -37,6 +37,26 @@ _Avoid_: time chunk, timeid (that is the output image's time index)
 One term of the approximate Hessian: the image-space PSF and beam of the partitions that share
 a field, spw and baseline group, summed over their time blocks.
 _Avoid_: partition (a Hessian term is coarser), Hessian partition
+
+## Weighting
+
+**Raw sample**:
+One visibility as it was recorded, before channel averaging and baseline-dependent averaging.
+_Avoid_: unaveraged visibility (an averaged visibility stands for several raw samples)
+
+**Counts**:
+The number of unflagged raw samples that fall in one uv cell. Averaging does not change them;
+only a flag does.
+_Avoid_: counts for the weight sum (the code called the weight sums "counts" before #432)
+
+**Weight sum**:
+The sum of the natural weights of the samples that fall in one uv cell.
+_Avoid_: counts
+
+**Density**:
+What robust and uniform weighting divide by in each uv cell: the counts or the weight sum,
+whichever the run chooses.
+_Avoid_: counts grid (that is the uv grid the density lives on), weight grid
 
 ## Parallelism
 

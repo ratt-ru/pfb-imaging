@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-11-29T11:00:00Z
-last_verified_commit: b9073e4
+timestamp: 2026-12-03T12:00:00Z
+last_verified_commit: 4d792a7
 ---
 
 # MSv4 DataTree imager pipeline
@@ -78,7 +78,8 @@ child with its own `BEAM`.
 **Every float array above carries the requested `--precision`** — f4/c4 for `single`,
 f8/c8 for `double` — in both the `.dt` and the `.scratch`. The only exceptions are `UVW`
 and `FREQ` (always f8: ducc takes those as double whatever the vis precision), `MASK`
-(u1) and the scratch's `COUNTS_INDEX` (i8, cell indices rather than data). This is an invariant ducc enforces, not a memory optimisation: see design-decisions
+(u1) and the scratch's `COUNTS_INDEX`/`COUNTS_VALUE` (i8: cell indices and the sample
+counts there, integers rather than data, D71). This is an invariant ducc enforces, not a memory optimisation: see design-decisions
 D27. Pinned by `tests/test_imager_precision.py`.
 
 ## Product selection
@@ -154,8 +155,12 @@ without it.
    evaluated on a small field-centred grid and stored there as `BEAM_SMALL`
    `(corr, m_beam, l_beam)` (no beam model: none at all), and write the piece keyed
    `(ms, field, spw, baseline_group, scan, band, time)` into `.scratch`, including its uv
-   counts, which are gridded whatever the weighting so one scratch serves natural and robust
-   imaging (#354, D66). They go on the padded image grid by default (`--weight-on-image-grid`);
+   **counts** (unflagged raw samples per cell) and **weight sums** (natural weight per cell),
+   which are gridded whatever the weighting so one scratch serves natural and robust imaging
+   with either density (#354, D66, D71). One scatter at the averaged uv positions fills both:
+   each averaged visibility adds the raw samples behind it, which pass 1 carries through
+   channel averaging and BDA (`stokes2vis.averaged_sample_counts`, D71). They go on the padded
+   image grid by default (`--weight-on-image-grid`);
    `--no-weight-on-image-grid` puts them on `core/imager.counts_grid`, whose uv cell is the
    padded cell of the largest square image within `--max-field-of-view` and which reaches the
    longest baseline. The beam is meerkat-beams' rotation average, run on the task's threads
@@ -164,8 +169,10 @@ without it.
    builds each wizard once (staging, validation) but ships pass 1 a `Multiton` recipe,
    so each worker builds its own once and keeps it, spline prefilters included, across
    its tasks; a wizard shipped by value arrived with an empty prefilter cache and
-   rebuilt it per correlation per task (~0.8 s each). The counts
-   are stored **sparse**, as `COUNTS_INDEX`/`COUNTS_VALUE` (`utils/weighting.compute_sparse_counts`,
+   rebuilt it per correlation per task (~0.8 s each). The counts and weight sums
+   are stored **sparse** on one index of occupied cells: `COUNTS_INDEX` (flat `u * ny + v`),
+   `COUNTS_VALUE` (int64 counts) and `WSUM_VALUE` `(corr, counts_cell)`
+   (`utils/weighting.compute_sparse_counts`,
    which records each occupied cell as the scatter first touches it rather than scanning the
    grid with `np.flatnonzero`, #365):
    a piece fills a sliver of the padded uv plane, 0.05% of a 491 MB float64 grid at
@@ -196,16 +203,19 @@ without it.
    group cubes, 3.81° for the ungrouped L cube). The rotation average turns the field with
    parallactic angle, so only that disk is covered at every angle, and beyond it the
    placement error does not converge with the cell. D64 has the measurements.
-2. **Counts reduction** (driver, between passes): `COUNTS` is a first-class reducible
-   intermediate. The driver streams per-piece counts into **one grid per applied
+2. **Counts reduction** (driver, between passes): the **density** is a first-class reducible
+   intermediate: the counts under `--weight-density counts` (the default), the weight sums
+   under `weights` (D71). The driver streams it per piece into **one grid per applied
    `weight_grouping` group** — `per-band-time` (default), `mfs` (sum over bands per
    time), `per-band` (sum over time), `per-time` (`counts_key` in
    `core/imager.imager` defines the groups).
    `utils/weighting.write_group_counts` does it one group at a time — one dense
    accumulator, into which each piece's occupied cells are added — applies
    `filter_extreme_counts` and `box_sum_counts` once per group, and writes the result
-   to `.scratch` as `counts/group####` (`COUNTS (corr, u, v)`). Pass-2 tasks receive
-   that node path and read the grid themselves: a counts grid is `(ncorr, counts_nx,
+   to `.scratch` as `counts/group####` (`DENSITY (plane, u, v)`: one plane shared by every
+   correlation for the counts, accumulated in float64 and stored at `--precision`, one per
+   correlation for the weight sums). Pass-2 tasks receive
+   that node path and read the grid themselves: a weight-sum grid is `(ncorr, counts_nx,
    counts_ny)` — 0.32 GiB at the 3840² image's padded grid — and passing it as a Ray argument put a copy per task
    in the object store (#339). With the applied grid in hand, a second sparse read of
    the group's pieces gives each piece's exact imaging-weight sum
@@ -216,7 +226,7 @@ without it.
    MeerKAT+ run, 10.8 s after. Summing counts across pieces is valid because the
    uv grid is commensurate across bands (one counts geometry per run).
    Natural weighting (`robustness None`, or `> 2`, which `effective_robustness` maps to
-   `None` up front) does not reduce the counts, which pass 1 still grids (D66). Before
+   `None` up front) does not reduce the density, which pass 1 still grids (D66). Before
    that mapping a value above 2 was Briggs-weighted (close to natural, not equal to it).
    Counts are reduced per `weight_grouping` group, **not** per partition, so
    baseline groups share one counts grid exactly as multiple fields do. Robust
