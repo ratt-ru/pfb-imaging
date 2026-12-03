@@ -476,6 +476,8 @@ def image_item(
         ny_pad = good_size(int(cfg.min_padding * ny))
         while ny_pad % 2:
             ny_pad = good_size(ny_pad + 1)
+        # TODO(#432): this density is the weight sums; the imager's default is the
+        # counts of raw samples (D71), so the two differ at the same robustness
         counts = _compute_counts(
             uvw,
             freq,

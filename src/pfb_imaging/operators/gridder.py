@@ -149,8 +149,8 @@ def grid_partition(
     freq = part.FREQ.values
     ncorr = part.corr.size
 
-    # imaging weights from the reduced counts grid (counts_to_weights mutates
-    # both weight and counts in place, so pass a copy of the shared counts)
+    # imaging weights from the reduced density grid (counts_to_weights mutates
+    # both weight and density in place, so pass a copy of the shared grid)
     if robustness is not None:
         wgt = counts_to_weights(
             counts.copy(),

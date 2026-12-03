@@ -1307,6 +1307,8 @@ def imager(
         robustness = eff
     if weight_density not in DENSITIES:
         log.error_and_raise(f"weight_density must be one of {DENSITIES}, got {weight_density!r}", ValueError)
+    if robustness is None and weight_density != "counts":
+        log.warning(f"weight_density {weight_density!r} has no effect under natural weighting")
 
     msnames = []
     for ms_path in ms:

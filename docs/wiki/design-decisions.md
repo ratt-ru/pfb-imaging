@@ -2767,6 +2767,12 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     from itself between runs (ducc's threaded accumulation). The difference is pinned by the
     unit tests instead.
   - Natural weighting is unaffected.
+  - `pfb hci` still builds its density from the weight sums and has no switch, so at the same
+    robustness `hci` and `imager` weight differently (a TODO at `stokes2im`'s
+    `_compute_counts` call).
+  - The counts include unflagged samples with zero weight, because they depend on the flags
+    alone. Weights zeroed without a flag therefore still enter the density, and through `ssq`
+    and the `filter_extreme_counts` median the weighting of every other cell.
   - `SCRATCH_SCHEMA` 2, so older scratches are refused.
   - The band nodes carry a `weight_density` attr under robust weighting.
   - `COUNTS_VALUE` is an exception to D27.
