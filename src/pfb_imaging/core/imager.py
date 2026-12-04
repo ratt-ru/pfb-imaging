@@ -19,7 +19,7 @@ from rarg_python_patterns.multiton import Multiton
 from scipy.constants import c as lightspeed
 
 from pfb_imaging import init_ray, pfb_version, set_envs, set_numba_threads, setup_ray_worker, thread_env
-from pfb_imaging.operators.gridder import grid_partition, wgridder_conventions
+from pfb_imaging.operators.gridder import grid_partition, l2_partition_histogram, wgridder_conventions
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.baselines import (
     GROUP_LABELS,
@@ -31,6 +31,7 @@ from pfb_imaging.utils.baselines import (
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
+from pfb_imaging.utils.l2reweight import HIST_NBIN, fit_scales, hist_sums, l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
     P1_THREADS,
@@ -415,6 +416,85 @@ def _check_prediction(what, where, got, predicted, rtol):
         )
 
 
+def _load_partition(dt, paths, meta, cell_rad, nx, ny, real_type, nthreads):
+    """Load a partition's pieces, concatenate them and place its beam on the image grid.
+
+    The pieces are read one by one and concatenated (``_concat_pieces``), and
+    the partition's mean field-centred beam is placed once at the offset it is
+    gridded with, with ``1/n`` folded in (D22, #365).
+
+    Args:
+        dt: The scratch tree.
+        paths: The partition's piece node paths.
+        meta: The image's metadata (``wsum_img``, ``ra``, ``dec``, ``l0``, ``m0``).
+        cell_rad, nx, ny: The image grid.
+        real_type: The tree's real dtype.
+        nthreads: Threads for the beam placement.
+
+    Returns:
+        The partition dataset, with ``BEAM`` ``(corr, y, x)`` on the image grid.
+    """
+    plist = []
+    for path in paths:
+        piece = _load_piece(dt[path])
+        piece.attrs["wsum_img"] = meta["wsum_img"][path]
+        plist.append(piece)
+    # for a one-piece partition _concat_pieces returns the piece itself
+    del piece
+    part = _concat_pieces(plist)
+    # release the pre-concat originals before gridding (concat copied them)
+    del plist
+    beam = partition_beam(
+        part,
+        np.array([meta["ra"], meta["dec"]]),
+        cell_rad,
+        nx,
+        ny,
+        l0=meta.get("l0", 0.0),
+        m0=meta.get("m0", 0.0),
+        dtype=real_type,
+        nthreads=nthreads,
+    )
+    return part.drop_vars(["BEAM_SMALL", "l_beam", "m_beam"], errors="ignore").assign(BEAM=(("corr", "y", "x"), beam))
+
+
+def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, nthreads, epsilon, do_wgridding):
+    """Per-Stokes L2 noise scales pooled over an output image: the first of two sweeps (D72).
+
+    Every ``l2.piece_stride``-th piece of each partition is loaded, its residual
+    visibilities formed and their histograms accumulated; the fixed point then
+    runs on the pooled histograms.
+
+    Returns:
+        A list of ``(nbins,)`` scales (or ``None``) per Stokes.
+    """
+    hist = xsum = None
+    for key in sorted(groups):
+        part = _load_partition(dt, groups[key][:: l2.piece_stride], meta, cell_rad, nx, ny, real_type, nthreads)
+        if hist is None:
+            hist = np.zeros((part.corr.size, l2.nbins, HIST_NBIN))
+            xsum = np.zeros((part.corr.size, l2.nbins))
+        l2_partition_histogram(
+            part,
+            model,
+            cell_rad,
+            l2,
+            hist,
+            xsum,
+            l0=meta.get("l0", 0.0),
+            m0=meta.get("m0", 0.0),
+            nthreads=nthreads,
+            epsilon=epsilon,
+            do_wgridding=do_wgridding,
+        )
+        del part
+        gc.collect()
+    return [
+        fit_scales(hist_sums(hist[c], xsum[c], l2.dof), l2.centres(), l2.smooth, f"Stokes {c}")
+        for c in range(hist.shape[0])
+    ]
+
+
 @ray.remote
 def _grid_image(*args, **kwargs):
     """Ray entry point for :func:`_grid_image_body` (opt-in profiling, see memprof)."""
@@ -456,6 +536,7 @@ def _grid_image_body(
     part_fits_beam=True,
     transfer_model=None,
     transfer_path=None,
+    l2=None,
 ):
     """Pass-2 worker for one output image.
 
@@ -470,6 +551,11 @@ def _grid_image_body(
     ``transfer_model`` is a ``Multiton`` over ``_load_transfer_model``, or ``None``;
     ``transfer_path`` is its path, recorded on the band node. With a model, the
     band node also gets ``MODEL``/``RESIDUAL``/``BRESIDUAL`` (#309).
+
+    ``l2`` (an ``l2reweight.L2Config``, needs ``transfer_model``) reweights the
+    natural weights by their residuals (#432, D72). The predicted imaging wsum
+    and frequency then no longer hold, so their checks are skipped and the
+    stored ``freq_out`` is the one the reweighted data were gridded at.
     """
     resize_thread_pool(nthreads)
     # cache=False: otherwise the counts read below is memoised on the tree,
@@ -542,35 +628,18 @@ def _grid_image_body(
     # float64 regardless of --precision: the tree may be single-precision
     # (wiki D27) and float32 resolves 1e9 Hz only to ~64 Hz
     freq_sum = np.zeros(ncorr, dtype=np.float64)
+    # the same reduction over the weights before tau, which the driver predicted (D72)
+    freq_pre = np.zeros(ncorr, dtype=np.float64)
+    wsum_pre_check = np.zeros(ncorr, dtype=np.float64)
+
+    l2_scales = None
+    if l2 is not None and l2.scale_per == "image":
+        l2_scales = _l2_image_scales(
+            dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, nthreads, epsilon, do_wgridding
+        )
 
     for pid, key in enumerate(list(sorted(groups))):
-        plist = []
-        for path in groups.pop(key):
-            piece = _load_piece(dt[path])
-            piece.attrs["wsum_img"] = meta["wsum_img"][path]
-            plist.append(piece)
-        # for a one-piece partition _concat_pieces returns the piece itself
-        del piece
-        part = _concat_pieces(plist)
-        # release the pre-concat originals before gridding (concat copied them)
-        del plist
-        # place the partition's (mean) field-centred beam on the image grid once,
-        # at the offset the partition is gridded with, and fold in 1/n (D22, #365)
-        beam = partition_beam(
-            part,
-            np.array([meta["ra"], meta["dec"]]),
-            cell_rad,
-            nx,
-            ny,
-            l0=meta.get("l0", 0.0),
-            m0=meta.get("m0", 0.0),
-            dtype=real_type,
-            nthreads=nthreads,
-        )
-        part = part.drop_vars(["BEAM_SMALL", "l_beam", "m_beam"], errors="ignore").assign(
-            BEAM=(("corr", "y", "x"), beam)
-        )
-        del beam
+        part = _load_partition(dt, groups.pop(key), meta, cell_rad, nx, ny, real_type, nthreads)
 
         prod = grid_partition(
             part,
@@ -595,9 +664,15 @@ def _grid_image_body(
             # imaging weights are stored: reuse its WEIGHT buffer (#339)
             overwrite_weight=True,
             model=model,
+            l2=l2,
+            l2_scales=l2_scales,
         )
+        # the weights before tau are still what the driver predicted (D65); under L2
+        # tau then moves them, and the partition's frequency by its own shift (D72)
+        wsum_pre = prod["WSUM_PRE"] if l2 is not None else prod["WSUM"]
         # before anything is written, so a failed prediction leaves no partial node
-        _check_prediction("imaging wsum", key, float(prod["WSUM"].astype(np.float64).sum()), wsum_pred[key], 1e-4)
+        _check_prediction("imaging wsum", key, float(wsum_pre.astype(np.float64).sum()), wsum_pred[key], 1e-4)
+        part_freq = float(part.attrs["freq_out"]) + (prod["FREQ_SHIFT"] if l2 is not None else 0.0)
 
         part_vars = {
             "VIS": (("corr", "row", "chan"), part.VIS.values),
@@ -608,6 +683,13 @@ def _grid_image_body(
             "BEAM": (("corr", "y", "x"), prod["BEAM"]),
         }
         part_coords = {"corr": corr}
+        part_l2_attrs = {}
+        if l2 is not None:
+            # what the reweighting did: each Stokes' noise scale per baseline-length
+            # bin (NaN where it did not reweight) and the share of samples it suppressed
+            part_vars["L2_SCALE"] = (("corr", "l2_bin"), prod["L2_SCALE"])
+            part_coords["l2_bin"] = np.exp(l2.centres()).astype(real_type)
+            part_l2_attrs = {"l2_down": prod["L2_DOWN"].tolist(), "l2_edges": l2.edges().tolist()}
         if do_psf:
             part_vars["PSF"] = (("corr", "y_psf", "x_psf"), prod["PSF"])
             part_vars["PSFHAT"] = (("corr", "y_psf", "xo2"), prod["PSFHAT"])
@@ -621,7 +703,7 @@ def _grid_image_body(
                 "field_name": key[1],
                 "spw_name": key[2],
                 "baseline_group": key[3],
-                "freq_out": float(part.attrs["freq_out"]),
+                "freq_out": part_freq,
                 "ra": meta["ra"],
                 "dec": meta["dec"],
                 "ra0": float(part.attrs.get("ra0", meta["ra"])),
@@ -634,6 +716,7 @@ def _grid_image_body(
                 # MPM cross group, where the stored BEAM is Re(B) (wiki D46)
                 "beam_imre_ratio": float(part.attrs.get("beam_imre_ratio", 0.0)),
                 "wsum": prod["WSUM"].tolist(),
+                **part_l2_attrs,
             },
         )
         _write_partition(part_out, dt_store, f"{out_name}/part{pid:04d}")
@@ -648,7 +731,7 @@ def _grid_image_body(
                 key[3],
                 prod,
                 meta,
-                float(part.attrs["freq_out"]),
+                part_freq,
                 cell_rad,
                 do_psf=do_psf,
                 do_beam=part_fits_beam,
@@ -668,7 +751,9 @@ def _grid_image_body(
             psf_sum += prod["PSF"]
         wsum_sum += prod["WSUM"]
         wsum_check += prod["WSUM"]
-        freq_sum += prod["WSUM"].astype(np.float64) * float(part.attrs["freq_out"])
+        freq_sum += prod["WSUM"].astype(np.float64) * part_freq
+        freq_pre += wsum_pre.astype(np.float64) * float(part.attrs["freq_out"])
+        wsum_pre_check += wsum_pre.astype(np.float64)
         # Release this partition before the next one loads, and the last one before
         # the band products are assembled (#339). part_vars and part_out hold the
         # same VIS/WEIGHT/MASK/UVW buffers as part; prod holds its image products,
@@ -689,7 +774,22 @@ def _grid_image_body(
     # the driver's value is the one the model was rendered at; this pins that it
     # is the same reduction (to the --precision rounding of WSUM)
     freq_eff = float(meta["freq_out"])
-    _check_prediction("effective frequency", out_name, freq_gridded, freq_eff, 1e-6)
+    wsum_pre_tot = float(wsum_pre_check.sum())
+    freq_pre_eff = float(freq_pre.sum() / wsum_pre_tot) if wsum_pre_tot > 0 else float(freq_nominal)
+    _check_prediction("effective frequency", out_name, freq_pre_eff, freq_eff, 1e-6)
+    l2_attrs = {}
+    if l2 is not None:
+        # the model was rendered at the prediction, before tau existed; the band
+        # reports the frequency it was actually gridded at (D72)
+        l2_attrs = {
+            "model_freq": freq_eff,
+            "l2_reweight_dof": l2.dof,
+            "l2_nbins": l2.nbins,
+            "l2_smooth": l2.smooth,
+            "l2_scale_per": l2.scale_per,
+            "l2_piece_stride": l2.piece_stride,
+        }
+        freq_eff = freq_gridded
     band_attrs = {
         "bandid": meta["bandid"],
         "timeid": meta["timeid"],
@@ -707,6 +807,7 @@ def _grid_image_body(
         # what the Briggs density summed (#432); only meaningful when robust
         "weight_density": weight_density if robustness is not None else None,
         "niters": 0,
+        **l2_attrs,
     }
     band_attrs = {k: v for k, v in band_attrs.items() if v is not None}
     # band-level BEAM: wsum-weighted mean of the partition beams -- the
@@ -782,7 +883,7 @@ def scan_ms(
 
     Returns:
         ``(derived, selected, all_freqs, vis_col, wgt_col)``: ``derived`` is
-        JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
+        JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``, ``min_freq``, ``min_blength``,
         ``min_chan_width``, ``band_centres``, ``field_centres``, ``radec_new``,
         ``times``); ``selected`` caches each node for the pass-1 dispatch;
         ``all_freqs`` every selected channel (the wizards' frequency check);
@@ -793,6 +894,8 @@ def scan_ms(
     max_blength = 0.0
     # 3D: bounds |uv| after any rephasing, which max_blength (uv only) does not
     max_uvw = 0.0
+    # shortest non-zero baseline: the lower edge of the L2 bins (#432)
+    min_blength = np.inf
     vis_col = wgt_col = None
     selected = []  # cached (ims, node, freqs_node, times_node, chan0, field_radec) for the dispatch loop
     for ims, ms_name in enumerate(ms):
@@ -838,6 +941,9 @@ def scan_ms(
             if uvw.size:
                 max_blength = max(max_blength, float(np.sqrt(uvw[:, 0] ** 2 + uvw[:, 1] ** 2).max()))
                 max_uvw = max(max_uvw, float(np.linalg.norm(uvw, axis=-1).max()))
+                blen = np.sqrt(uvw[:, 0] ** 2 + uvw[:, 1] ** 2)
+                if (blen > 0).any():
+                    min_blength = min(min_blength, float(blen[blen > 0].min()))
             selected.append((ims, node, freqs_node, ds.time.load().values, sel.chan0, sel.field_radec))
 
     if not selected:
@@ -882,6 +988,8 @@ def scan_ms(
         "max_blength": max_blength,
         "max_uvw": max_uvw,
         "max_freq": float(all_freqs.max()),
+        "min_freq": float(all_freqs.min()),
+        "min_blength": float(min_blength) if np.isfinite(min_blength) else None,
         "min_chan_width": min_chan_width,
         "band_centres": band_centres.tolist(),
         "field_centres": field_centres.tolist(),
@@ -1225,6 +1333,11 @@ def imager(
     weight_on_image_grid: bool = True,
     filter_counts_level: float = 5.0,
     npix_super: int = 0,
+    l2_reweight_dof: float | None = None,
+    l2_nbins: int = 32,
+    l2_smooth: bool = True,
+    l2_scale_per: str = "partition",
+    l2_piece_stride: int = 1,
     epsilon: float = 1e-5,
     do_wgridding: bool = True,
     double_accum: bool = True,
@@ -1345,6 +1458,19 @@ def imager(
             "which does apply gains.",
             NotImplementedError,
         )
+
+    if l2_reweight_dof is not None:
+        if transfer_model_from is None:
+            log.error_and_raise(
+                "--l2-reweight-dof needs --transfer-model-from: the reweighting is driven by the "
+                "residual visibilities against that model.",
+                ValueError,
+            )
+        # the option checks only; the bins are set once the data's extent is known
+        try:
+            l2_config(l2_reweight_dof, 1.0, 2.0, l2_nbins, l2_smooth, l2_scale_per, l2_piece_stride)
+        except ValueError as e:
+            log.error_and_raise(str(e), ValueError)
 
     transfer_ds = None
     model_bytes = 0
@@ -1571,6 +1697,22 @@ def imager(
     cell_rad, nx_pad = geom["cell_rad"], geom["nx_pad"]
     counts_nx, counts_ny, counts_cell = geom["counts"]["nx"], geom["counts"]["ny"], geom["counts"]["cell"]
     log.info(f"Image size (nx={nx}, ny={ny}), cell={np.rad2deg(cell_rad) * 3600:.4e} arcsec")
+    l2 = None
+    if l2_reweight_dof is not None:
+        # log-spaced bins from the shortest to the longest |uv| in wavelengths; a
+        # scratch from before min_blength was recorded starts them at one uv cell
+        uv_max = max_uvw * max_freq / lightspeed
+        if derived.get("min_blength"):
+            uv_min = float(derived["min_blength"]) * float(derived["min_freq"]) / lightspeed
+        else:
+            uv_min = 1.0 / (counts_nx * counts_cell)
+        l2 = l2_config(l2_reweight_dof, uv_min, uv_max, l2_nbins, l2_smooth, l2_scale_per, l2_piece_stride)
+        if l2.scale_per == "partition" and l2.piece_stride != 1:
+            log.warning("--l2-piece-stride applies only under --l2-scale-per image; ignored")
+        log.info(
+            f"L2 reweighting at dof {l2.dof} in {l2.nbins} baseline-length bins from {uv_min:.1f} to {uv_max:.1f} "
+            f"wavelengths, noise scale per {l2.scale_per}"
+        )
     if not weight_on_image_grid:
         # < 1: finer than the image's own uv cell, so robust weights lean towards natural
         ratio = (nx_pad * cell_rad) / (counts_nx * counts_cell)
@@ -2199,6 +2341,7 @@ def imager(
             part_fits_beam=beam,
             transfer_model=transfer,
             transfer_path=transfer_model_from,
+            l2=l2,
         )
         tasks.append(fut)
 

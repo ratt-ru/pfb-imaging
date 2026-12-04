@@ -3,6 +3,7 @@ from ducc0.fft import r2c
 from ducc0.misc import resize_thread_pool
 from ducc0.wgridder.experimental import dirty2vis, vis2dirty
 
+from pfb_imaging.utils.l2reweight import accumulate_hist, apply_l2, fit_scales, partition_sums, sample_bins
 from pfb_imaging.utils.misc import fitcleanbeam
 from pfb_imaging.utils.weighting import counts_to_weights
 
@@ -73,6 +74,14 @@ def degrid_apparent(uvw, freq, mask, beam, model, geom):
     )
 
 
+def _channel_wsum(wgt, mask):
+    """Corr-summed imaging weight per channel over the unflagged samples, float64, one Stokes at a time."""
+    out = np.zeros(mask.shape[1])
+    for c in range(wgt.shape[0]):
+        out += np.einsum("rf,rf->f", wgt[c], mask, dtype=np.float64)
+    return out
+
+
 def grid_partition(
     part,
     counts,
@@ -94,6 +103,8 @@ def grid_partition(
     do_psf=True,
     overwrite_weight=False,
     model=None,
+    l2=None,
+    l2_scales=None,
 ):
     """Grid one data partition's image-space products with ducc0 (casacore-free).
 
@@ -128,22 +139,38 @@ def grid_partition(
             ``VIS`` is in memory and gridded into ``RESIDUAL``: the same
             quantity as ``DIRTY - G^T W G(BEAM * model)``, but gridded from the
             small residual, so ducc's relative ``epsilon`` applies to it.
+        l2: Optional ``l2reweight.L2Config`` (needs ``model``). Each Stokes'
+            imaging weights are multiplied by the Student-t factor of its
+            residual visibilities before anything is gridded, so DIRTY, PSF and
+            RESIDUAL all see the reweighted weights (#432, D72).
+        l2_scales: Under ``l2``, per-Stokes noise scales ``(nbins,)`` (or
+            ``None``) pooled over the output image (``scale_per="image"``);
+            ``None`` fits them to this partition alone.
 
     Returns:
         dict with ``DIRTY`` ``(corr,ny,nx)``, ``BEAM`` ``(corr,ny,nx)``,
         ``WSUM`` ``(corr,)`` and the imaging ``WEIGHT`` ``(corr,row,chan)``.
         ``PSF`` ``(corr,ny_psf,nx_psf)``, ``PSFHAT`` ``(corr,ny_psf,nx_psf//2+1)``
         and ``PSFPARSN`` ``(corr,3)`` are present only when ``do_psf``, and
-        ``RESIDUAL`` ``(corr,ny,nx)`` only when ``model`` is given.
+        ``RESIDUAL`` ``(corr,ny,nx)`` only when ``model`` is given. Under ``l2``
+        also ``L2_SCALE`` ``(corr, nbins)`` (NaN where a Stokes was not
+        reweighted), ``L2_DOWN`` ``(corr,)``, the fraction of samples
+        down-weighted below ``l2reweight.L2_DOWN``, ``WSUM_PRE`` ``(corr,)``,
+        the imaging wsum before tau, and ``FREQ_SHIFT``, how far tau moved the
+        channel-weighted frequency of the imaging weights (Hz).
         Image-space arrays are (Y, X)-ordered (wiki D19); ducc's x-major
         layout exists only behind transposed views.
     """
+    if l2 is not None and model is None:
+        raise ValueError("L2 reweighting needs a model to form the residual visibilities")
     resize_thread_pool(nthreads)
     flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(l0, m0)
     uvw = part.UVW.values
     vis = part.VIS.values
     wgt = part.WEIGHT.values
-    if not (overwrite_weight and wgt.flags.writeable):
+    # the reweighting reads the natural weights after the imaging weights are formed
+    wnat = wgt if l2 is not None else None
+    if l2 is not None or not (overwrite_weight and wgt.flags.writeable):
         wgt = wgt.copy()
     mask = part.MASK.values
     freq = part.FREQ.values
@@ -167,8 +194,6 @@ def grid_partition(
             vsign=1.0 if flip_v else -1.0,
         )
 
-    wsum = wgt[:, mask.astype(bool)].sum(axis=-1)
-
     # the partition BEAM is already on the output image grid: core.imager
     # reduces the pieces' field-centred beams (_concat_pieces, wsum_img-weighted
     # mean, wiki D28) and places the mean once (stokes2vis.partition_beam, #365):
@@ -181,6 +206,71 @@ def grid_partition(
     real_type = vis.real.dtype
 
     beam = np.require(part.BEAM.values, dtype=real_type)
+
+    residual = None
+    l2_out = {}
+    if model is not None:
+        geom = _ducc_geom(cell_rad, flip_u, flip_v, flip_w, x0, y0, epsilon, do_wgridding, nthreads)
+        model = np.require(model, dtype=real_type)
+        residual = np.zeros((ncorr, ny, nx), dtype=real_type)
+        if l2 is not None:
+            bins = sample_bins(uvw, freq, mask, l2.log_lo, l2.dlog, l2.nbins)
+            l2_scale = np.full((ncorr, l2.nbins), np.nan, dtype=real_type)
+            l2_down = np.zeros(ncorr)
+            # the imaging weights before tau: what the driver predicted (D65)
+            wsum_pre = wgt[:, mask.astype(bool)].sum(axis=-1)
+            wchan_pre = _channel_wsum(wgt, mask)
+        # the residual is gridded first: under L2 it sets each Stokes' final
+        # weights, which DIRTY and the PSF below are gridded with
+        for c in range(ncorr):
+            # r = V - G(B x) formed in the model visibilities' own buffer, so the
+            # residual costs one vis-sized array per correlation
+            rvis = degrid_apparent(uvw, freq, mask, beam[c], model[c], geom)
+            np.subtract(vis[c], rvis, out=rvis)
+            # zero the masked samples outright: a NaN VIS under the mask leaks
+            # through vis2dirty on aarch64, so the mask alone is not enough
+            rvis[mask == 0] = 0
+            if l2 is not None:
+                if l2_scales is None:
+                    scale = fit_scales(
+                        partition_sums(bins, wnat[c], rvis, l2.dof, l2.nbins), l2.centres(), l2.smooth, f"Stokes {c}"
+                    )
+                else:
+                    scale = l2_scales[c]
+                l2_down[c] = apply_l2(bins, wnat[c], rvis, scale, l2.dof, wgt[c])
+                if scale is not None:
+                    l2_scale[c] = np.where(scale > 0, scale, np.nan)
+            vis2dirty(
+                uvw=uvw,
+                freq=freq,
+                vis=rvis,
+                wgt=wgt[c],
+                mask=mask,
+                npix_x=nx,
+                npix_y=ny,
+                divide_by_n=False,
+                double_precision_accumulation=double_accum,
+                dirty=residual[c].T,
+                **geom,
+            )
+            del rvis
+
+    if l2 is not None:
+        del bins
+        # tau's own move of the channel-weighted frequency; the frequency it moves
+        # is D28's (natural weights within each piece), which the caller holds
+        wchan_post = _channel_wsum(wgt, mask)
+        shift = 0.0
+        if wchan_pre.sum() > 0 and wchan_post.sum() > 0:
+            shift = float((wchan_post * freq).sum() / wchan_post.sum() - (wchan_pre * freq).sum() / wchan_pre.sum())
+        l2_out = {
+            "L2_SCALE": l2_scale,
+            "L2_DOWN": l2_down,
+            "WSUM_PRE": wsum_pre,
+            "FREQ_SHIFT": shift,
+        }
+
+    wsum = wgt[:, mask.astype(bool)].sum(axis=-1)
 
     # ducc's x-major world exists only at the vis2dirty seams below via
     # zero-copy transposed views (the hci cfc96b9 pattern)
@@ -208,34 +298,6 @@ def grid_partition(
             double_precision_accumulation=double_accum,
             dirty=dirty[c].T,
         )
-
-    residual = None
-    if model is not None:
-        geom = _ducc_geom(cell_rad, flip_u, flip_v, flip_w, x0, y0, epsilon, do_wgridding, nthreads)
-        model = np.require(model, dtype=real_type)
-        residual = np.zeros((ncorr, ny, nx), dtype=real_type)
-        for c in range(ncorr):
-            # r = V - G(B x) formed in the model visibilities' own buffer, so the
-            # residual costs one vis-sized array per correlation
-            rvis = degrid_apparent(uvw, freq, mask, beam[c], model[c], geom)
-            np.subtract(vis[c], rvis, out=rvis)
-            # zero the masked samples outright: a NaN VIS under the mask leaks
-            # through vis2dirty on aarch64, so the mask alone is not enough
-            rvis[mask == 0] = 0
-            vis2dirty(
-                uvw=uvw,
-                freq=freq,
-                vis=rvis,
-                wgt=wgt[c],
-                mask=mask,
-                npix_x=nx,
-                npix_y=ny,
-                divide_by_n=False,
-                double_precision_accumulation=double_accum,
-                dirty=residual[c].T,
-                **geom,
-            )
-            del rvis
 
     if do_psf:
         # PSF visibilities carry a phase ramp when the field is off image centre:
@@ -313,7 +375,47 @@ def grid_partition(
         out["PSFPARSN"] = psfparsn
     if residual is not None:
         out["RESIDUAL"] = residual
+    out.update(l2_out)
     return out
+
+
+def l2_partition_histogram(
+    part, model, cell_rad, l2, hist, xsum, l0=0.0, m0=0.0, nthreads=1, epsilon=1e-7, do_wgridding=True
+):
+    """Add one partition's residuals to the per-Stokes histograms of ``image``-mode L2 reweighting.
+
+    The first sweep of ``scale_per="image"`` (#432, D72): the residual
+    visibilities are formed exactly as ``grid_partition`` forms them, and only
+    their per-bin histograms of ``log10(|r|^2 w_nat)`` are kept.
+
+    Args:
+        part: Partition dataset as ``grid_partition`` takes it (natural ``WEIGHT``,
+            ``BEAM`` on the image grid).
+        model: Band model ``(corr, ny, nx)``.
+        cell_rad: Image cell size (rad).
+        l2: ``l2reweight.L2Config``.
+        hist: ``(corr, nbins, HIST_NBIN)`` histograms, updated in place.
+        xsum: ``(corr, nbins)`` exact ``sum(x)``, updated in place.
+        l0, m0, nthreads, epsilon, do_wgridding: as ``grid_partition``.
+    """
+    resize_thread_pool(nthreads)
+    flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(l0, m0)
+    uvw = part.UVW.values
+    vis = part.VIS.values
+    wnat = part.WEIGHT.values
+    mask = part.MASK.values
+    freq = part.FREQ.values
+    real_type = vis.real.dtype
+    beam = np.require(part.BEAM.values, dtype=real_type)
+    model = np.require(model, dtype=real_type)
+    geom = _ducc_geom(cell_rad, flip_u, flip_v, flip_w, x0, y0, epsilon, do_wgridding, nthreads)
+    bins = sample_bins(uvw, freq, mask, l2.log_lo, l2.dlog, l2.nbins)
+    for c in range(part.corr.size):
+        rvis = degrid_apparent(uvw, freq, mask, beam[c], model[c], geom)
+        np.subtract(vis[c], rvis, out=rvis)
+        rvis[mask == 0] = 0
+        accumulate_hist(bins, wnat[c], rvis, hist[c], xsum[c])
+        del rvis
 
 
 def residual_from_partitions(

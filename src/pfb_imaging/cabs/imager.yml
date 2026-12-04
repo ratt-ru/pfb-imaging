@@ -390,6 +390,47 @@ cabs:
         default: 0
         metadata:
           rich_help_panel: Weighting
+      l2-reweight-dof:
+        info:
+          Degrees of freedom of the Student-t reweighting of the natural weights by their residuals.
+          None (the default) -> no reweighting.
+          Needs transfer-model-from, whose model forms the residual visibilities.
+          Smaller values reweight more aggressively.
+        dtype: Optional[float]
+        metadata:
+          rich_help_panel: L2 Reweight
+      l2-nbins:
+        info:
+          Number of log-spaced baseline-length bins, each with its own residual noise scale.
+        dtype: int
+        default: 32
+        metadata:
+          rich_help_panel: L2 Reweight
+      l2-smooth:
+        info:
+          Fill sparsely sampled bins from a robust fit of the noise scale across baseline length.
+        dtype: bool
+        default: true
+        metadata:
+          rich_help_panel: L2 Reweight
+      l2-scale-per:
+        info:
+          What one noise-scale fit pools.
+          partition -> each data partition on its own.
+          image -> every partition of an output image, at the cost of a second read of its data.
+        choices:
+        - partition
+        - image
+        default: partition
+        metadata:
+          rich_help_panel: L2 Reweight
+      l2-piece-stride:
+        info:
+          Under l2-scale-per image, fit the noise scales to every k-th piece of each partition.
+        dtype: int
+        default: 1
+        metadata:
+          rich_help_panel: L2 Reweight
       epsilon:
         info:
           Gridder accuracy.

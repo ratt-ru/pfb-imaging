@@ -398,6 +398,9 @@ def image_item(
         data = ne.evaluate("(data - m) * k", local_dict={"data": data, "m": model_vis[None, :, :, 0], "k": mask[None]})
 
     if cfg.l2_reweight_dof:
+        # TODO(#432): make consistent with the imager's L2 reweighting (D72): a
+        # complex Student-t (dof + 2), a noise scale per baseline-length bin and a
+        # factor relative to 1. This divides by one scale per Stokes instead.
         dof = cfg.l2_reweight_dof
         # data should contain residual_vis at this point
         ressq = (data * data.conj()).real * mask[None]

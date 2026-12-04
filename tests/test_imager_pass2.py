@@ -523,6 +523,155 @@ def test_pass2_residual_matches_the_image_space_residual(l0, m0):
     np.testing.assert_allclose(out["RESIDUAL"], ref, rtol=0, atol=1e-8 * np.abs(ref).max())
 
 
+@pytest.mark.parametrize("robustness", [None, 0.0])
+def test_l2_reweighted_residual_matches_the_image_space_residual(robustness):
+    """Under L2 the stored WEIGHT carries tau, and deconv's residual still matches pass 2's (#432, D72).
+
+    Outliers injected into the data get tau << 1; DIRTY, RESIDUAL and the
+    stored weights all see it, so residual_from_partitions on the stored
+    partition reproduces the vis-space RESIDUAL. The partition's frequency is
+    its reweighted weights' own.
+    """
+    from pfb_imaging.utils.l2reweight import l2_config
+
+    rng = np.random.default_rng(3)
+    nx = ny = 32
+    cell = 2e-5
+    nrow, nchan = 2000, 4
+    uvw = rng.uniform(-2e3, 2e3, (nrow, 3))
+    uvw[:, 2] = rng.uniform(-30, 30, nrow)
+    freq = np.linspace(1.0e9, 1.3e9, nchan)
+    mask = np.ones((nrow, nchan), np.uint8)
+    mask[:5] = 0
+    wgt = rng.uniform(0.5, 2.0, (1, nrow, nchan))
+    yy, xx = np.mgrid[:ny, :nx]
+    beam = (1.0 - 0.02 * np.hypot(yy - ny / 2, xx - nx / 2))[None]
+    model = np.zeros((1, ny, nx))
+    model[0, 10, 20] = 1.0
+    model[0, 25, 6] = 0.5
+    base = xr.Dataset(
+        {
+            "VIS": (("corr", "row", "chan"), np.zeros((1, nrow, nchan), complex)),
+            "WEIGHT": (("corr", "row", "chan"), wgt),
+            "MASK": (("row", "chan"), mask),
+            "UVW": (("row", "three"), uvw),
+            "FREQ": (("chan",), freq),
+            "BEAM": (("corr", "y", "x"), beam),
+        },
+        coords={"corr": ["I"]},
+    )
+    # the model's visibilities plus noise of variance 1 / w, and 1% outliers
+    geom = dict(nx=nx, ny=ny, nx_psf=2 * nx, ny_psf=2 * ny, cell_rad=cell, epsilon=1e-10, do_psf=False)
+    noise = (rng.standard_normal((1, nrow, nchan)) + 1j * rng.standard_normal((1, nrow, nchan))) / np.sqrt(wgt)
+    outlier = rng.random((1, nrow, nchan)) < 0.01
+    from pfb_imaging.operators.gridder import _ducc_geom, degrid_apparent
+
+    mvis = degrid_apparent(
+        uvw, freq, mask, beam[0], model[0], _ducc_geom(cell, False, True, False, 0.0, 0.0, 1e-10, True, 1)
+    )
+    vis = np.where(mask, mvis[None] + noise + 50 * outlier * noise, 0)
+    part = base.assign(VIS=(("corr", "row", "chan"), vis))
+    nx_pad = ny_pad = 64
+    counts = _compute_counts(uvw, freq, mask, wgt, nx_pad, ny_pad, cell, cell, wgt.dtype, usign=-1.0, vsign=1.0)
+    kw = dict(robustness=robustness, counts_nx=nx_pad, counts_ny=ny_pad, **geom)
+    uv = np.hypot(uvw[:, 0], uvw[:, 1])
+    l2 = l2_config(5.0, uv.min() * freq[0] / 3e8, uv.max() * freq[-1] / 3e8, 8)
+
+    out = grid_partition(part, counts, model=model, l2=l2, **kw)
+    plain = grid_partition(part, counts, model=model, **kw)
+
+    tau = out["WEIGHT"] / plain["WEIGHT"]
+    on = mask.astype(bool)[None]
+    assert np.median(tau[outlier & on]) < 0.05 < 0.9 < np.median(tau[~outlier & on])
+    # the 1% injected, plus Gaussian tails: at dof 5, tau < 0.5 is x / s > 9, a few percent
+    assert 0.01 < out["L2_DOWN"][0] < 0.06 and np.isfinite(out["L2_SCALE"]).any()
+    # the weights before tau are the ones the driver predicted (D65)
+    np.testing.assert_allclose(out["WSUM_PRE"], plain["WSUM"], rtol=1e-12)
+
+    stored = part.assign(WEIGHT=(("corr", "row", "chan"), out["WEIGHT"]))
+    ref = residual_from_partitions(out["DIRTY"], [stored], model, cell, epsilon=1e-10)
+    assert np.abs(ref).max() > 0
+    np.testing.assert_allclose(out["RESIDUAL"], ref, rtol=0, atol=1e-8 * np.abs(ref).max())
+    # the reweighting removed the outliers' imprint on the residual
+    assert np.abs(out["RESIDUAL"] / out["WSUM"][0]).max() < np.abs(plain["RESIDUAL"] / plain["WSUM"][0]).max()
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
+    """Two Stokes, outliers in one: only its weights drop, and DIRTY, PSF and WSUM follow (#432, D72).
+
+    Also: pooled image-mode scales passed in are used as given, and with tau
+    identically 1 (a huge dof) the weights, the wsum and the frequency are the
+    plain run's.
+    """
+    from pfb_imaging.utils.l2reweight import l2_config
+
+    rng = np.random.default_rng(5)
+    nx = ny = 32
+    cell = 2e-5
+    nrow, nchan = 1500, 4
+    ctype = np.complex64 if dtype == np.float32 else np.complex128
+    uvw = rng.uniform(-2e3, 2e3, (nrow, 3))
+    uvw[:, 2] = 0
+    freq = np.linspace(1.0e9, 1.3e9, nchan)
+    mask = np.ones((nrow, nchan), np.uint8)
+    wgt = rng.uniform(0.5, 2.0, (2, nrow, nchan)).astype(dtype)
+    noise = (rng.standard_normal((2, nrow, nchan)) + 1j * rng.standard_normal((2, nrow, nchan))) / np.sqrt(wgt)
+    bad = np.zeros((2, nrow, nchan), bool)
+    bad[1] = rng.random((nrow, nchan)) < 0.02
+    vis = (noise + 50 * bad * noise).astype(ctype)
+    part = xr.Dataset(
+        {
+            "VIS": (("corr", "row", "chan"), vis),
+            "WEIGHT": (("corr", "row", "chan"), wgt),
+            "MASK": (("row", "chan"), mask),
+            "UVW": (("row", "three"), uvw),
+            "FREQ": (("chan",), freq),
+            "BEAM": (("corr", "y", "x"), np.ones((2, ny, nx), dtype)),
+        },
+        coords={"corr": ["I", "V"]},
+    )
+    model = np.zeros((2, ny, nx), dtype)
+    kw = dict(nx=nx, ny=ny, nx_psf=2 * nx, ny_psf=2 * ny, cell_rad=cell, epsilon=1e-6, do_psf=True, model=model)
+    uv = np.hypot(uvw[:, 0], uvw[:, 1])
+    lo, hi = uv.min() * freq[0] / 3e8, uv.max() * freq[-1] / 3e8
+
+    plain = grid_partition(part, None, **kw)
+    out = grid_partition(part, None, l2=l2_config(5.0, lo, hi, 8), **kw)
+    tau = out["WEIGHT"] / plain["WEIGHT"]
+    assert np.median(tau[1][bad[1]]) < 0.05 and np.median(tau[0]) > 0.9 and tau[0].min() > 0.05
+    assert out["L2_SCALE"].dtype == dtype
+    for c in range(2):
+        assert out["WSUM"][c] == pytest.approx(float(out["WEIGHT"][c].sum(dtype=np.float64)), rel=1e-5)
+        # the PSF is gridded with the reweighted weights: its peak is their sum
+        assert out["PSF"][c].max() == pytest.approx(float(out["WSUM"][c]), rel=1e-4)
+    stored = part.assign(WEIGHT=(("corr", "row", "chan"), out["WEIGHT"]))
+    again = grid_partition(stored, None, **{**kw, "model": None})
+    np.testing.assert_allclose(again["DIRTY"], out["DIRTY"], rtol=0, atol=1e-5 * np.abs(out["DIRTY"]).max())
+
+    # pooled scales are used as given: a scale 1e6 times too large leaves every tau ~ (dof + 2) / dof
+    l2 = l2_config(5.0, lo, hi, 8)
+    given = [np.full(8, 1e6), None]
+    pooled = grid_partition(part, None, l2=l2._replace(scale_per="image"), l2_scales=given, **kw)
+    np.testing.assert_allclose(pooled["L2_SCALE"][0], 1e6, rtol=1e-6)
+    np.testing.assert_allclose(pooled["WEIGHT"][0] / plain["WEIGHT"][0], 7.0 / 5.0, rtol=1e-4)
+    np.testing.assert_array_equal(pooled["WEIGHT"][1], plain["WEIGHT"][1])
+
+    # tau identically 1: nothing moves
+    flat = grid_partition(part, None, l2=l2_config(1e15, lo, hi, 8), **kw)
+    np.testing.assert_allclose(flat["WEIGHT"], plain["WEIGHT"], rtol=1e-6)
+    assert abs(flat["FREQ_SHIFT"]) < 1e-6 * freq.mean()
+    np.testing.assert_allclose(flat["WSUM_PRE"], plain["WSUM"], rtol=1e-6)
+
+
+def test_l2_needs_a_model():
+    from pfb_imaging.utils.l2reweight import l2_config
+
+    part = xr.Dataset({"WEIGHT": (("corr", "row", "chan"), np.ones((1, 1, 1)))})
+    with pytest.raises(ValueError, match="needs a model"):
+        grid_partition(part, None, 8, 8, 8, 8, 1e-5, l2=l2_config(5.0, 1.0, 10.0, 4))
+
+
 def test_counts_grid_cell_and_reach():
     """The uv cell is 1/(min_padding*sqrt(2)*R) and the grid reaches past the longest baseline (#354)."""
     from scipy.constants import c as lightspeed
