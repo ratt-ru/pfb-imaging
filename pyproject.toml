@@ -23,12 +23,12 @@ classifiers = [
 ]
 
 dependencies = [
-    # >=0.5.0rc2: the generated cli/ modules call its extras pre-flight
+    # >=0.5.0: the generated cli/ modules call its extras pre-flight
     # (hip_cargo.utils.runner) and read requires_extra from option metadata,
     # both new in 0.5.0; tests/test_roundtrip.py enforces the generator's output
-    # against the committed CLI sources. A pre-release floor also lets pip pick
-    # the rc.
-    "hip-cargo>=0.5.0rc2",
+    # against the committed CLI sources. smoove needs the release itself, and the
+    # same floor keeps one hip-cargo for every Python in the lock.
+    "hip-cargo>=0.5.0",
 ]
 
 [project.urls]
@@ -74,6 +74,8 @@ full = [
     # regions 0.12 is the first release with a manylinux aarch64 wheel.
     "regions>=0.12 ; python_version >= '3.11'",
     "psutil>=5.9.8 ; python_version >= '3.11'",
+    # kanterp: robust smoothing of the L2 noise scale across baseline-length bins (#432)
+    "smoove[full]>=0.1.0,<0.2 ; python_version >= '3.11'",
     # numba's TBB threading layer. Intel publishes manylinux_2_28_x86_64 and
     # win_amd64 wheels only, and no sdist, so the marker makes this a no-op
     # elsewhere; numba then uses its OpenMP layer (see
