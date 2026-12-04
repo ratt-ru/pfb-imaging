@@ -1727,3 +1727,82 @@ def test_katbeam_axis_reaches_the_max_field_of_view_and_matches_the_analytic_ave
         lr = np.cos(angles) * lm[ix] - np.sin(angles) * lm[iy]
         mr = np.sin(angles) * lm[ix] + np.cos(angles) * lm[iy]
         np.testing.assert_allclose(ds.BEAM_SMALL.values[0, iy, ix], jb.I(lr, mr, f).mean(), rtol=1e-5)
+
+
+@pytest.mark.slow
+def test_averaging_leaves_the_counts_unchanged(ms_name, sky_truth, tmp_path):
+    """Pass 1 counts raw samples, so channel averaging and BDA change no cell total (#432, D71).
+
+    The weight sums are conserved too, because the averagers sum the weights.
+    Every baseline lies well inside the padded uv grid here, so no sample is
+    lost off its edge in either run.
+    """
+    kw = dict(
+        integrations_per_image=-1,
+        channels_per_image=4,
+        product="I",
+        field_of_view=1.0,
+        robustness=0.0,
+        fits_mfs=False,
+        fits_cubes=False,
+        keep_ray_alive=True,
+    )
+    totals = {}
+    for name, avg in {"raw": {}, "averaged": dict(chan_average=2, bda_decorr=0.98)}.items():
+        out = str(tmp_path / name)
+        imager_core([Path(ms_name)], out, **kw, **avg)
+        dt = xr.open_datatree(out + "_I.scratch", engine="zarr", chunks=None)
+        pieces = [c.ds for n in dt.children if n.startswith("band") for c in dt[n].children.values()]
+        totals[name] = (
+            sum(int(p.COUNTS_VALUE.sum()) for p in pieces),
+            sum(float(p.WSUM_VALUE.sum()) for p in pieces),
+            sum(int(p.MASK.sum()) for p in pieces),
+        )
+    nraw, wraw, vraw = totals["raw"]
+    navg, wavg, vavg = totals["averaged"]
+    assert nraw > 0 and vraw == nraw, "without averaging each unflagged visibility is one raw sample"
+    # a bin is unflagged when any input is, so two-channel averaging keeps a little over half
+    assert vavg < 0.75 * vraw, "the averaging did not reduce the data; the test is vacuous"
+    assert navg == nraw
+    assert wavg == pytest.approx(wraw, rel=1e-6)
+
+
+@pytest.mark.slow
+def test_weight_density_picks_what_the_density_sums(ms_name, tmp_path):
+    """--weight-density reaches the counts reduction, and one scratch serves both (#432, D71).
+
+    With the filter off, the applied grid is the plain sum of the pieces'
+    counts (one plane) or weight sums (one per correlation). The second run
+    reuses the first's scratch, since the density is not a pass-1 input.
+    """
+    kw = dict(
+        integrations_per_image=-1,
+        channels_per_image=-1,
+        product="IV",
+        field_of_view=1.0,
+        robustness=0.0,
+        filter_counts_level=0.0,
+        fits_mfs=False,
+        fits_cubes=False,
+        overwrite=True,
+        keep_ray_alive=True,
+    )
+    out = str(tmp_path / "density")
+    grids = {}
+    for density in ("weights", "counts"):
+        imager_core([Path(ms_name)], out, weight_density=density, **kw)
+        scratch = xr.open_datatree(out + "_IV.scratch", engine="zarr", chunks=None)
+        pieces = [c.ds for n in scratch.children if n.startswith("band") for c in scratch[n].children.values()]
+        shape = pieces[0].COUNTS_INDEX.attrs["shape"]
+        ref = np.zeros((2 if density == "weights" else 1, shape[0] * shape[1]))
+        for p in pieces:
+            ref[:, p.COUNTS_INDEX.values] += p.WSUM_VALUE.values if density == "weights" else p.COUNTS_VALUE.values
+        groups = scratch["counts"].children
+        assert len(groups) == 1
+        grid = next(iter(groups.values())).ds.DENSITY.values
+        assert_allclose(grid.reshape(grid.shape[0], -1), ref, rtol=1e-6)
+        dt = xr.open_datatree(out + "_IV.dt", engine="zarr", chunks=None)
+        assert {dt[b].ds.attrs["weight_density"] for b in dt.children if b.startswith("band")} == {density}
+        grids[density] = grid
+    # the test is vacuous if the weight sums are a copy of the counts
+    assert not np.allclose(grids["weights"][0], grids["counts"][0])

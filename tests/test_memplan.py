@@ -86,10 +86,11 @@ COUNTS_CELLS = 14872 * 14872  # the padded image grid, 1.7 x 8748
 
 def test_pass1_counts_every_output_correlation():
     # IQUV on the production counts grid under --double-accum: one dense float64
-    # accumulator per correlation (compute_sparse_counts) plus the uint8 mask
+    # weight-sum accumulator per correlation, the int32 counts (compute_sparse_counts)
+    # and the uint8 mask
     cells = COUNTS_CELLS
     est = pass1_task_bytes(loaded_bytes=0, counts_cells=cells, accum_itemsize=8, ncorr=4)
-    assert est >= (4 * 8 + 1) * cells
+    assert est >= (4 * 8 + 4 + 1) * cells
     # and each further correlation's product (complex vis + real weight) at the precision
     nvis = 10**8
     i = pass1_task_bytes(GIB, cells, 8, ncorr=1, nvis=nvis, itemsize=8)
@@ -210,3 +211,12 @@ def test_a_short_cluster_is_still_reported_after_the_timeout(monkeypatch):
 
     monkeypatch.setattr(ray, "available_resources", lambda: {"CPU": 0.5, "memory": GIB})
     assert settled_free_resources(timeout=0.2, poll=0.05)["CPU"] == 0.5
+
+
+def test_pass2_holds_one_counts_plane_whatever_the_correlations():
+    # IQUV: the counts are one plane shared by every correlation (#432), the
+    # weight sums one per correlation
+    geom = dict(partition_bytes=[GIB], npix=1024**2, npsf=0, ncorr=4, itemsize=8, counts_cells=COUNTS_CELLS)
+    counts = pass2_image_bytes(**geom, counts_planes=1)
+    weights = pass2_image_bytes(**geom)
+    assert weights - counts >= 3 * 8 * COUNTS_CELLS

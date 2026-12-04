@@ -3,7 +3,7 @@ type: Engineering Notes
 title: Memory retention and Ray discipline (MSv4 imager + deconv)
 description: The three memory-retention layers on the Ray + MSv4 path, the telemetry that separates them, the scheduling/memory rules the imager and deconv band workers must not regress, and the cleanup runbook for interrupted runs.
 tags: [ray, memory, xarray, arcae, imager, deconv, telemetry, profiling, runbook]
-timestamp: 2026-11-27T19:30:00Z
+timestamp: 2026-12-03T15:00:00Z
 last_verified_commit: 7aa2028
 ---
 
@@ -342,7 +342,8 @@ What is left at a pass-2 peak is the larger of two phases. **Concatenating a
 partition** holds two copies of its data (the pieces and their concat). **Gridding
 its PSF** holds one copy of the partition, the image-space sums and the
 partition's products, and ducc's grid. Both phases also hold the dense applied
-counts grid (`COUNTS`), the transferred model if there is one (cached per
+density grid (`DENSITY`: one plane under the default counts, one per correlation under
+`--weight-density weights`, D71), the transferred model if there is one (cached per
 worker, and the largest fixed term on this run, 4.2 GiB), and the worker's
 baseline (~1.9 GiB). ducc's grid costs ~26-50 B per pixel of the grid it is
 gridding (the PSF's, at the peak), rising with the visibility count. At

@@ -2,12 +2,13 @@
 
 import numpy as np
 import pytest
+from africanus.averaging import bda, time_and_channel
 from numpy.testing import assert_allclose
 from pfb_model_spec.utils.degrid import pixel_lm
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import beam_on_image_grid
-from pfb_imaging.utils.stokes2vis import integration_edges, real_beam_maps
+from pfb_imaging.utils.stokes2vis import averaged_sample_counts, integration_edges, real_beam_maps
 
 
 def test_real_maps_pass_through_with_zero_ratio():
@@ -84,3 +85,63 @@ def test_single_field_beam_orientation_matches_pixel_lm(nx, ny):
     expected = _tilted_beam(np.rad2deg(l_px)[None, :], np.rad2deg(m_px)[:, None])
     assert beam[0, ny // 2, 4] > 1.0  # x = 4 is East of centre
     assert_allclose(beam[0], expected, rtol=0, atol=1e-9)
+
+
+def _tracks(nant=6, ntime=24, nchan=8, ncorr=2, seed=0):
+    """Rotating baselines from 5 m to 5 km, so BDA averages the short ones in time."""
+    rng = np.random.default_rng(seed)
+    a1, a2 = np.triu_indices(nant, 1)
+    nbl = a1.size
+    time = np.repeat(np.arange(ntime) * 8.0, nbl)
+    length = np.geomspace(5.0, 5000.0, nbl)
+    phase = np.repeat(np.arange(ntime) * 8.0 * 7.27e-5, nbl) + np.tile(rng.uniform(0, 2 * np.pi, nbl), ntime)
+    lrow = np.tile(length, ntime)
+    uvw = np.stack([lrow * np.cos(phase), lrow * np.sin(phase), 0.1 * lrow], axis=-1)
+    flag = np.tile(rng.random((time.size, nchan, 1)) < 0.25, (1, 1, ncorr))
+    # baseline 0 flagged throughout: every output bin it feeds is fully flagged
+    flag[np.tile(np.arange(nbl) == 0, ntime)] = True
+    freq = np.linspace(0.9e9, 1.6e9, nchan)
+    return dict(
+        time=time,
+        interval=np.full(time.size, 8.0),
+        ant1=np.tile(a1, ntime).astype(np.int32),
+        ant2=np.tile(a2, ntime).astype(np.int32),
+        uvw=uvw,
+        freq=freq,
+        chan_width=np.full(nchan, freq[1] - freq[0]),
+        flag=flag,
+    )
+
+
+def test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers():
+    """Channel averaging then BDA, as pass 1 chains them (#432, ratt-ru/codex-africanus#364).
+
+    Every unflagged raw sample is counted exactly once, a fully flagged output
+    bin holds none, and BDA combines already-averaged channels in time.
+    """
+    t = _tracks()
+    flag, nrow, nchan = t["flag"], *t["flag"].shape[:2]
+    rows = (t["time"], t["interval"], t["ant1"], t["ant2"])
+    nraw = np.ones((nrow, nchan, 1))
+
+    kw = dict(uvw=t["uvw"], chan_freq=t["freq"], chan_width=t["chan_width"], time_bin_secs=1e-15, chan_bin_size=4)
+    nraw = averaged_sample_counts(time_and_channel, nraw, flag, *rows, **kw)
+    res = time_and_channel(*rows, flag=flag, weight_spectrum=np.ones(flag.shape), **kw)
+    assert nraw.shape == (*res.flag.shape[:2], 1)
+
+    kw = dict(uvw=res.uvw, chan_freq=res.chan_freq, chan_width=res.chan_width, decorrelation=0.98, max_fov=3.0)
+    kw["min_nchan"] = res.chan_freq.size
+    nraw = averaged_sample_counts(bda, nraw, res.flag, *rows, **kw).reshape(-1, res.chan_freq.size, 1)
+    out = bda(*rows, flag=res.flag, weight_spectrum=res.weight_spectrum, **kw)
+    out_flag = out.flag.reshape(-1, res.chan_freq.size, flag.shape[-1])
+    assert out.offsets.size - 1 < nrow, "BDA averaged nothing in time; the chaining is untested"
+
+    # stokes_vis' own masking of the result
+    mask = ~out_flag.any(axis=-1)
+    nsamp = np.where(mask, np.rint(nraw[..., 0]), 0).astype(np.int64)
+    assert_allclose(nraw[..., 0], np.rint(nraw[..., 0]))
+    assert nsamp.sum() == (~flag[..., 0]).sum()
+    assert nsamp.max() > 4, "no output bin combined averaged channels in time"
+    assert (~mask).any() and (nsamp[~mask] == 0).all()
+    # an unflagged output visibility always stands for at least one raw sample
+    assert (nsamp[mask] >= 1).all()

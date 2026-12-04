@@ -306,6 +306,17 @@ cabs:
         dtype: Optional[float]
         metadata:
           rich_help_panel: Weighting
+      weight-density:
+        info:
+          What the density of a uv cell sums for robust weighting.
+          counts -> its unflagged raw samples, before any averaging.
+          weights -> the natural weights of its samples.
+        choices:
+        - counts
+        - weights
+        default: counts
+        metadata:
+          rich_help_panel: Weighting
       field-of-view:
         info:
           Field of view in degrees.

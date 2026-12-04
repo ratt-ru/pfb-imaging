@@ -188,46 +188,66 @@ def test_as_contiguous_readonly_view_flags():
     assert not np.shares_memory(b, w)
 
 
-def _write_piece(store, path, grid, wsum_offgrid=0.0, data_vars=None):
-    data_vars = sparse_counts(grid) if data_vars is None else data_vars
+def _write_piece(store, path, grids, wsum_offgrid=0.0, data_vars=None):
+    data_vars = sparse_counts(*grids) if data_vars is None else data_vars
     attrs = {"wsum_offgrid": float(wsum_offgrid)}
     xr.Dataset(data_vars, attrs=attrs).to_zarr(store, group=path, mode="a", consolidated=False)
 
 
-def _sparse_grid(rng, n, fill):
-    # uv counts are mostly empty cells: a few occupied ones, as in pass 1
-    g = np.zeros((1, n, n))
+def _sparse_grids(rng, n, fill, ncorr=1):
+    """A piece's ``(nsum, wsum)``: mostly empty cells, a few occupied ones, as in pass 1."""
+    nsum = np.zeros((n, n), dtype=np.int64)
+    wsum = np.zeros((ncorr, n, n))
     idx = rng.integers(0, n, size=(2, n * 4))
-    g[0, idx[0], idx[1]] = fill + rng.random(idx.shape[1])
-    return g
+    nsum[idx[0], idx[1]] = rng.integers(1, 20, idx.shape[1])
+    wsum[:, idx[0], idx[1]] = fill + rng.random((ncorr, idx.shape[1]))
+    return nsum, wsum
 
 
+@pmp("density", ["counts", "weights"])
 @pmp("npix_super", [0, 1])
-def test_write_group_counts_matches_in_memory_reduction(tmp_path, npix_super):
+def test_write_group_counts_matches_in_memory_reduction(tmp_path, npix_super, density):
     rng = np.random.default_rng(0)
     store = str(tmp_path / "s.scratch")
-    grids = {f"band{b:04d}_time0000/p{i}": _sparse_grid(rng, 64, b + 1) for b in range(2) for i in range(3)}
+    grids = {f"band{b:04d}_time0000/p{i}": _sparse_grids(rng, 64, b + 1, ncorr=2) for b in range(2) for i in range(3)}
     for path, g in grids.items():
         _write_piece(store, path, g)
     sources = {(b,): [p for p in grids if p.startswith(f"band{b:04d}")] for b in range(2)}
 
-    out, _ = write_group_counts(store, sources, 0.0, filter_level=5.0, npix_super=npix_super)
+    out, _ = write_group_counts(store, sources, 0.0, density=density, filter_level=5.0, npix_super=npix_super)
 
     assert set(out) == set(sources)
     dt = xr.open_datatree(store, engine="zarr", chunks=None, consolidated=False)
     for key, paths in sources.items():
-        ref = box_sum_counts(filter_extreme_counts(sum(grids[p] for p in paths), level=5.0), npix_super)
-        np.testing.assert_array_equal(dt[out[key]].ds.COUNTS.values, ref)
+        if density == "counts":
+            # one plane, shared by every correlation, summed in float64
+            dense = sum(grids[p][0] for p in paths).astype(np.float64)[None]
+        else:
+            dense = sum(grids[p][1] for p in paths)
+        ref = box_sum_counts(filter_extreme_counts(dense, level=5.0), npix_super)
+        np.testing.assert_array_equal(dt[out[key]].ds.DENSITY.values, ref)
+
+
+def test_write_group_counts_refuses_an_unknown_density(tmp_path):
+    with pytest.raises(ValueError, match="density"):
+        write_group_counts(str(tmp_path / "s.scratch"), {}, 0.0, density="samples")
 
 
 def test_sparse_counts_round_trips_and_handles_an_empty_piece():
     rng = np.random.default_rng(1)
-    for grid in (_sparse_grid(rng, 32, 1.0), np.zeros((1, 32, 32))):
-        sv = sparse_counts(grid)
-        dense = np.zeros(sv["COUNTS_INDEX"][2]["shape"])
-        dense.reshape(-1)[sv["COUNTS_INDEX"][1]] = sv["COUNTS_VALUE"][1]
-        np.testing.assert_array_equal(dense, grid)
-        assert sv["COUNTS_INDEX"][1].size == np.count_nonzero(grid)
+    empty = (np.zeros((32, 32), dtype=np.int64), np.zeros((2, 32, 32)))
+    for nsum, wsum in (_sparse_grids(rng, 32, 1.0, ncorr=2), empty):
+        sv = sparse_counts(nsum, wsum)
+        cells = sv["COUNTS_INDEX"][1]
+        assert sv["COUNTS_INDEX"][2]["shape"] == [32, 32]
+        assert sv["COUNTS_VALUE"][1].dtype == np.int64
+        dense_n = np.zeros(32 * 32, dtype=np.int64)
+        dense_n[cells] = sv["COUNTS_VALUE"][1]
+        dense_w = np.zeros((2, 32 * 32))
+        dense_w[:, cells] = sv["WSUM_VALUE"][1]
+        np.testing.assert_array_equal(dense_n.reshape(32, 32), nsum)
+        np.testing.assert_array_equal(dense_w.reshape(2, 32, 32), wsum)
+        assert cells.size == np.count_nonzero(nsum)
 
 
 def test_write_group_counts_streams(tmp_path):
@@ -241,7 +261,7 @@ def test_write_group_counts_streams(tmp_path):
     n, npiece = 512, 12
     paths = [f"band0000_time{t:04d}/p0" for t in range(npiece)]
     for p in paths:
-        _write_piece(store, p, _sparse_grid(rng, n, 1.0))
+        _write_piece(store, p, _sparse_grids(rng, n, 1.0))
     grid_bytes = n * n * 8
 
     tracemalloc.start()
@@ -328,9 +348,10 @@ def test_compute_counts_holds_one_grid():
     assert grids < 1.5, f"peak {grids:.2f} grids"
 
 
+@pmp("density", ["counts", "weights"])
 @pmp("robust", [-2.0, 0.0, 1.5])
 @pmp("npix_super", [0, 1])
-def test_predicted_imaging_wsum_matches_the_applied_weights(tmp_path, robust, npix_super):
+def test_predicted_imaging_wsum_matches_the_applied_weights(tmp_path, robust, npix_super, density):
     """Each piece's imaging wsum is known from its sparse counts before pass 2 (wiki D28).
 
     It must equal what counts_to_weights then gives that piece's samples,
@@ -351,7 +372,9 @@ def test_predicted_imaging_wsum_matches_the_applied_weights(tmp_path, robust, np
         uvw = rng.uniform(-6000, 6000, (nrow, 3))
         mask = (rng.random((nrow, nchan)) > 0.2).astype(np.uint8)
         wgt = rng.random((2, nrow, nchan))
-        cv, offgrid = compute_sparse_counts(uvw, freq, mask, wgt, n, n, cell, cell, np.float64, **signs)
+        # averaged visibilities stand for several raw samples
+        nsamp = rng.integers(1, 5, (nrow, nchan)) * mask
+        cv, offgrid = compute_sparse_counts(uvw, freq, mask, wgt, nsamp, n, n, cell, cell, np.float64, **signs)
         path = f"band0000_time0000/p{i}"
         _write_piece(store, path, None, wsum_offgrid=offgrid, data_vars=cv)
         pieces[path] = (uvw, mask, wgt)
@@ -363,9 +386,12 @@ def test_predicted_imaging_wsum_matches_the_applied_weights(tmp_path, robust, np
         for u, m, w in pieces.values()
     ), "no sample fell off the grid; the out-of-grid term is untested"
 
-    groups, wsum_img = write_group_counts(store, {(0,): list(pieces)}, robust, filter_level=5.0, npix_super=npix_super)
+    groups, wsum_img = write_group_counts(
+        store, {(0,): list(pieces)}, robust, density=density, filter_level=5.0, npix_super=npix_super
+    )
 
-    applied = xr.open_zarr(store, group=groups[(0,)], consolidated=False).COUNTS.values
+    applied = xr.open_zarr(store, group=groups[(0,)], consolidated=False).DENSITY.values
+    assert applied.shape[0] == (1 if density == "counts" else 2)
     for path, (uvw, mask, wgt) in pieces.items():
         img = counts_to_weights(applied.copy(), uvw, freq, wgt.copy(), mask, n, n, cell, cell, robust, **signs)
         want = float(img[:, mask.astype(bool)].sum())
@@ -376,8 +402,9 @@ def test_predicted_imaging_wsum_matches_the_applied_weights(tmp_path, robust, np
 def test_compute_sparse_counts_equals_the_dense_grid_made_sparse(dtype):
     """The scatter-tracked occupied cells equal flatnonzero over the dense grid (#365).
 
-    Two correlations, flagged samples, baselines past the grid edge, and a cell
-    reached only by zero weights (empty, as flatnonzero has it).
+    Two correlations, flagged samples, baselines past the grid edge, averaged
+    samples standing for several raw ones, and cells reached only by zero
+    weights: those hold samples, so the counts keep them (#432).
     """
     rng = np.random.default_rng(5)
     nrow, nchan, n = 400, 3, 64
@@ -387,17 +414,23 @@ def test_compute_sparse_counts_equals_the_dense_grid_made_sparse(dtype):
     mask = (rng.random((nrow, nchan)) > 0.3).astype(np.uint8)
     wgt = rng.random((2, nrow, nchan)).astype(dtype)
     wgt[:, :20] = 0
+    nsamp = rng.integers(1, 7, (nrow, nchan)) * mask
     kw = dict(usign=-1.0, vsign=1.0)
-    want = sparse_counts(_compute_counts(uvw, freq, mask, wgt, n, n, cell, cell, dtype, **kw))
-    got, _ = compute_sparse_counts(uvw, freq, mask, wgt, n, n, cell, cell, dtype, **kw)
-    assert want["COUNTS_INDEX"][2] == got["COUNTS_INDEX"][2]
-    np.testing.assert_array_equal(got["COUNTS_INDEX"][1], want["COUNTS_INDEX"][1])
-    np.testing.assert_array_equal(got["COUNTS_VALUE"][1], want["COUNTS_VALUE"][1])
-    assert got["COUNTS_VALUE"][1].dtype == dtype
+    nsum = _counts_reference(uvw, freq, mask, nsamp[None].astype(np.float64), n, n, cell, **kw)[0]
+    want = sparse_counts(nsum.astype(np.int64), _compute_counts(uvw, freq, mask, wgt, n, n, cell, cell, dtype, **kw))
+    got, _ = compute_sparse_counts(uvw, freq, mask, wgt, nsamp, n, n, cell, cell, dtype, **kw)
+    assert want["COUNTS_INDEX"][2] == got["COUNTS_INDEX"][2] == {"shape": [n, n]}
+    for var in ("COUNTS_INDEX", "COUNTS_VALUE", "WSUM_VALUE"):
+        np.testing.assert_array_equal(got[var][1], want[var][1])
+    assert got["COUNTS_VALUE"][1].dtype == np.int64
+    assert got["WSUM_VALUE"][1].dtype == dtype
+    # the zero-weight rows reached cells the weight sums alone would have dropped
+    assert (got["WSUM_VALUE"][1] == 0).all(axis=0).any()
 
 
+@pmp("density", ["counts", "weights"])
 @pmp("accum_dtype", [np.float32, np.float64])
-def test_float32_prediction_holds_with_many_samples_per_cell(tmp_path, accum_dtype):
+def test_float32_prediction_holds_with_many_samples_per_cell(tmp_path, accum_dtype, density):
     """Single-precision counts with thousands of samples per cell still predict the wsum.
 
     Deriving the off-grid weight as wsum_nat - sum(N) cancelled catastrophically
@@ -420,22 +453,54 @@ def test_float32_prediction_holds_with_many_samples_per_cell(tmp_path, accum_dty
     flip_u, flip_v, _, _, _ = wgridder_conventions(0.0, 0.0)
     signs = {"usign": 1.0 if flip_u else -1.0, "vsign": 1.0 if flip_v else -1.0}
     cv, offgrid = compute_sparse_counts(
-        uvw, freq, mask, wgt, n, n, cell, cell, np.float32, accum_dtype=accum_dtype, **signs
+        uvw, freq, mask, wgt, mask, n, n, cell, cell, np.float32, accum_dtype=accum_dtype, **signs
     )
-    assert cv["COUNTS_VALUE"][1].dtype == np.float32
+    assert cv["WSUM_VALUE"][1].dtype == np.float32
     assert offgrid > 0, "nothing fell off the grid; the off-grid term is untested"
     store = str(tmp_path / "s.scratch")
     _write_piece(store, "band0000_time0000/p0", None, wsum_offgrid=offgrid, data_vars=cv)
 
-    groups, wsum_img = write_group_counts(store, {(0,): ["band0000_time0000/p0"]}, -2.0)
+    groups, wsum_img = write_group_counts(store, {(0,): ["band0000_time0000/p0"]}, -2.0, density=density)
 
-    applied = xr.open_zarr(store, group=groups[(0,)], consolidated=False).COUNTS.values
+    applied = xr.open_zarr(store, group=groups[(0,)], consolidated=False).DENSITY.values
+    assert applied.dtype == np.float32
     img = counts_to_weights(applied.copy(), uvw, freq, wgt.copy(), mask, n, n, cell, cell, -2.0, **signs)
     want = float(img[:, mask.astype(bool)].astype(np.float64).sum())
     np.testing.assert_allclose(wsum_img["band0000_time0000/p0"], want, rtol=1e-7)
     if accum_dtype is np.float32:
         # the case is hard enough: the old derivation of the off-grid term fails it
         wsum_nat = float(wgt.astype(np.float64).sum())
-        value = cv["COUNTS_VALUE"][1].astype(np.float64)
+        value = cv["WSUM_VALUE"][1].astype(np.float64)
         old = wsum_img["band0000_time0000/p0"] - offgrid + (wsum_nat - value.sum())
         assert abs(old - want) > 10 * 1e-7 * want
+
+
+@pmp("robust", [-2.0, -0.5, 0.0, 1.0])
+def test_counts_and_weight_sums_agree_at_constant_weight(robust):
+    """With every raw weight equal, the two densities give the same image (#432).
+
+    ``W = w0 * N`` per cell, and ``ssq`` scales as ``1 / density``, so the
+    Briggs divisors agree exactly for ``robust > -2``; uniform divides by the
+    density itself, so the weights differ by ``w0`` and the wsum-normalised
+    image does not. The counts plane is shared by both correlations.
+    """
+    rng = np.random.default_rng(7)
+    nrow, nchan, n, w0 = 500, 4, 64, 3.5
+    cell = np.deg2rad(20 / 3600)
+    # every baseline on the grid: an off-grid sample keeps its natural weight in either mode
+    uvw = rng.uniform(-600, 600, (nrow, 3))
+    freq = np.linspace(1.0e9, 1.4e9, nchan)
+    mask = (rng.random((nrow, nchan)) > 0.2).astype(np.uint8)
+    wgt = np.full((2, nrow, nchan), w0)
+    kw = dict(usign=-1.0, vsign=1.0)
+    wsum = _compute_counts(uvw, freq, mask, wgt, n, n, cell, cell, np.float64, **kw)
+    nsum = _counts_reference(uvw, freq, mask, mask[None].astype(np.float64), n, n, cell, **kw)
+    np.testing.assert_allclose(wsum, w0 * np.broadcast_to(nsum, wsum.shape), rtol=1e-12)
+
+    by_weights = counts_to_weights(wsum.copy(), uvw, freq, wgt.copy(), mask, n, n, cell, cell, robust, **kw)
+    by_counts = counts_to_weights(nsum.copy(), uvw, freq, wgt.copy(), mask, n, n, cell, cell, robust, **kw)
+    scale = w0 if robust <= -2 else 1.0
+    # flagged samples keep their weights in either mode
+    on = mask.astype(bool)
+    np.testing.assert_allclose(by_counts[:, on], scale * by_weights[:, on], rtol=1e-12)
+    assert not np.allclose(by_counts[:, on], wgt[:, on]), "the weighting did nothing; the comparison is vacuous"

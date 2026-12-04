@@ -195,6 +195,31 @@ def partition_beam(
     return (beam / nlm[None, :, :]).astype(dtype)
 
 
+def averaged_sample_counts(average, nraw, flag, *args, **kwargs):
+    """Unflagged raw samples behind each visibility an africanus averager returns.
+
+    Workaround until africanus returns the count itself
+    (ratt-ru/codex-africanus#364): the averagers sum ``weight_spectrum`` over
+    the unflagged inputs of each output bin, so averaging the per-sample
+    counts as a weight returns their sum -- exactly, whether the inputs were
+    raw (all ones) or already averaged. The flags are shared by every
+    correlation (pass 1 tiles them), so one correlation's carries the binning.
+    A fully flagged output bin sums all its inputs; the caller zeroes it.
+
+    Args:
+        average: ``africanus.averaging.time_and_channel`` or ``bda``.
+        nraw: ``(row, chan, 1)`` float64 samples behind each input visibility.
+        flag: ``(row, chan, corr)`` input flags, as passed to the data's own call.
+        *args, **kwargs: the remaining arguments of the data's own call
+            (time, interval, antennas, uvw, frequencies and binning).
+
+    Returns:
+        The averager's ``weight_spectrum`` of ``nraw``: ``(row_out, chan_out, 1)``
+        for ``time_and_channel``, flattened for ``bda``.
+    """
+    return average(*args, flag=flag[..., :1], weight_spectrum=nraw, **kwargs).weight_spectrum
+
+
 def stokes_vis(
     dc1=None,
     dc2=None,
@@ -236,8 +261,9 @@ def stokes_vis(
         scratch_store: parent .scratch DataTree store; the piece is written to the group
             ``band{bandid:04d}_time{timeid:04d}/<piece_name>`` within it.
         bandid, timeid, msid: identifiers for the output dataset.
-        counts_nx, counts_ny, counts_cell: the per-piece COUNTS grid used to build
-            imaging weights in pass 2, as the padded uv grid of a ``counts_nx`` x
+        counts_nx, counts_ny, counts_cell: the uv grid the per-piece counts and
+            weight sums are gridded on for the imaging weights of pass 2, as the
+            padded uv grid of a ``counts_nx`` x
             ``counts_ny`` image of cell ``counts_cell`` (rad): the image's own
             under ``--weight-on-image-grid``, else the driver's ``counts_grid``
             (stored sparse, see ``weighting.compute_sparse_counts``).
@@ -513,21 +539,30 @@ def stokes_vis(
     corr = list("".join(dict.fromkeys(sorted(product))))
     ncorr = len(corr)
 
+    # unflagged raw samples behind each visibility, carried through the
+    # averaging below for the counts (#432); without averaging each is one
+    nraw = None
+
     # simple average over channels
     if chan_average > 1:
+        avg_kw = {
+            "uvw": uvw,
+            "chan_freq": freq,
+            "chan_width": chan_width,
+            "time_bin_secs": 1e-15,
+            "chan_bin_size": chan_average,
+        }
+        nraw = np.ones((*flag.shape[:2], 1), dtype=np.float64)
+        nraw = averaged_sample_counts(time_and_channel, nraw, flag, time, interval, ant1, ant2, **avg_kw)
         res = time_and_channel(
             time,
             interval,
             ant1,
             ant2,
-            uvw=uvw,
             flag=flag,
             weight_spectrum=weight,
             visibilities=data,
-            chan_freq=freq,
-            chan_width=chan_width,
-            time_bin_secs=1e-15,
-            chan_bin_size=chan_average,
+            **avg_kw,
         )
 
         data = res.visibilities
@@ -539,20 +574,26 @@ def stokes_vis(
         nchan = freq.size
 
     if bda_decorr < 1:
+        avg_kw = {
+            "uvw": uvw,
+            "chan_freq": freq,
+            "chan_width": chan_width,
+            "decorrelation": bda_decorr,
+            "min_nchan": freq.size,
+            "max_fov": max_field_of_view,
+        }
+        if nraw is None:
+            nraw = np.ones((*flag.shape[:2], 1), dtype=np.float64)
+        nraw = averaged_sample_counts(bda, nraw, flag, time, interval, ant1, ant2, **avg_kw).reshape(-1, nchan, 1)
         res = bda(
             time,
             interval,
             ant1,
             ant2,
-            uvw=uvw,
             flag=flag,
             weight_spectrum=weight,
             visibilities=data,
-            chan_freq=freq,
-            chan_width=chan_width,
-            decorrelation=bda_decorr,
-            min_nchan=freq.size,
-            max_fov=max_field_of_view,
+            **avg_kw,
         )
 
         offsets = res.offsets
@@ -563,6 +604,12 @@ def stokes_vis(
 
     flag = flag.any(axis=-1)
     mask = (~flag).astype(np.uint8)
+    if nraw is None:
+        nsamp = mask.astype(np.int64)
+    else:
+        # a fully flagged output bin sums all its inputs: it holds no unflagged sample
+        nsamp = np.where(mask, np.rint(nraw[..., 0]), 0).astype(np.int64)
+        del nraw
 
     # Effective frequency of this piece: the weight-weighted mean over the
     # channels that survive flagging (issue #296, wiki D28). freq_nominal is
@@ -687,13 +734,15 @@ def stokes_vis(
 
     # signs occording to wgridder conventions
     flip_u, flip_v, flip_w, _, _ = wgridder_conventions(0, 0)
-    # always gridded, so one scratch serves natural and robust weighting (#354);
-    # only the occupied cells are kept: the dense grid is freed inside (#365)
+    # always gridded, so one scratch serves natural and robust weighting (#354)
+    # and either density (#432): the counts and the weight sums share one scatter
+    # and one set of cells; only the occupied cells are kept (#365)
     counts_vars, wsum_offgrid = compute_sparse_counts(
         uvw,
         freq,
         mask,
         wgt_cf,
+        nsamp,
         counts_nx,
         counts_ny,
         counts_cell,

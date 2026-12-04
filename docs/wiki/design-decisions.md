@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-01T12:00:00Z
+timestamp: 2026-12-03T12:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -2714,6 +2714,84 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `src/pfb_imaging/cli/imager.py`, `src/pfb_imaging/cli/hci.py`,
   `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/core/hci.py`, `.github/workflows/ci.yml`;
   #404, #280, landmanbester/hip-cargo#132, landmanbester/hip-cargo#141.
+
+### D71 — Robust weighting counts samples by default, and the weight sums are a switch
+
+- **Context:** the Briggs density of a uv cell was the sum of its samples' natural weights,
+  stored as `COUNTS` although it was not a count. Weights were summed because counting the
+  visibilities left after BDA made robust images drastically more natural: BDA leaves fewer
+  samples at short spacings. L2 reweighting (#432) multiplies the natural weights by a
+  per-visibility factor in pass 2. A density built from the weights would then either be stale
+  or need recomputing after the factor, which needs a pass to compute the factor before the
+  counts reduction.
+- **Decision:** pass 1 records two quantities per cell in one scatter at the averaged uv
+  positions. The **counts** are the unflagged raw samples behind each averaged visibility,
+  carried through channel averaging and BDA. The **weight sums** are the natural weights. Both
+  are stored on one sparse index: `COUNTS_INDEX` (cells only), `COUNTS_VALUE` (int64) and
+  `WSUM_VALUE` `(corr, counts_cell)`. `--weight-density {counts,weights}` (default `counts`)
+  picks the **density** in the counts reduction, which writes `DENSITY (plane, u, v)`: one plane
+  for the counts, shared by every correlation, and one per correlation for the weight sums.
+  africanus' averagers do not return the count yet (ratt-ru/codex-africanus#364). Until they
+  do, `stokes2vis.averaged_sample_counts` averages an all-ones `weight_spectrum` with the same
+  flags: the averagers sum it over the unflagged inputs of each bin.
+- **Rationale:**
+  - Counts taken before averaging are unchanged by channel averaging and BDA, which fixes the
+    problem the weight sums were introduced for.
+  - The counts depend only on the flags, so the density is fixed for the life of a scratch, and
+    a reweighting of the natural weights never touches it. L2 reweighting therefore needs no
+    extra pass.
+  - Scattering at the averaged positions, not the raw ones, has four consequences:
+    - no averaged sample lands in a cell that received no raw sample, where `counts_to_weights`
+      would leave it at its natural weight (a large outlier under uniform weighting);
+    - the scatter runs over the averaged arrays, not the larger raw ones;
+    - `--weight-density weights` keeps the imaging weights of before this decision;
+    - the D65 prediction stays exact.
+  - Raw positions would also shift by many cells under `--chan-average`: 16 × 208 kHz at 8 km
+    spans about 88λ, against a cell of about 5.6λ.
+  - The density is chosen in pass 2 so one scratch serves both (as D66 does for natural and
+    robust weighting).
+  - `briggs_denominator` is unchanged: `ssq ∝ Σd/Σd²` makes `ssq·d` independent of the
+    density's scale.
+- **Consequences:**
+  - Uniform and Briggs weighting change meaning under the default. In the uniform limit a
+    cell's total imaging weight is the mean natural weight of its samples rather than 1, so
+    noisier cells get less. Every robust image changes at the same robustness, including the
+    robustness-0 test session fixture (`conftest.GT_IMAGER_KW`).
+  - `--weight-density weights` restores the previous imaging weights. The predicted
+    `freq_out` sums the same terms in a different order, so it can differ at rounding level.
+  - At constant raw weight the two densities give the same image: the imaging weights agree
+    exactly for robustness above -2, and differ only by that constant at uniform. The test MS
+    has constant weights and is imaged without averaging, so **no end-to-end test can see the
+    change of default**. Imaged at robustness 0 on it, `WEIGHT` and `DIRTY` are byte-identical
+    to `main` under either density, and `PSF` differs by 3e-15 of its peak, as `main` differs
+    from itself between runs (ducc's threaded accumulation). The difference is pinned by the
+    unit tests instead.
+  - Natural weighting is unaffected.
+  - `pfb hci` still builds its density from the weight sums and has no switch, so at the same
+    robustness `hci` and `imager` weight differently (a TODO at `stokes2im`'s
+    `_compute_counts` call).
+  - The counts include unflagged samples with zero weight, because they depend on the flags
+    alone. Weights zeroed without a flag therefore still enter the density, and through `ssq`
+    and the `filter_extreme_counts` median the weighting of every other cell.
+  - `SCRATCH_SCHEMA` 2, so older scratches are refused.
+  - The band nodes carry a `weight_density` attr under robust weighting.
+  - `COUNTS_VALUE` is an exception to D27.
+  - Pass 1 holds a dense int32 counts plane beside the weight-sum accumulators (0.9 GB at the
+    14872² production grid) and 16 bytes per visibility for the carried counts. With averaging
+    on, it makes one extra single-correlation, weights-only averaging call per averager.
+    `memplan.pass1_task_bytes` counts both; this is code-derived and has not been re-measured
+    with memray in production.
+  - Pass 2 holds one density plane under the default (`pass2_image_bytes(counts_planes=)`).
+  - `scripts/compare_wsclean.py` runs pfb with `--weight-density weights`, because wsclean's
+    density sums the weights.
+- **Source:** #432, ratt-ru/codex-africanus#364; `src/pfb_imaging/utils/weighting.py`
+  (`_accumulate_counts`, `compute_sparse_counts`, `write_group_counts`, `counts_to_weights`),
+  `src/pfb_imaging/utils/stokes2vis.py` (`averaged_sample_counts`),
+  `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/utils/memplan.py`;
+  `tests/test_weighting.py::test_counts_and_weight_sums_agree_at_constant_weight`,
+  `::test_compute_sparse_counts_equals_the_dense_grid_made_sparse`,
+  `::test_predicted_imaging_wsum_matches_the_applied_weights`,
+  `tests/test_stokes2vis.py::test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers`.
 
 ## Known debt
 
