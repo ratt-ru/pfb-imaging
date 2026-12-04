@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-03T12:00:00Z
+timestamp: 2026-12-04T12:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -771,6 +771,9 @@ update it (and this page's `last_verified_commit`) in the same session.
   **Still open (#302):** FITS cubes keep a linear `CRVAL3`/`CDELT3` and so cannot represent
   a non-uniform frequency axis; per-plane `FREQ%04d` cards (or `--fits-split-bands`) are a
   separate follow-up.
+  **Amended by D72:** under L2 reweighting a partition's `freq_out` adds the shift tau
+  causes to this frequency, and `BEAM` stays on the weights before tau, because the beam
+  is placed before the degrid that tau depends on.
 - **Source:** issue #296; `src/pfb_imaging/utils/stokes2vis.py` (`stokes_vis`);
   `src/pfb_imaging/core/imager.py` (`_concat_pieces`, `_grid_image`, `band_centres`);
   `src/pfb_imaging/utils/fits.py` (`dt2fits` sort key); commits 44bfbab, 090711e, 39cfb6c,
@@ -2372,6 +2375,9 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `freq_out` and `BEAM` follow the imaging basis (D28), so they
   differ slightly from earlier `.dt`s wherever a partition's pieces differ in flagging or
   beam.
+  **Amended by D72:** under L2 reweighting the checks compare the weights before tau, which
+  the prediction still describes exactly; the model is rendered at the prediction and the
+  band records it as `model_freq`.
 - **Source:** #365; `src/pfb_imaging/utils/weighting.py` (`briggs_denominator`,
   `piece_imaging_wsum`, `write_group_counts`); `src/pfb_imaging/core/imager.py`
   (`effective_frequency`, `_check_prediction`, `_grid_image`);
@@ -2792,6 +2798,86 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `::test_compute_sparse_counts_equals_the_dense_grid_made_sparse`,
   `::test_predicted_imaging_wsum_matches_the_applied_weights`,
   `tests/test_stokes2vis.py::test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers`.
+
+### D72 — L2 reweighting: a Student-t factor per visibility, against a noise scale per baseline-length bin
+
+- **Context:** the robust (L2) reweighting the retired `grid` worker did was lost with it
+  (#304, #432). Pass 2 already forms each partition's residual visibilities under
+  `--transfer-model-from` (D65), and since D71 the density of robust weighting does not
+  depend on the weights, so a reweighting of the natural weights can happen inside pass 2
+  with no extra pass and no change to the counts.
+- **Decision:** `--l2-reweight-dof ν` (requires `--transfer-model-from`, refused before Ray
+  otherwise) multiplies each visibility's imaging weight by
+  `τ = (ν + 2) / (ν + |r|² w_nat / s_b)`, per Stokes, before anything is gridded, so DIRTY,
+  PSF, RESIDUAL, WSUM and the stored WEIGHT all carry it and deconv needs no change.
+  - `r` is the residual against the transferred model, `w_nat` the natural weight from the
+    scratch, never a previous run's: the factor is not cumulative.
+  - `s_b` is the noise scale of the visibility's **baseline-length bin**: `--l2-nbins`
+    (32) log-spaced |uv| bins between the run's shortest and longest |uv| in wavelengths.
+    `s_b` and `τ` are iterated to the fixed point `s_b = Σ τ x / (2 N_b)`, the EM scale
+    update of a complex Student-t (tolerance 1e-3, 20 iterations, constants in
+    `utils/l2reweight.py`).
+  - `s_b` only normalises the outlier test. The weights are not divided by it, so `τ` is
+    relative to 1: at the fixed point it averages exactly 1 over each bin.
+  - **Smoothing (`--l2-smooth`, default on)** is a hybrid. A bin keeps its own scale when it
+    holds at least 1000 samples or differs from smoove's `kanterp` fit across bins by more
+    than 3 of its counting errors (`1/√N_b` in log scale); `kanterp` fills the rest. Without
+    smoothing, bins under 100 samples merge into a neighbour.
+  - `--l2-scale-per partition` (default) fits each partition alone. `image` pools every
+    partition of an output image: a first sweep inside the pass-2 task degrids every
+    `--l2-piece-stride`-th piece and keeps only per-bin histograms of `log10 x` (0.094 dex),
+    on which the same fixed point runs.
+  - Fallbacks: fewer than 3 bins with a positive scale give one scale per partition; an
+    exactly zero residual (or bin) keeps its weights; non-finite residuals take no part.
+- **Rationale:**
+  - Whitening with the weights the model was fit with was considered first, because natural
+    whitening down-weighted extended emission. But on pure noise it tapers: `E[x] ∝ 1/D`,
+    and a simulation gave mean τ 0.76 in the sparsest cells against 1.25 in the densest.
+    A scale per baseline-length bin gives τ ≈ 1 everywhere on noise, while a systematic
+    excess at short spacings (unmodelled diffuse emission) sets its own bin's scale instead
+    of being down-weighted. It is a discretised form of resolve's baseline-dependent noise
+    correction `σ = σ_th·α(|b|)` (Arras et al. 2021, arXiv:2008.11435, eq. 6), and needs
+    nothing from the run the model came from.
+  - Unlike resolve, the weights are not multiplied by `1/s_b`: that would down-weight the
+    short baselines systematically, which is what the scale is there to prevent.
+  - `kanterp` alone was rejected after review: its Student-t noise and MAD normalisation
+    treat an excess spanning a few bins as outlier bins and flatten it, giving those
+    baselines τ 0.40 (a 10× step over 4 bins) and 0.03 (a steep knee). The hybrid keeps
+    every bin's mean τ at 1.00 on those profiles and still halves the scale error of
+    sparse bins (median |log error| 0.09 against 0.20).
+  - Per Stokes, as the old `grid` worker and `hci` did; a joint factor from the summed
+    Stokes would let noise-dominated Q/U/V dilute it.
+- **Consequences:**
+  - The counts never see τ (D71): a down-weighted sample still counts towards the density.
+  - The model is rendered at the prediction (D65), before τ exists. The band records it as
+    `model_freq`; each partition's `freq_out` is D28's plus the shift τ causes to the
+    channel-weighted frequency of its imaging weights, and the band reduces those. With
+    τ ≡ 1 everything reduces to a run without L2. The D65 checks run on the weights before
+    τ. `BEAM` stays on the weights before τ (D28 amended).
+  - A whole bin inflated by RFI cannot be told from a real excess and is not down-weighted;
+    RFI on a minority of a bin's samples is, because the per-bin fixed point is itself
+    Student-t.
+  - With ν = 5, a few percent of purely Gaussian samples fall below τ = 0.5: the
+    Student-t's own tails.
+  - Each partition stores `L2_SCALE (corr, l2_bin)` (NaN where a Stokes was not
+    reweighted, at `--precision`) with the bin centres as `l2_bin`, and the attrs `l2_down`
+    (the fraction of samples below τ = 0.5; the weight kept is uninformative, since τ
+    averages 1) and `l2_edges`. Band attrs record the L2 options.
+  - `grid_partition` grids each Stokes' residual first, then DIRTY and the PSF; without L2
+    the products are bitwise unchanged. Under L2 it keeps the natural weights beside the
+    imaging weights (one weight-sized array). Memory estimates are a follow-up.
+  - `scan_ms` records `min_blength` and `min_freq` for the bin edges; a scratch written
+    before them starts the bins at one uv cell.
+  - `image` mode reads and degrids the image's data twice (less with a stride).
+  - smoove (`kanterp`) joins the `full` extra; `hip-cargo>=0.5.0`.
+  - `hci`'s own `--l2-reweight-dof` is unchanged and inconsistent with this (a TODO).
+- **Source:** #432, #304; `src/pfb_imaging/utils/l2reweight.py`,
+  `src/pfb_imaging/operators/gridder.py` (`grid_partition`, `l2_partition_histogram`),
+  `src/pfb_imaging/core/imager.py` (`_grid_image_body`, `_l2_image_scales`, `l2_config` use);
+  `tests/test_l2reweight.py`, `tests/test_imager_pass2.py::test_l2_reweighted_residual_matches_the_image_space_residual`,
+  `::test_l2_reweights_each_stokes_and_the_psf_sees_it`,
+  `tests/test_imager_transfer.py::test_l2_reweighting_suppresses_corrupted_visibilities`,
+  `::test_l2_refusals_before_ray`; landmanbester/smoove#5.
 
 ## Known debt
 

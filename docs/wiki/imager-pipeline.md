@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-03T12:00:00Z
-last_verified_commit: a499b1b
+timestamp: 2026-12-04T12:00:00Z
+last_verified_commit: ef7124d
 ---
 
 # MSv4 DataTree imager pipeline
@@ -253,6 +253,18 @@ without it.
    the partition before the next loads (memory-and-ray.md, "Pass 2 holds one partition at a
    time"). Each `(band, part)` is an independent zarr group path,
    so workers write concurrently without contention.
+
+   **L2 reweighting** (`--l2-reweight-dof`, needs `--transfer-model-from`; D72) happens inside
+   `grid_partition`, per Stokes: once the Briggs weights are formed it degrids the model,
+   fits a noise scale per baseline-length bin to the residuals against the natural weights
+   it keeps aside (`utils/l2reweight.fit_scales`), multiplies that Stokes' imaging weights by
+   the L2 factor and grids its residual; DIRTY and the PSF are gridded afterwards with the
+   final weights. Under `--l2-scale-per image` a first sweep over the image's partitions
+   (every `--l2-piece-stride`-th piece) pools the residuals as per-bin histograms
+   (`_l2_image_scales`), and the main loop applies those scales. The D65 checks compare the
+   weights before the factor; the band records the model's render frequency as `model_freq`
+   and its `freq_out` adds the factor's shift. Partitions store `L2_SCALE (corr, l2_bin)`
+   and the attrs `l2_down` and `l2_edges`.
 
 **How many tasks run at once** is decided per pass from `--ncpu` and `--mem-limit` (D68). Pass
 1 runs 2 threads per task and `ncpu // 2` tasks. Pass 2 runs as many images at once as the
