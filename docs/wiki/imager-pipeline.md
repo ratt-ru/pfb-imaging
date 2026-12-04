@@ -3,7 +3,7 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-04T12:00:00Z
+timestamp: 2026-12-04T18:00:00Z
 last_verified_commit: 6361a88
 ---
 
@@ -78,8 +78,8 @@ child with its own `BEAM`.
 **Every float array above carries the requested `--precision`** — f4/c4 for `single`,
 f8/c8 for `double` — in both the `.dt` and the `.scratch`. The only exceptions are `UVW`
 and `FREQ` (always f8: ducc takes those as double whatever the vis precision), `MASK`
-(u1) and the scratch's `COUNTS_INDEX`/`COUNTS_VALUE` (i8: cell indices and the sample
-counts there, integers rather than data, D71). This is an invariant ducc enforces, not a memory optimisation: see design-decisions
+(u1) and the scratch's `COUNTS_INDEX`/`COUNTS_VALUE`/`UVLEN_HIST` (i8: cell indices and the
+sample and visibility counts, integers rather than data, D71, D72). This is an invariant ducc enforces, not a memory optimisation: see design-decisions
 D27. Pinned by `tests/test_imager_precision.py`.
 
 ## Product selection
@@ -257,7 +257,9 @@ without it.
    **L2 reweighting** (`--l2-reweight-dof`, needs `--transfer-model-from`; D72) happens inside
    `grid_partition`, per Stokes: once the Briggs weights are formed it degrids the model,
    fits a noise scale per baseline-length bin to the residuals against the natural weights
-   it keeps aside (`utils/l2reweight.fit_scales`), multiplies that Stokes' imaging weights by
+   it keeps aside (`utils/l2reweight.fit_scales`). The bins hold equal numbers of
+   visibilities; the driver places their edges per fit (`meta["l2_edges"]`) from the
+   `UVLEN_HIST` every pass-1 piece records. It then multiplies that Stokes' imaging weights by
    the L2 factor and grids its residual; DIRTY and the PSF are gridded afterwards with the
    final weights. Under `--l2-scale-per image` a first sweep over the image's partitions
    (every `--l2-piece-stride`-th piece) pools the residuals as per-bin histograms

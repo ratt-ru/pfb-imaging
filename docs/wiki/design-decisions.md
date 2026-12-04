@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-04T12:00:00Z
+timestamp: 2026-12-04T18:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -2800,7 +2800,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `::test_predicted_imaging_wsum_matches_the_applied_weights`,
   `tests/test_stokes2vis.py::test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers`.
 
-### D72 — L2 reweighting: a Student-t factor per visibility, against a noise scale per baseline-length bin
+### D72 — L2 reweighting: a Student-t factor per visibility, against a noise scale per equal-count baseline-length bin
 
 - **Context:** the robust (L2) reweighting the retired `grid` worker did was lost with it
   (#304, #432). Pass 2 already forms each partition's residual visibilities under
@@ -2813,24 +2813,24 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   PSF, RESIDUAL, WSUM and the stored WEIGHT all carry it and deconv needs no change.
   - `r` is the residual against the transferred model, `w_nat` the natural weight from the
     scratch, never a previous run's: the factor is not cumulative.
-  - `s_b` is the noise scale of the visibility's **baseline-length bin**: `--l2-nbins`
-    (32) log-spaced |uv| bins between the run's shortest and longest |uv| in wavelengths.
+  - `s_b` is the noise scale of the visibility's **baseline-length bin**. The bins hold equal
+    numbers of visibilities: at most `--l2-nbins` (32) of them, each with at least 1000
+    (`L2_MIN_SAMPLES`; the sd of a bin's log-scale is about `1/√N`, 3%). Pass 1 records each
+    piece's unflagged visibilities over a fixed log-|uv| grid (`UVLEN_HIST`, 4096 bins from 1
+    to 1e8 wavelengths, so it depends on no run setting), and the driver sums them per fit
+    and places the edges at equal steps of the cumulative count (`l2reweight.l2_edges`).
     `s_b` and `τ` are iterated to the fixed point `s_b = Σ τ x / (2 N_b)`, the EM scale
     update of a complex Student-t (tolerance 1e-3, 20 iterations, constants in
     `utils/l2reweight.py`).
   - `s_b` only normalises the outlier test. The weights are not divided by it, so `τ` is
     relative to 1: at the fixed point it averages exactly 1 over each bin.
-  - **Smoothing (`--l2-smooth`, default on)** is a hybrid. A bin keeps its own scale when it
-    holds at least 1000 samples or differs from smoove's `kanterp` fit across bins by more
-    than 3 of its counting errors (`1/√N_b` in log scale); `kanterp` fills the rest. Without
-    smoothing, bins under 100 samples merge into a neighbour.
   - `--l2-scale-per partition` (default) fits each partition alone. `image` pools every
-    partition of an output image: a first sweep inside the pass-2 task degrids every
+    partition of an output image, on edges placed from the whole image (needing
+    `stride × 1000` visibilities a bin): a first sweep inside the pass-2 task degrids every
     `--l2-piece-stride`-th piece and keeps only per-bin histograms of `log10 x` (0.094 dex),
     on which the same fixed point runs.
-  - Fallbacks: fewer than 3 bins with a positive scale give one scale for the whole fit (a
-    partition, or the image in `image` mode); an exactly zero residual (or bin) keeps its
-    weights; non-finite residuals take no part.
+  - Fallbacks: a fit with fewer than 1000 visibilities has one bin; an exactly zero residual
+    (or bin) keeps its weights; non-finite residuals take no part.
 - **Rationale:**
   - Whitening with the weights the model was fit with was considered first, because natural
     whitening down-weighted extended emission. But on pure noise it tapers: `E[x] ∝ 1/D`,
@@ -2842,11 +2842,26 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     nothing from the run the model came from.
   - Unlike resolve, the weights are not multiplied by `1/s_b`: that would down-weight the
     short baselines systematically, which is what the scale is there to prevent.
-  - `kanterp` alone was rejected after review: its Student-t noise and MAD normalisation
-    treat an excess spanning a few bins as outlier bins and flatten it, giving those
-    baselines τ 0.40 (a 10× step over 4 bins) and 0.03 (a steep knee). The hybrid keeps
-    every bin's mean τ at 1.00 on those profiles and still halves the scale error of
-    sparse bins (median |log error| 0.09 against 0.20).
+  - **Equal-count bins rather than fixed log-spaced bins with smoothing.** Fixed bins over the
+    run's |uv| range leave some bins with few visibilities, whose scales are noisy; worst, a
+    bin of one or two samples takes its scale from its own outlier and can never down-weight
+    it. Smoothing the scales across bins was tried and dropped (#438 review history):
+    - smoove's `kanterp` alone treats a short-spacing excess spanning a few bins as outlier
+      bins and flattens it, giving those baselines mean τ 0.40 (a 10× step over 4 bins) and
+      0.03 (a steep knee);
+    - a hybrid (a bin's own scale where well measured or contradicting the fit, `kanterp`
+      elsewhere) avoided that, but still tapered sparse partitions (worst bin mean τ off by
+      0.13–0.16) and bought only ~3 points of recall on moderate outliers;
+    - a median clip of the scales, the analogue of `filter_extreme_counts` on scales, removes
+      exactly the short-spacing excess the scale protects (0.89 at a dense knee).
+    Equal-count bins remove the problem at its source: every bin's scale is measured to about
+    the same precision, and at its own fixed point every bin's mean τ is 1 by construction.
+    They also put the resolution where the visibilities are, which on MeerKAT is the short
+    spacings where an excess lives. `filter_extreme_counts` is no help here: it floors the 2-D
+    Briggs density, which τ never sees.
+  - The edges are placed by the driver from pass 1's visibility counts (as the counts
+    reduction is), not from the counts themselves: the counts are raw samples, and a bin's
+    precision depends on its averaged visibilities, which BDA makes fewer at short spacings.
   - Per Stokes, as the old `grid` worker and `hci` did; a joint factor from the summed
     Stokes would let noise-dominated Q/U/V dilute it.
 - **Consequences:**
@@ -2864,16 +2879,18 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - With ν = 5, a few percent of purely Gaussian samples fall below τ = 0.5: the
     Student-t's own tails.
   - Each partition stores `L2_SCALE (corr, l2_bin)` (at `--precision`; NaN where a bin's
-    samples kept their weights: empty, zero residual, or a Stokes not reweighted) with the bin centres as `l2_bin`, and the attrs `l2_down`
-    (the fraction of samples below τ = 0.5; the weight kept is uninformative, since τ
-    averages 1) and `l2_edges`. Band attrs record the L2 options.
+    samples kept their weights: zero residual, or a Stokes not reweighted) with its own bin
+    centres as `l2_bin` (wavelengths), and the attrs `l2_down` (the fraction of samples below
+    τ = 0.5; the weight kept is uninformative, since τ averages 1) and `l2_edges`
+    (wavelengths). Band attrs record the L2 options.
   - `grid_partition` grids each Stokes' residual first, then DIRTY and the PSF; without L2
     the products are bitwise unchanged. Under L2 it keeps the natural weights beside the
     imaging weights (one weight-sized array). Memory estimates are a follow-up.
-  - `scan_ms` records `min_blength` and `min_freq` for the bin edges; a scratch written
-    before them starts the bins at one uv cell.
+  - Pass 1 writes `UVLEN_HIST (uvlen_bin,)` int64 per piece (32 KB; an exception to D27),
+    computed whatever the options so one scratch serves any L2 setting: `SCRATCH_SCHEMA` 3.
+    The driver reads it only under L2.
   - `image` mode reads and degrids the image's data twice (less with a stride).
-  - smoove (`kanterp`) joins the `full` extra; `hip-cargo>=0.5.0`.
+  - `hip-cargo>=0.5.0`, so the lock has one hip-cargo for every Python.
   - `hci`'s own `--l2-reweight-dof` is unchanged and inconsistent with this (a TODO).
 - **Source:** #432, #304; `src/pfb_imaging/utils/l2reweight.py`,
   `src/pfb_imaging/operators/gridder.py` (`grid_partition`, `l2_partition_histogram`),
@@ -2881,7 +2898,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `tests/test_l2reweight.py`, `tests/test_imager_pass2.py::test_l2_reweighted_residual_matches_the_image_space_residual`,
   `::test_l2_reweights_each_stokes_and_the_psf_sees_it`,
   `tests/test_imager_transfer.py::test_l2_reweighting_suppresses_corrupted_visibilities`,
-  `::test_l2_refusals_before_ray`; landmanbester/smoove#5.
+  `::test_l2_refusals_before_ray`.
 
 ## Known debt
 

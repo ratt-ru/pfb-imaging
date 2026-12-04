@@ -3,7 +3,7 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-04T12:00:00Z
+timestamp: 2026-12-04T18:00:00Z
 last_verified_commit: 6361a88
 ---
 
@@ -59,8 +59,8 @@ whichever the run chooses.
 _Avoid_: counts grid (that is the uv grid the density lives on), weight grid
 
 **Baseline-length bin**:
-One of the log-spaced intervals of |uv|, in wavelengths, between a run's shortest and longest
-baseline, inside which L2 reweighting measures one noise scale.
+An interval of |uv|, in wavelengths, inside which L2 reweighting measures one noise scale. A
+fit's bins hold about equal numbers of visibilities.
 _Avoid_: uv bin (a uv cell is two-dimensional), annulus
 
 **Noise scale**:
