@@ -2816,9 +2816,13 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - `s_b` is the noise scale of the visibility's **baseline-length bin**. The bins hold equal
     numbers of visibilities: at most `--l2-nbins` (32) of them, each with at least 1000
     (`L2_MIN_SAMPLES`; the sd of a bin's log-scale is about `1/√N`, 3%). Pass 1 records each
-    piece's unflagged visibilities over a fixed log-|uv| grid (`UVLEN_HIST`, 4096 bins from 1
-    to 1e8 wavelengths, so it depends on no run setting), and the driver sums them per fit
-    and places the edges at equal steps of the cumulative count (`l2reweight.l2_edges`).
+    piece's visibilities the fit will use (unflagged, some weight) over a fixed log-|uv| grid
+    (`UVLEN_HIST`, 4096 bins from 1 to 1e8 wavelengths, so it depends on no run setting).
+    The driver sums them per fit (`core/imager.fit_l2_edges`) and cuts at the grid edges
+    nearest equal steps of the cumulative count, starting from
+    `min(--l2-nbins, N // 1000)` bins and recutting with one fewer while the grid's
+    granularity leaves any bin short (`l2reweight.l2_edges`): usually the ideal number of
+    bins, at most one fewer, with counts within a few percent.
     `s_b` and `τ` are iterated to the fixed point `s_b = Σ τ x / (2 N_b)`, the EM scale
     update of a complex Student-t (tolerance 1e-3, 20 iterations, constants in
     `utils/l2reweight.py`).
@@ -2831,6 +2835,12 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     on which the same fixed point runs.
   - Fallbacks: a fit with fewer than 1000 visibilities has one bin; an exactly zero residual
     (or bin) keeps its weights; non-finite residuals take no part.
+  - The cost of coarse bins is a taper *inside* a bin where the scale varies across it. At its
+    own fixed point every bin's mean τ is 1 exactly (`Σ τ = N_b`), so only a finer
+    measurement shows it. Over |uv| deciles, with a steep short-spacing profile, the worst
+    |mean τ − 1| is about 0.3 for a fit of 3200 visibilities (3 bins), 0.04–0.07 at 8000 and
+    0.01 at 32 000 (32 bins). Small partitions therefore taper where the scale changes fast;
+    that is the price of measuring each scale to 3%.
 - **Rationale:**
   - Whitening with the weights the model was fit with was considered first, because natural
     whitening down-weighted extended emission. But on pure noise it tapers: `E[x] ∝ 1/D`,
@@ -2850,18 +2860,18 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
       bins and flattens it, giving those baselines mean τ 0.40 (a 10× step over 4 bins) and
       0.03 (a steep knee);
     - a hybrid (a bin's own scale where well measured or contradicting the fit, `kanterp`
-      elsewhere) avoided that, but still tapered sparse partitions (worst bin mean τ off by
-      0.13–0.16) and bought only ~3 points of recall on moderate outliers;
+      elsewhere) avoided that, but took a smoother, an extra dependency and four thresholds
+      to buy ~3 points of recall on moderate outliers in sparse partitions;
     - a median clip of the scales, the analogue of `filter_extreme_counts` on scales, removes
       exactly the short-spacing excess the scale protects (0.89 at a dense knee).
     Equal-count bins remove the problem at its source: every bin's scale is measured to about
-    the same precision, and at its own fixed point every bin's mean τ is 1 by construction.
+    the same precision, and no bin is small enough for an outlier to set its own scale.
     They also put the resolution where the visibilities are, which on MeerKAT is the short
     spacings where an excess lives. `filter_extreme_counts` is no help here: it floors the 2-D
     Briggs density, which τ never sees.
-  - The edges are placed by the driver from pass 1's visibility counts (as the counts
-    reduction is), not from the counts themselves: the counts are raw samples, and a bin's
-    precision depends on its averaged visibilities, which BDA makes fewer at short spacings.
+  - The edges come from a histogram of the averaged visibilities, not from the counts grid
+    (D71): the counts are raw samples, and a bin's precision depends on how many averaged
+    visibilities it holds, which BDA makes fewer at short spacings.
   - Per Stokes, as the old `grid` worker and `hci` did; a joint factor from the summed
     Stokes would let noise-dominated Q/U/V dilute it.
 - **Consequences:**
@@ -2879,7 +2889,9 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - With ν = 5, a few percent of purely Gaussian samples fall below τ = 0.5: the
     Student-t's own tails.
   - Each partition stores `L2_SCALE (corr, l2_bin)` (at `--precision`; NaN where a bin's
-    samples kept their weights: zero residual, or a Stokes not reweighted) with its own bin
+    samples kept their weights: empty (possible in `image` mode with a stride, or when all
+    of a bin's samples have zero weight in that Stokes), zero residual, or a Stokes not
+    reweighted) with its own bin
     centres as `l2_bin` (wavelengths), and the attrs `l2_down` (the fraction of samples below
     τ = 0.5; the weight kept is uninformative, since τ averages 1) and `l2_edges`
     (wavelengths). Band attrs record the L2 options.

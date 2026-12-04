@@ -117,11 +117,11 @@ def uvlen_hist(uvw: np.ndarray, freq: np.ndarray, mask: np.ndarray) -> np.ndarra
 def l2_edges(hist: np.ndarray, nbins: int, min_samples: int = L2_MIN_SAMPLES) -> np.ndarray:
     """Log-|uv| edges of at most ``nbins`` bins holding about equal numbers of visibilities.
 
-    The edges fall on the fixed grid's edges at equal steps of the cumulative
-    count, with ``min(nbins, N // min_samples)`` bins (at least one); a bin left
-    short by the grid's granularity is merged into its neighbour. The outer
-    edges are the occupied grid's ends; visibilities beyond them go to the end
-    bins.
+    Cuts fall on the fixed grid's edges at equal steps of the cumulative count.
+    Start from ``min(nbins, N // min_samples)`` bins (at least one); while the
+    grid's granularity leaves any bin short of ``min_samples``, recut with one
+    bin fewer. The outer edges are the occupied grid's ends; visibilities
+    beyond them go to the end bins.
 
     Args:
         hist: ``(UVLEN_NBIN,)`` visibility counts (``uvlen_hist``, summed over the fit's pieces).
@@ -136,25 +136,24 @@ def l2_edges(hist: np.ndarray, nbins: int, min_samples: int = L2_MIN_SAMPLES) ->
     if occupied.size == 0:
         return np.array([UVLEN_LOG_LO, UVLEN_LOG_HI])
     lo, hi = occupied[0], occupied[-1] + 1
-    cum = np.cumsum(hist[lo:hi])
-    total = int(cum[-1])
-    nb = max(1, min(nbins, total // min_samples))
-    # grid edges at the targets j * total / nb, then any bin still short merged away
-    cuts = np.unique(np.searchsorted(cum, total * np.arange(1, nb) / nb, side="left") + 1)
-    bounds = [0, *(int(c) for c in cuts if 0 < c < hi - lo), hi - lo]
-    counts = np.diff(np.concatenate([[0], cum])[bounds])
-    while len(bounds) > 2 and counts.min() < min_samples:
-        k = int(np.argmin(counts))
-        # drop the boundary shared with the smaller neighbour
-        if k == 0:
-            drop = 1
-        elif k == counts.size - 1:
-            drop = k
-        else:
-            drop = k if counts[k - 1] <= counts[k + 1] else k + 1
-        del bounds[drop]
-        counts = np.diff(np.concatenate([[0], cum])[bounds])
-    return UVLEN_LOG_LO + dlog * (lo + np.asarray(bounds, dtype=np.float64))
+    cum0 = np.concatenate([[0], np.cumsum(hist[lo:hi])])
+    total = int(cum0[-1])
+    for nb in range(max(1, min(nbins, total // min_samples)), 0, -1):
+        # the fine edge nearest each target j * total / nb
+        targets = total * np.arange(1, nb) / nb
+        cuts = np.searchsorted(cum0, targets)
+        cuts = np.where(
+            (cuts > 0)
+            & (np.abs(cum0[np.maximum(cuts - 1, 0)] - targets) < np.abs(cum0[np.minimum(cuts, hi - lo)] - targets)),
+            cuts - 1,
+            cuts,
+        )
+        bounds = np.unique(np.concatenate([[0], cuts, [hi - lo]]))
+        if bounds.size == nb + 1 and np.diff(cum0[bounds]).min() >= min_samples:
+            break
+    else:
+        bounds = np.array([0, hi - lo])
+    return UVLEN_LOG_LO + dlog * (lo + bounds.astype(np.float64))
 
 
 @njit(nogil=True, cache=True)

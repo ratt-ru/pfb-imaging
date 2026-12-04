@@ -4,7 +4,7 @@ title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
 timestamp: 2026-12-04T18:00:00Z
-last_verified_commit: 6361a88
+last_verified_commit: e10ee8e
 ---
 
 # Domain glossary

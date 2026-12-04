@@ -86,22 +86,37 @@ def test_uvlen_hist_counts_every_unflagged_visibility():
     assert np.abs(hist - ref).sum() <= 2
 
 
-@pmp("nrow, nbins", [(4000, 32), (4000, 500), (300, 32), (100, 32)])
-def test_l2_edges_hold_equal_counts_of_at_least_the_minimum(nrow, nbins):
-    """At most nbins bins, each with >= L2_MIN_SAMPLES visibilities where there are enough."""
+@pmp("nrow", [100, 400, 1000, 2000, 4000, 20000])
+def test_l2_edges_hold_equal_counts_of_at_least_the_minimum(nrow):
+    """About min(nbins, N // L2_MIN_SAMPLES) bins of nearly equal counts, none short.
+
+    The fixed grid's granularity can cost one bin; recutting rather than merging
+    keeps the rest equal.
+    """
     rng, uvw, freq = _tracks(nrow, 8, 2)
     mask = (rng.random((nrow, 8)) > 0.1).astype(np.uint8)
-    edges = l2_edges(uvlen_hist(uvw, freq, mask), nbins)
+    edges = l2_edges(uvlen_hist(uvw, freq, mask), 32)
     assert np.all(np.diff(edges) > 0)
     bins = sample_bins(uvw, freq, mask, edges)
     cnt = np.bincount(bins[bins >= 0], minlength=edges.size - 1)
     total = int(mask.sum())
-    assert edges.size - 1 == max(1, min(nbins, total // L2_MIN_SAMPLES)) or cnt.min() >= L2_MIN_SAMPLES
-    assert edges.size - 1 <= nbins and cnt.sum() == total
+    ideal = max(1, min(32, total // L2_MIN_SAMPLES))
+    assert cnt.sum() == total
+    assert ideal - 1 <= edges.size - 1 <= ideal and edges.size >= 2
     if total >= L2_MIN_SAMPLES:
         assert cnt.min() >= L2_MIN_SAMPLES
-        # about equal where the fine grid allows
-        assert cnt.max() < 3 * cnt.min()
+        assert cnt.max() <= 1.1 * cnt.min()
+
+
+def test_l2_edges_with_dense_fine_bins_recut_rather_than_merge():
+    """A spike holding most samples cannot be split; the other bins stay equal around it."""
+    hist = np.zeros(UVLEN_NBIN, np.int64)
+    hist[1000:1100] = 100  # 10 000 spread evenly
+    hist[1200] = 20_000  # one fine bin
+    edges = l2_edges(hist, 32)
+    fine = np.rint((edges - UVLEN_LOG_LO) / ((UVLEN_LOG_HI - UVLEN_LOG_LO) / UVLEN_NBIN)).astype(int)
+    cnt = np.add.reduceat(hist, fine[:-1])[: edges.size - 1]
+    assert cnt.sum() == hist.sum() and cnt.min() >= L2_MIN_SAMPLES and edges.size - 1 <= 30
 
 
 def test_l2_edges_of_nothing_or_too_little_is_one_bin():
@@ -114,15 +129,21 @@ def test_l2_edges_of_nothing_or_too_little_is_one_bin():
 
 @pmp("profile", list(PROFILES))
 def test_gaussian_residuals_are_not_tapered(profile):
-    """Whatever the noise scale does with baseline length, Gaussian data keep tau ~ 1 in every bin.
+    """Whatever the noise scale does with baseline length, Gaussian data keep tau ~ 1 along |uv|.
 
-    The scale only normalises the outlier test; a reweighting that tapered a
-    stretch of baselines would down-weight the scales the fit cares least about.
+    Measured over |uv| deciles, not over the bins: at a bin's fixed point its
+    mean tau is 1 by construction, so a taper can only hide inside a bin,
+    where the scale varies across it. With 32 bins of 1000 that stays small;
+    a small fit's few wide bins taper more (D72).
     """
     edges, bins, wnat, r, _ = _data(PROFILES[profile])
     tau, _, _ = _tau(edges, bins, wnat, r)
-    for b in range(edges.size - 1):
-        assert tau[bins == b].mean() == pytest.approx(1.0, abs=0.02), (b, tau[bins == b].mean())
+    rng, uvw, freq = _tracks(4000, 8, 0)
+    luv = np.broadcast_to(np.log(np.hypot(uvw[:, 0], uvw[:, 1]))[:, None] + np.log(freq)[None], tau.shape)
+    dec = np.quantile(luv, np.linspace(0, 1, 11))
+    for lo, hi in zip(dec[:-1], dec[1:]):
+        sel = (luv >= lo) & (luv <= hi)
+        assert tau[sel].mean() == pytest.approx(1.0, abs=0.03), (lo, tau[sel].mean())
 
 
 def test_outliers_get_the_irls_weight():
@@ -215,3 +236,24 @@ def test_sample_bins_follows_the_edges_and_skips_masked():
 def test_l2_config_refuses(kw, match):
     with pytest.raises(ValueError, match=match):
         l2_config(**(dict(dof=DOF, nbins=8) | kw))
+
+
+def test_fit_l2_edges_per_partition_and_per_image():
+    """Per partition each fit has its own edges; per image they are shared and need stride x the minimum."""
+    from pfb_imaging.core.imager import fit_l2_edges
+
+    def hist(n, at):
+        h = np.zeros(UVLEN_NBIN, np.int64)
+        h[at : at + 100] = n // 100
+        return h
+
+    nodes = [{("a",): hist(20_000, 1000), ("b",): hist(3_000, 2000)}, {("a",): hist(20_000, 1000)}]
+    per_part = fit_l2_edges(nodes, l2_config(DOF, 32))
+    assert set(per_part) == {("a",), ("b",)}
+    # partition a sums its two nodes: 40 bins' worth capped at 32; b holds 3, less one
+    # when 30 a fine bin cannot make three of 1000
+    assert per_part[("a",)].size - 1 == 32 and per_part[("b",)].size - 1 in (2, 3)
+    per_image = fit_l2_edges(nodes, l2_config(DOF, 32, "image", piece_stride=4))
+    assert per_image[("a",)] is per_image[("b",)]
+    # 43 000 visibilities at 4000 a bin
+    assert per_image[("a",)].size - 1 in (9, 10)

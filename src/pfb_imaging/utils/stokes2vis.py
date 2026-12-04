@@ -764,9 +764,9 @@ def stokes_vis(
         data_vars["BEAM_SMALL"] = (("corr", "m_beam", "l_beam"), beam_small.astype(real_type))
     data_vars.update(counts_vars)
     del counts_vars
-    # unflagged visibilities over a fixed log-|uv| grid: the driver places the L2
-    # reweighting's equal-count bins from these (#432, D72); a few KB per piece
-    data_vars["UVLEN_HIST"] = (("uvlen_bin",), uvlen_hist(uvw, freq, mask))
+    # visibilities the L2 fit will use (unflagged, some weight) over a fixed
+    # log-|uv| grid: the driver places the equal-count bins from these (#432, D72)
+    data_vars["UVLEN_HIST"] = (("uvlen_bin",), uvlen_hist(uvw, freq, mask * (wgt_cf > 0).any(axis=0)))
 
     coords = {
         "chan": (("chan",), freq),

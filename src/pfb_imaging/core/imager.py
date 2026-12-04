@@ -509,6 +509,32 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
     return [fit_scales(hist_sums(hist[c], xsum[c], l2.dof), nbins) for c in range(hist.shape[0])]
 
 
+def fit_l2_edges(node_hists: list[dict], l2) -> dict:
+    """Equal-count baseline-length bin edges for every L2 fit of one output image (D72).
+
+    Each partition gets its own edges; under ``scale_per="image"`` every
+    partition shares the image's, placed from all of them and needing
+    ``piece_stride`` times the visibilities a bin, since the first sweep sees
+    every stride-th piece.
+
+    Args:
+        node_hists: Per scratch node of the image, partition key -> its summed
+            ``UVLEN_HIST``.
+        l2: ``l2reweight.L2Config``.
+
+    Returns:
+        Partition key -> edges in natural log |uv| (``l2reweight.l2_edges``).
+    """
+    hists = {}
+    for nh in node_hists:
+        for key, h in nh.items():
+            hists[key] = hists.get(key, 0) + h
+    if l2.scale_per == "image":
+        edges = l2_edges(sum(hists.values()), l2.nbins, L2_MIN_SAMPLES * l2.piece_stride)
+        return dict.fromkeys(hists, edges)
+    return {key: l2_edges(h, l2.nbins) for key, h in hists.items()}
+
+
 @ray.remote
 def _grid_image(*args, **kwargs):
     """Ray entry point for :func:`_grid_image_body` (opt-in profiling, see memprof)."""
@@ -2143,7 +2169,8 @@ def imager(
     # computed below before pass 2; scratch node -> its piece paths
     piece_info = {}
     piece_mem = {}
-    piece_uvhist = {}
+    # scratch node -> partition key -> summed UVLEN_HIST, under L2 (D72)
+    node_uvhist = {}
     node_pieces = {}
     for name in scratch_dt.children:
         if not name.startswith("band"):
@@ -2166,8 +2193,10 @@ def imager(
                 int(ds.drop_vars(SCRATCH_ONLY_VARS, errors="ignore").nbytes),
             )
             if l2 is not None:
-                # a few KB per piece: the L2 bins are placed from these (D72)
-                piece_uvhist[f"{name}/{c}"] = ds.UVLEN_HIST.values
+                # summed per partition as they are read: 32 KB each, one at a time
+                hists = node_uvhist.setdefault(name, {})
+                key = piece_mem[f"{name}/{c}"][0]
+                hists[key] = hists.get(key, 0) + ds.UVLEN_HIST.values
             node_pieces.setdefault(name, []).append(f"{name}/{c}")
         node_info[name] = {
             "bandid": bandid,
@@ -2251,23 +2280,12 @@ def imager(
             [(w, piece_info[p][1]) for p, w in pieces.items()], band_centres[meta["bandid"]]
         )
     if l2 is not None:
-        # equal-count baseline-length bins per fit: each partition's own, or the
-        # image's under --l2-scale-per image, where the first sweep sees every
-        # stride-th piece and so needs stride times the visibilities (D72)
         nbins_used = []
         for _, src_names, meta in work:
-            hists = {}
-            for p in (p for sn in src_names for p in node_pieces[sn]):
-                key = piece_mem[p][0]
-                hists[key] = hists.get(key, 0) + piece_uvhist[p]
-            if l2.scale_per == "image":
-                edges = l2_edges(sum(hists.values()), l2.nbins, L2_MIN_SAMPLES * l2.piece_stride)
-                meta["l2_edges"] = {key: edges for key in hists}
-            else:
-                meta["l2_edges"] = {key: l2_edges(h, l2.nbins) for key, h in hists.items()}
+            meta["l2_edges"] = fit_l2_edges([node_uvhist[sn] for sn in src_names], l2)
             nbins_used += [e.size - 1 for e in meta["l2_edges"].values()]
         log.info(f"L2 bins per fit: {min(nbins_used)} to {max(nbins_used)}")
-        del piece_uvhist
+        del node_uvhist
     if transfer_model_from is not None:
         msg = transfer_coverage_warning([meta["freq_out"] for _, _, meta in work], transfer_coverage)
         if msg is not None:
