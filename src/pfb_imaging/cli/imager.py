@@ -462,17 +462,11 @@ def imager(
     l2_nbins: Annotated[
         int,
         typer.Option(
-            help="Number of log-spaced baseline-length bins, each with its own residual noise scale.",
+            help="Most baseline-length bins, each with its own residual noise scale. "
+            "The bins hold equal numbers of visibilities, at least 1000 each, so a small partition gets fewer.",
             rich_help_panel="L2 Reweight",
         ),
     ] = 32,
-    l2_smooth: Annotated[
-        bool,
-        typer.Option(
-            help="Fill sparsely sampled bins from a robust fit of the noise scale across baseline length.",
-            rich_help_panel="L2 Reweight",
-        ),
-    ] = True,
     l2_scale_per: Annotated[
         Literal["partition", "image"],
         typer.Option(
@@ -659,7 +653,6 @@ def imager(
         npix_super=npix_super,
         l2_reweight_dof=l2_reweight_dof,
         l2_nbins=l2_nbins,
-        l2_smooth=l2_smooth,
         l2_scale_per=l2_scale_per,
         l2_piece_stride=l2_piece_stride,
         epsilon=epsilon,

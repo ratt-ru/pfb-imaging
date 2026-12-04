@@ -532,7 +532,7 @@ def test_l2_reweighted_residual_matches_the_image_space_residual(robustness):
     partition reproduces the vis-space RESIDUAL. The partition's frequency is
     its reweighted weights' own.
     """
-    from pfb_imaging.utils.l2reweight import l2_config
+    from pfb_imaging.utils.l2reweight import l2_config, l2_edges, uvlen_hist
 
     rng = np.random.default_rng(3)
     nx = ny = 32
@@ -574,10 +574,10 @@ def test_l2_reweighted_residual_matches_the_image_space_residual(robustness):
     nx_pad = ny_pad = 64
     counts = _compute_counts(uvw, freq, mask, wgt, nx_pad, ny_pad, cell, cell, wgt.dtype, usign=-1.0, vsign=1.0)
     kw = dict(robustness=robustness, counts_nx=nx_pad, counts_ny=ny_pad, **geom)
-    uv = np.hypot(uvw[:, 0], uvw[:, 1])
-    l2 = l2_config(5.0, uv.min() * freq[0] / 3e8, uv.max() * freq[-1] / 3e8, 8)
+    l2 = l2_config(5.0, 8)
+    edges = l2_edges(uvlen_hist(uvw, freq, mask), l2.nbins)
 
-    out = grid_partition(part, counts, model=model, l2=l2, **kw)
+    out = grid_partition(part, counts, model=model, l2=l2, l2_edges=edges, **kw)
     plain = grid_partition(part, counts, model=model, **kw)
 
     tau = out["WEIGHT"] / plain["WEIGHT"]
@@ -613,7 +613,7 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
     identically 1 (a huge dof) the weights, the wsum and the frequency are the
     plain run's.
     """
-    from pfb_imaging.utils.l2reweight import l2_config
+    from pfb_imaging.utils.l2reweight import l2_config, l2_edges, uvlen_hist
 
     rng = np.random.default_rng(5)
     nx = ny = 32
@@ -642,11 +642,11 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
     )
     model = np.zeros((2, ny, nx), dtype)
     kw = dict(nx=nx, ny=ny, nx_psf=2 * nx, ny_psf=2 * ny, cell_rad=cell, epsilon=1e-6, do_psf=True, model=model)
-    uv = np.hypot(uvw[:, 0], uvw[:, 1])
-    lo, hi = uv.min() * freq[0] / 3e8, uv.max() * freq[-1] / 3e8
+    edges = l2_edges(uvlen_hist(uvw, freq, mask), 8)
+    nb = edges.size - 1
 
     plain = grid_partition(part, None, **kw)
-    out = grid_partition(part, None, l2=l2_config(5.0, lo, hi, 8), **kw)
+    out = grid_partition(part, None, l2=l2_config(5.0, 8), l2_edges=edges, **kw)
     tau = out["WEIGHT"] / plain["WEIGHT"]
     assert np.median(tau[1][bad[1]]) < 0.05 and np.median(tau[0]) > 0.9 and tau[0].min() > 0.05
     assert out["L2_SCALE"].dtype == dtype
@@ -659,15 +659,14 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
     np.testing.assert_allclose(again["DIRTY"], out["DIRTY"], rtol=0, atol=1e-5 * np.abs(out["DIRTY"]).max())
 
     # pooled scales are used as given: a scale 1e6 times too large leaves every tau ~ (dof + 2) / dof
-    l2 = l2_config(5.0, lo, hi, 8)
-    given = [np.full(8, 1e6), None]
-    pooled = grid_partition(part, None, l2=l2._replace(scale_per="image"), l2_scales=given, **kw)
+    given = [np.full(nb, 1e6), None]
+    pooled = grid_partition(part, None, l2=l2_config(5.0, 8, "image"), l2_edges=edges, l2_scales=given, **kw)
     np.testing.assert_allclose(pooled["L2_SCALE"][0], 1e6, rtol=1e-6)
     np.testing.assert_allclose(pooled["WEIGHT"][0] / plain["WEIGHT"][0], 7.0 / 5.0, rtol=1e-4)
     np.testing.assert_array_equal(pooled["WEIGHT"][1], plain["WEIGHT"][1])
 
     # tau identically 1: nothing moves
-    flat = grid_partition(part, None, l2=l2_config(1e15, lo, hi, 8), **kw)
+    flat = grid_partition(part, None, l2=l2_config(1e15, 8), l2_edges=edges, **kw)
     np.testing.assert_allclose(flat["WEIGHT"], plain["WEIGHT"], rtol=1e-6)
     assert abs(flat["FREQ_SHIFT"]) < 1e-6 * freq.mean()
     np.testing.assert_allclose(flat["WSUM_PRE"], plain["WSUM"], rtol=1e-6)
@@ -680,7 +679,7 @@ def test_image_mode_histograms_match_the_partition_fit():
     fixed point, against the per-sample fixed point grid_partition runs.
     """
     from pfb_imaging.operators.gridder import l2_partition_histogram
-    from pfb_imaging.utils.l2reweight import HIST_NBIN, fit_scales, hist_sums, l2_config
+    from pfb_imaging.utils.l2reweight import HIST_NBIN, fit_scales, hist_sums, l2_config, l2_edges, uvlen_hist
 
     rng = np.random.default_rng(9)
     nx = ny = 32
@@ -711,19 +710,31 @@ def test_image_mode_histograms_match_the_partition_fit():
             coords={"corr": ["I"]},
         )
 
-    uv = np.hypot(uvw[:, 0], uvw[:, 1])
-    l2 = l2_config(5.0, uv.min() * freq[0] / 3e8, uv.max() * freq[-1] / 3e8, 8)
+    l2 = l2_config(5.0, 8)
+    edges = l2_edges(uvlen_hist(uvw, freq, mask), l2.nbins)
+    nb = edges.size - 1
     out = grid_partition(
-        piece(slice(None)), None, nx, ny, 2 * nx, 2 * ny, cell, model=model, l2=l2, epsilon=1e-10, do_psf=False
+        piece(slice(None)),
+        None,
+        nx,
+        ny,
+        2 * nx,
+        2 * ny,
+        cell,
+        model=model,
+        l2=l2,
+        l2_edges=edges,
+        epsilon=1e-10,
+        do_psf=False,
     )
-    hist = np.zeros((1, l2.nbins, HIST_NBIN))
-    xsum = np.zeros((1, l2.nbins))
+    hist = np.zeros((1, nb, HIST_NBIN))
+    xsum = np.zeros((1, nb))
     for rows in (slice(0, nrow // 2), slice(nrow // 2, None)):
-        l2_partition_histogram(piece(rows), model, cell, l2, hist, xsum, epsilon=1e-10)
-    pooled = fit_scales(hist_sums(hist[0], xsum[0], l2.dof), l2.centres(), l2.smooth)
+        l2_partition_histogram(piece(rows), model, cell, edges, hist, xsum, epsilon=1e-10)
+    pooled = fit_scales(hist_sums(hist[0], xsum[0], l2.dof), nb)
     exact = out["L2_SCALE"][0]
     live = np.isfinite(exact)
-    assert live.sum() >= 3
+    assert live.sum() >= 2
     np.testing.assert_allclose(pooled[live], exact[live], rtol=5e-3)
 
 
@@ -732,7 +743,7 @@ def test_l2_needs_a_model():
 
     part = xr.Dataset({"WEIGHT": (("corr", "row", "chan"), np.ones((1, 1, 1)))})
     with pytest.raises(ValueError, match="needs a model"):
-        grid_partition(part, None, 8, 8, 8, 8, 1e-5, l2=l2_config(5.0, 1.0, 10.0, 4))
+        grid_partition(part, None, 8, 8, 8, 8, 1e-5, l2=l2_config(5.0, 4))
 
 
 def test_counts_grid_cell_and_reach():

@@ -401,16 +401,10 @@ cabs:
           rich_help_panel: L2 Reweight
       l2-nbins:
         info:
-          Number of log-spaced baseline-length bins, each with its own residual noise scale.
+          Most baseline-length bins, each with its own residual noise scale.
+          The bins hold equal numbers of visibilities, at least 1000 each, so a small partition gets fewer.
         dtype: int
         default: 32
-        metadata:
-          rich_help_panel: L2 Reweight
-      l2-smooth:
-        info:
-          Fill sparsely sampled bins from a robust fit of the noise scale across baseline length.
-        dtype: bool
-        default: true
         metadata:
           rich_help_panel: L2 Reweight
       l2-scale-per:

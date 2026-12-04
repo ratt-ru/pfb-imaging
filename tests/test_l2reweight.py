@@ -2,136 +2,172 @@
 
 import numpy as np
 import pytest
+from scipy.constants import c as lightspeed
 
 from pfb_imaging.utils.l2reweight import (
     HIST_NBIN,
     L2_DOWN,
     L2_MAX_BINS,
-    L2_RAW_SAMPLES,
-    _merge_sparse,
+    L2_MIN_SAMPLES,
+    UVLEN_LOG_HI,
+    UVLEN_LOG_LO,
+    UVLEN_NBIN,
     accumulate_hist,
     apply_l2,
     fit_scales,
     hist_sums,
     l2_config,
+    l2_edges,
     partition_sums,
     sample_bins,
+    uvlen_hist,
 )
 
 pmp = pytest.mark.parametrize
 DOF = 5.0
 
 
-def _data(profile=None, nrow=4000, nchan=8, seed=0, outliers=0.0, wrange=(0.1, 10.0)):
-    """Rotating baselines from 3 m to 3 km, natural weights spread over two decades.
-
-    The residual is complex Gaussian with variance ``s(bin) / w``, so a perfect
-    reweighting finds tau ~ 1 in every bin whatever ``s``; ``outliers`` of the
-    samples are 30x larger.
-    """
+def _tracks(nrow, nchan, seed):
+    """Rotating baselines from 3 m to 3 km: log-uniform, so the samples thin out with |uv|."""
     rng = np.random.default_rng(seed)
     freq = np.linspace(1.0e9, 1.4e9, nchan)
     blen = np.exp(rng.uniform(np.log(3), np.log(3000), nrow))
     ang = rng.uniform(0, 2 * np.pi, nrow)
     uvw = np.stack([blen * np.cos(ang), blen * np.sin(ang), np.zeros(nrow)], -1)
+    return rng, uvw, freq
+
+
+def _data(profile=None, nrow=4000, nchan=8, seed=0, outliers=0.0, nbins=32, wrange=(0.1, 10.0)):
+    """Equal-count bins from the data's own histogram, as the driver places them.
+
+    The residual is complex Gaussian with variance ``s / w``, where ``s`` follows
+    ``profile`` of log |uv| in wavelengths, so a perfect reweighting finds tau ~ 1
+    in every bin whatever ``s``; ``outliers`` of the samples are 30x larger.
+    """
+    rng, uvw, freq = _tracks(nrow, nchan, seed)
     mask = np.ones((nrow, nchan), np.uint8)
-    cfg = l2_config(DOF, 3 * 1e9 / 3e8, 3000 * 1.4e9 / 3e8, 32)
-    bins = sample_bins(uvw, freq, mask, cfg.log_lo, cfg.dlog, cfg.nbins)
+    edges = l2_edges(uvlen_hist(uvw, freq, mask), nbins)
+    bins = sample_bins(uvw, freq, mask, edges)
+    luv = np.log(np.hypot(uvw[:, 0], uvw[:, 1])[:, None] * freq[None] / lightspeed)
     wnat = rng.uniform(*wrange, (nrow, nchan))
-    s = np.ones(bins.shape) if profile is None else profile(bins.astype(float))
+    s = np.ones(bins.shape) if profile is None else profile(luv)
     r = (rng.standard_normal(s.shape) + 1j * rng.standard_normal(s.shape)) * np.sqrt(s / wnat)
     bad = rng.random(s.shape) < outliers
     r[bad] *= 30
-    return cfg, bins, wnat, r, bad
+    return edges, bins, wnat, r, bad
 
 
-def _tau(cfg, bins, wnat, r, smooth=True):
-    scale = fit_scales(partition_sums(bins, wnat, r, cfg.dof, cfg.nbins), cfg.centres(), smooth)
+def _tau(edges, bins, wnat, r):
+    nbins = edges.size - 1
+    scale = fit_scales(partition_sums(bins, wnat, r, DOF, nbins), nbins)
     w = wnat.copy()
-    down = apply_l2(bins, wnat, r, scale, cfg.dof, w)
+    down = apply_l2(bins, wnat, r, scale, DOF, w)
     return w / wnat, scale, down
 
 
+# noise-scale profiles over log |uv|, from ~2.3 (10 wavelengths) to ~9.6
 PROFILES = {
     "flat": None,
-    # a 10x excess over the shortest four bins: kanterp alone flattened it, as outliers
-    "step": lambda b: np.where(b < 4, 10.0, 1.0),
-    # a steep knee at short spacings: kanterp alone gave the shortest bin tau 0.03
-    "knee": lambda b: 1 + ((b + 0.5) / 3.5) ** -3,
-    "broad": lambda b: 1 + 30 * np.exp(-b / 4.6),
+    "step": lambda luv: np.where(luv < 3.5, 10.0, 1.0),
+    "knee": lambda luv: 1 + (np.exp(luv - 2.3) / 3.0) ** -3,
+    "excess x100": lambda luv: 1 + 100 * np.exp(-(luv - 2.3) / 0.6),
 }
 
 
-@pmp("smooth", [True, False])
+def test_uvlen_hist_counts_every_unflagged_visibility():
+    rng, uvw, freq = _tracks(500, 4, 1)
+    mask = (rng.random((500, 4)) > 0.2).astype(np.uint8)
+    hist = uvlen_hist(uvw, freq, mask)
+    assert hist.shape == (UVLEN_NBIN,) and hist.dtype == np.int64
+    assert hist.sum() == mask.sum()
+    luv = np.log(np.hypot(uvw[:, 0], uvw[:, 1])[:, None] * freq[None] / lightspeed)[mask > 0]
+    ref = np.histogram(luv, bins=UVLEN_NBIN, range=(UVLEN_LOG_LO, UVLEN_LOG_HI))[0]
+    # np.histogram and the kernel may round a sample on a fine edge differently
+    assert np.abs(hist - ref).sum() <= 2
+
+
+@pmp("nrow, nbins", [(4000, 32), (4000, 500), (300, 32), (100, 32)])
+def test_l2_edges_hold_equal_counts_of_at_least_the_minimum(nrow, nbins):
+    """At most nbins bins, each with >= L2_MIN_SAMPLES visibilities where there are enough."""
+    rng, uvw, freq = _tracks(nrow, 8, 2)
+    mask = (rng.random((nrow, 8)) > 0.1).astype(np.uint8)
+    edges = l2_edges(uvlen_hist(uvw, freq, mask), nbins)
+    assert np.all(np.diff(edges) > 0)
+    bins = sample_bins(uvw, freq, mask, edges)
+    cnt = np.bincount(bins[bins >= 0], minlength=edges.size - 1)
+    total = int(mask.sum())
+    assert edges.size - 1 == max(1, min(nbins, total // L2_MIN_SAMPLES)) or cnt.min() >= L2_MIN_SAMPLES
+    assert edges.size - 1 <= nbins and cnt.sum() == total
+    if total >= L2_MIN_SAMPLES:
+        assert cnt.min() >= L2_MIN_SAMPLES
+        # about equal where the fine grid allows
+        assert cnt.max() < 3 * cnt.min()
+
+
+def test_l2_edges_of_nothing_or_too_little_is_one_bin():
+    assert l2_edges(np.zeros(UVLEN_NBIN, np.int64), 32).size == 2
+    hist = np.zeros(UVLEN_NBIN, np.int64)
+    hist[[100, 900]] = [10, 5]
+    edges = l2_edges(hist, 32)
+    assert edges.size == 2 and edges[0] < edges[1]
+
+
 @pmp("profile", list(PROFILES))
-def test_gaussian_residuals_are_not_tapered(profile, smooth):
+def test_gaussian_residuals_are_not_tapered(profile):
     """Whatever the noise scale does with baseline length, Gaussian data keep tau ~ 1 in every bin.
 
     The scale only normalises the outlier test; a reweighting that tapered a
     stretch of baselines would down-weight the scales the fit cares least about.
     """
-    cfg, bins, wnat, r, _ = _data(PROFILES[profile])
-    tau, _, _ = _tau(cfg, bins, wnat, r, smooth)
-    for b in np.unique(bins[bins >= 0]):
-        sel = bins == b
-        if sel.sum() > 200:
-            assert tau[sel].mean() == pytest.approx(1.0, abs=0.05), (b, tau[sel].mean())
+    edges, bins, wnat, r, _ = _data(PROFILES[profile])
+    tau, _, _ = _tau(edges, bins, wnat, r)
+    for b in range(edges.size - 1):
+        assert tau[bins == b].mean() == pytest.approx(1.0, abs=0.02), (b, tau[bins == b].mean())
 
 
 def test_outliers_get_the_irls_weight():
     """Outliers are down-weighted to (dof + 2) / (dof + x / s); clean samples are not."""
-    cfg, bins, wnat, r, bad = _data(outliers=0.01)
-    tau, scale, down = _tau(cfg, bins, wnat, r)
+    edges, bins, wnat, r, bad = _data(outliers=0.01)
+    tau, scale, down = _tau(edges, bins, wnat, r)
     x = np.abs(r) ** 2 * wnat
-    want = (cfg.dof + 2) / (cfg.dof + x / scale[bins])
-    np.testing.assert_allclose(tau, want, rtol=1e-12)
+    np.testing.assert_allclose(tau, (DOF + 2) / (DOF + x / scale[bins]), rtol=1e-12)
     assert np.median(tau[bad]) < 0.02
     assert np.median(tau[~bad]) > 0.9
     # the injected 1% and the Student-t's own Gaussian tails (x / s > 9 at dof 5)
-    assert 0.01 < down < 0.06 == pytest.approx(0.06)
+    assert 0.01 < down < 0.06
     assert down == pytest.approx((tau < L2_DOWN).mean())
 
 
 def test_the_fixed_point_tau_averages_one_per_bin():
     """At the EM fixed point tau * (dof + x/s) = dof + 2, so tau sums to the bin's sample count."""
-    cfg, bins, wnat, r, _ = _data(outliers=0.02)
-    tau, _, _ = _tau(cfg, bins, wnat, r, smooth=False)
-    for b in np.unique(bins[bins >= 0]):
-        sel = bins == b
-        if sel.sum() >= L2_RAW_SAMPLES:
-            assert tau[sel].mean() == pytest.approx(1.0, abs=1e-2)
+    edges, bins, wnat, r, _ = _data(outliers=0.02)
+    tau, _, _ = _tau(edges, bins, wnat, r)
+    for b in range(edges.size - 1):
+        assert tau[bins == b].mean() == pytest.approx(1.0, abs=1e-2)
 
 
 def test_a_zero_residual_reweights_nothing():
-    cfg, bins, wnat, r, _ = _data()
+    edges, bins, wnat, r, _ = _data()
     r[:] = 0
-    tau, scale, down = _tau(cfg, bins, wnat, r)
+    tau, scale, down = _tau(edges, bins, wnat, r)
     assert scale is None and down == 0.0 and (tau == 1).all()
 
 
-@pmp("smooth", [True, False])
-def test_a_bin_with_a_zero_residual_keeps_its_weights(smooth):
-    """On every path: kanterp, the merge, and the single scale of too few bins."""
-    cfg, bins, wnat, r, _ = _data()
-    zero = bins == bins.min()
+def test_a_bin_with_a_zero_residual_keeps_its_weights():
+    edges, bins, wnat, r, _ = _data()
+    zero = bins == 0
     r[zero] = 0
-    tau, scale, _ = _tau(cfg, bins, wnat, r, smooth)
-    assert (tau[zero] == 1).all() and scale[bins.min()] == 0
-    # two live bins only: the single-scale fallback
-    keep = (bins == 10) | (bins == 20) | (bins == 25)
-    r2 = np.where(keep, r, 0)
-    r2[bins == 25] = 0
-    tau, scale, _ = _tau(cfg, bins, wnat, r2, smooth)
-    assert (tau[bins == 25] == 1).all() and scale[25] == 0 and scale[10] == scale[20] > 0
+    tau, scale, _ = _tau(edges, bins, wnat, r)
+    assert (tau[zero] == 1).all() and scale[0] == 0 and (scale[1:] > 0).all()
 
 
 def test_non_finite_residuals_take_no_part():
     """A NaN or inf residual neither informs the scales nor disables the reweighting."""
-    cfg, bins, wnat, r, _ = _data(outliers=0.01)
-    tau_ref, scale_ref, _ = _tau(cfg, bins, wnat, r.copy())
+    edges, bins, wnat, r, _ = _data(outliers=0.01)
+    _, scale_ref, _ = _tau(edges, bins, wnat, r.copy())
     r[0, 0] = np.nan
     r[1, 1] = np.inf
-    tau, scale, _ = _tau(cfg, bins, wnat, r)
+    tau, scale, _ = _tau(edges, bins, wnat, r)
     assert scale is not None and np.isfinite(scale).all()
     assert tau[0, 0] == 1 and tau[1, 1] == 1
     np.testing.assert_allclose(scale, scale_ref, rtol=1e-2)
@@ -139,56 +175,43 @@ def test_non_finite_residuals_take_no_part():
 
 def test_histogram_pooling_matches_the_exact_fixed_point():
     """image mode's histograms reproduce the exact per-sample fixed point to the bin width."""
-    cfg, bins, wnat, r, _ = _data(PROFILES["broad"], outliers=0.01)
-    exact = fit_scales(partition_sums(bins, wnat, r, cfg.dof, cfg.nbins), cfg.centres(), True)
-    hist = np.zeros((cfg.nbins, HIST_NBIN))
-    xsum = np.zeros(cfg.nbins)
+    edges, bins, wnat, r, _ = _data(PROFILES["excess x100"], outliers=0.01)
+    nbins = edges.size - 1
+    exact = fit_scales(partition_sums(bins, wnat, r, DOF, nbins), nbins)
+    hist = np.zeros((nbins, HIST_NBIN))
+    xsum = np.zeros(nbins)
     # two halves accumulated separately, as two partitions are
     half = r.shape[0] // 2
     accumulate_hist(bins[:half], wnat[:half], r[:half], hist, xsum)
     accumulate_hist(bins[half:], wnat[half:], r[half:], hist, xsum)
-    pooled = fit_scales(hist_sums(hist, xsum, cfg.dof), cfg.centres(), True)
-    live = exact > 0
-    np.testing.assert_allclose(pooled[live], exact[live], rtol=1e-2)
+    pooled = fit_scales(hist_sums(hist, xsum, DOF), nbins)
+    np.testing.assert_allclose(pooled, exact, rtol=5e-3)
     # an exactly zero residual is told exactly, as in partition mode
     hist[:] = 0
     xsum[:] = 0
     accumulate_hist(bins, wnat, np.zeros_like(r), hist, xsum)
-    assert fit_scales(hist_sums(hist, xsum, cfg.dof), cfg.centres(), True) is None
+    assert fit_scales(hist_sums(hist, xsum, DOF), nbins) is None
 
 
-def test_merge_sparse_pools_runs_of_bins():
-    num = np.array([0.0, 2.0, 0.0, 40.0, 6.0, 1.0])
-    cnt = np.array([0.0, 1.0, 0.0, 10.0, 3.0, 1.0])
-    out = _merge_sparse(num, cnt, min_samples=5)
-    # [0..3] reaches 11 samples; the short trailing [4, 5] joins it
-    np.testing.assert_allclose(out, 49.0 / (2 * 15.0))
-    out = _merge_sparse(num, cnt, min_samples=2)
-    assert out[0] == out[1] == 2.0 / (2 * 1.0) or out[0] == out[3]
-    assert (_merge_sparse(np.zeros(3), np.zeros(3), 5) == 0).all()
-
-
-def test_sample_bins_clips_to_the_end_bins_and_skips_masked():
-    uvw = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1e9, 0.0, 0.0], [10.0, 0.0, 0.0]])
-    freq = np.array([3e8])
-    mask = np.array([[1], [1], [1], [0]], np.uint8)
-    cfg = l2_config(DOF, 0.5, 100.0, 8)
-    bins = sample_bins(uvw, freq, mask, cfg.log_lo, cfg.dlog, cfg.nbins)
-    assert bins[:, 0].tolist() == [0, int(np.floor(np.log(2.0) / cfg.dlog)), cfg.nbins - 1, -1]
+def test_sample_bins_follows_the_edges_and_skips_masked():
+    uvw = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1e9, 0.0, 0.0], [10.0, 0.0, 0.0], [3.0, 0.0, 0.0]])
+    freq = np.array([lightspeed])
+    mask = np.array([[1], [1], [1], [0], [1]], np.uint8)
+    edges = np.log(np.array([0.5, 2.0, 5.0, 100.0]))
+    bins = sample_bins(uvw, freq, mask, edges)
+    assert bins[:, 0].tolist() == [0, 0, 2, -1, 1]
 
 
 @pmp(
     "kw, match",
     [
         (dict(dof=0.0), "dof"),
-        (dict(nbins=2), "nbins"),
+        (dict(nbins=0), "nbins"),
         (dict(nbins=L2_MAX_BINS + 1), "nbins"),
         (dict(scale_per="band"), "scale_per"),
         (dict(piece_stride=0), "stride"),
-        (dict(uv_min=0.0), "uv_min"),
     ],
 )
 def test_l2_config_refuses(kw, match):
-    args = dict(dof=DOF, uv_min=1.0, uv_max=10.0, nbins=8) | kw
     with pytest.raises(ValueError, match=match):
-        l2_config(**args)
+        l2_config(**(dict(dof=DOF, nbins=8) | kw))

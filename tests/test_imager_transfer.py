@@ -80,7 +80,7 @@ def test_transfer_refuses_a_missing_product_before_ray(ms_name, tmp_path, monkey
     [
         (dict(l2_reweight_dof=5.0), "needs --transfer-model-from"),
         (dict(l2_reweight_dof=-1.0, transfer_model_from="m"), "must be positive"),
-        (dict(l2_reweight_dof=5.0, l2_nbins=2, transfer_model_from="m"), "l2_nbins"),
+        (dict(l2_reweight_dof=5.0, l2_nbins=0, transfer_model_from="m"), "l2_nbins"),
         (dict(l2_reweight_dof=5.0, l2_piece_stride=0, transfer_model_from="m"), "stride"),
     ],
 )
@@ -502,6 +502,8 @@ def _check_l2_run(run, scale_per, plain_w, plain_rms, nbad):
             ratios = []
             for p, part in band.children.items():
                 assert "L2_SCALE" in part.ds and np.isfinite(part.ds.L2_SCALE.values).any()
+                # equal-count bins from pass 1's histograms: one more edge than bins
+                assert len(part.attrs["l2_edges"]) == part.ds.sizes["l2_bin"] + 1
                 on = part.ds.MASK.values.astype(bool)
                 ratios.append((part.ds.WEIGHT.values[0][on] / plain_w[n][p][0][on]))
             ratios = np.concatenate(ratios)

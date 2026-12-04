@@ -138,6 +138,7 @@ def grid_partition(
     overwrite_weight=False,
     model=None,
     l2=None,
+    l2_edges=None,
     l2_scales=None,
 ):
     """Grid one data partition's image-space products with ducc0 (casacore-free).
@@ -177,6 +178,8 @@ def grid_partition(
             imaging weights are multiplied by the Student-t factor of its
             residual visibilities before anything is gridded, so DIRTY, PSF and
             RESIDUAL all see the reweighted weights (#432, D72).
+        l2_edges: Under ``l2``, the partition's baseline-length bin edges in
+            natural log |uv| (``l2reweight.l2_edges``, placed by the driver).
         l2_scales: Under ``l2``, per-Stokes noise scales ``(nbins,)`` (or
             ``None``) pooled over the output image (``scale_per="image"``);
             ``None`` fits them to this partition alone.
@@ -196,8 +199,8 @@ def grid_partition(
         Image-space arrays are (Y, X)-ordered (wiki D19); ducc's x-major
         layout exists only behind transposed views.
     """
-    if l2 is not None and model is None:
-        raise ValueError("L2 reweighting needs a model to form the residual visibilities")
+    if l2 is not None and (model is None or l2_edges is None):
+        raise ValueError("L2 reweighting needs a model to form the residual visibilities, and bin edges")
     resize_thread_pool(nthreads)
     flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(l0, m0)
     uvw = part.UVW.values
@@ -249,8 +252,9 @@ def grid_partition(
         model = np.require(model, dtype=real_type)
         residual = np.zeros((ncorr, ny, nx), dtype=real_type)
         if l2 is not None:
-            bins = sample_bins(uvw, freq, mask, l2.log_lo, l2.dlog, l2.nbins)
-            l2_scale = np.full((ncorr, l2.nbins), np.nan, dtype=real_type)
+            bins = sample_bins(uvw, freq, mask, l2_edges)
+            nbins = l2_edges.size - 1
+            l2_scale = np.full((ncorr, nbins), np.nan, dtype=real_type)
             l2_down = np.zeros(ncorr)
             # the imaging weights before tau: what the driver predicted (D65)
             wsum_pre = wgt[:, mask.astype(bool)].sum(axis=-1)
@@ -261,9 +265,7 @@ def grid_partition(
             rvis = residual_vis(uvw, freq, mask, vis[c], beam[c], model[c], geom)
             if l2 is not None:
                 if l2_scales is None:
-                    scale = fit_scales(
-                        partition_sums(bins, wnat[c], rvis, l2.dof, l2.nbins), l2.centres(), l2.smooth, f"Stokes {c}"
-                    )
+                    scale = fit_scales(partition_sums(bins, wnat[c], rvis, l2.dof, nbins), nbins)
                 else:
                     scale = l2_scales[c]
                 l2_down[c] = apply_l2(bins, wnat[c], rvis, scale, l2.dof, wgt[c])
@@ -409,7 +411,7 @@ def grid_partition(
 
 
 def l2_partition_histogram(
-    part, model, cell_rad, l2, hist, xsum, l0=0.0, m0=0.0, nthreads=1, epsilon=1e-7, do_wgridding=True
+    part, model, cell_rad, l2_edges, hist, xsum, l0=0.0, m0=0.0, nthreads=1, epsilon=1e-7, do_wgridding=True
 ):
     """Add one partition's residuals to the per-Stokes histograms of ``image``-mode L2 reweighting.
 
@@ -422,7 +424,7 @@ def l2_partition_histogram(
             ``BEAM`` on the image grid).
         model: Band model ``(corr, ny, nx)``.
         cell_rad: Image cell size (rad).
-        l2: ``l2reweight.L2Config``.
+        l2_edges: The image's baseline-length bin edges in natural log |uv|.
         hist: ``(corr, nbins, HIST_NBIN)`` histograms, updated in place.
         xsum: ``(corr, nbins)`` exact ``sum(x)``, updated in place.
         l0, m0, nthreads, epsilon, do_wgridding: as ``grid_partition``.
@@ -438,7 +440,7 @@ def l2_partition_histogram(
     beam = np.require(part.BEAM.values, dtype=real_type)
     model = np.require(model, dtype=real_type)
     geom = _ducc_geom(cell_rad, flip_u, flip_v, flip_w, x0, y0, epsilon, do_wgridding, nthreads)
-    bins = sample_bins(uvw, freq, mask, l2.log_lo, l2.dlog, l2.nbins)
+    bins = sample_bins(uvw, freq, mask, l2_edges)
     for c in range(part.corr.size):
         rvis = residual_vis(uvw, freq, mask, vis[c], beam[c], model[c], geom)
         accumulate_hist(bins, wnat[c], rvis, hist[c], xsum[c])

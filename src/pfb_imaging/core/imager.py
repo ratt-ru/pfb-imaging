@@ -31,7 +31,7 @@ from pfb_imaging.utils.baselines import (
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
-from pfb_imaging.utils.l2reweight import HIST_NBIN, fit_scales, hist_sums, l2_config
+from pfb_imaging.utils.l2reweight import HIST_NBIN, L2_MIN_SAMPLES, fit_scales, hist_sums, l2_config, l2_edges
 from pfb_imaging.utils.memplan import (
     GIB,
     P1_THREADS,
@@ -66,6 +66,10 @@ ignore_xarray_ms_warnings()
 
 
 log = pfb_logging.get_logger("IMAGER")
+
+# a scratch piece's variables that only the driver reads: the sparse counts and
+# weight sums (D71) and the visibility histogram the L2 bins come from (D72)
+SCRATCH_ONLY_VARS = (*SPARSE_COUNTS_VARS, "UVLEN_HIST")
 
 
 def _partition_fits(
@@ -177,7 +181,7 @@ def _load_piece(node):
     Returns:
         The piece as an in-memory Dataset.
     """
-    return load_detached(node.ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore"))
+    return load_detached(node.ds.drop_vars(SCRATCH_ONLY_VARS, errors="ignore"))
 
 
 def _load_transfer_model(path: str) -> xr.Dataset:
@@ -462,7 +466,8 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
     """Per-Stokes L2 noise scales pooled over an output image: the first of two sweeps (D72).
 
     Every ``l2.piece_stride``-th piece of each partition is loaded, its residual
-    visibilities formed and their histograms accumulated; the fixed point then
+    visibilities formed and their histograms accumulated over the image's bins
+    (``meta["l2_edges"]``, the same for every partition); the fixed point then
     runs on the pooled histograms.
 
     Args:
@@ -479,16 +484,18 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
         A list of ``(nbins,)`` scales (or ``None``) per Stokes.
     """
     hist = xsum = None
+    edges = next(iter(meta["l2_edges"].values()))
+    nbins = edges.size - 1
     for key in sorted(groups):
         part = _load_partition(dt, groups[key][:: l2.piece_stride], meta, cell_rad, nx, ny, real_type, nthreads)
         if hist is None:
-            hist = np.zeros((part.corr.size, l2.nbins, HIST_NBIN))
-            xsum = np.zeros((part.corr.size, l2.nbins))
+            hist = np.zeros((part.corr.size, nbins, HIST_NBIN))
+            xsum = np.zeros((part.corr.size, nbins))
         l2_partition_histogram(
             part,
             model,
             cell_rad,
-            l2,
+            edges,
             hist,
             xsum,
             l0=meta.get("l0", 0.0),
@@ -499,10 +506,7 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
         )
         del part
         gc.collect()
-    return [
-        fit_scales(hist_sums(hist[c], xsum[c], l2.dof), l2.centres(), l2.smooth, f"Stokes {c}")
-        for c in range(hist.shape[0])
-    ]
+    return [fit_scales(hist_sums(hist[c], xsum[c], l2.dof), nbins) for c in range(hist.shape[0])]
 
 
 @ray.remote
@@ -675,6 +679,7 @@ def _grid_image_body(
             overwrite_weight=True,
             model=model,
             l2=l2,
+            l2_edges=meta["l2_edges"][key] if l2 is not None else None,
             l2_scales=l2_scales,
         )
         # the weights before tau are still what the driver predicted (D65); under L2
@@ -698,8 +703,10 @@ def _grid_image_body(
             # what the reweighting did: each Stokes' noise scale per baseline-length
             # bin (NaN where it did not reweight) and the share of samples it suppressed
             part_vars["L2_SCALE"] = (("corr", "l2_bin"), prod["L2_SCALE"])
-            part_coords["l2_bin"] = np.exp(l2.centres()).astype(real_type)
-            part_l2_attrs = {"l2_down": prod["L2_DOWN"].tolist(), "l2_edges": l2.edges().tolist()}
+            edges = meta["l2_edges"][key]
+            # bin centres and edges in wavelengths
+            part_coords["l2_bin"] = np.exp(0.5 * (edges[1:] + edges[:-1])).astype(real_type)
+            part_l2_attrs = {"l2_down": prod["L2_DOWN"].tolist(), "l2_edges": np.exp(edges).tolist()}
         if do_psf:
             part_vars["PSF"] = (("corr", "y_psf", "x_psf"), prod["PSF"])
             part_vars["PSFHAT"] = (("corr", "y_psf", "xo2"), prod["PSFHAT"])
@@ -795,7 +802,6 @@ def _grid_image_body(
             "model_freq": freq_eff,
             "l2_reweight_dof": l2.dof,
             "l2_nbins": l2.nbins,
-            "l2_smooth": l2.smooth,
             "l2_scale_per": l2.scale_per,
             "l2_piece_stride": l2.piece_stride,
         }
@@ -893,7 +899,7 @@ def scan_ms(
 
     Returns:
         ``(derived, selected, all_freqs, vis_col, wgt_col)``: ``derived`` is
-        JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``, ``min_freq``, ``min_blength``,
+        JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
         ``min_chan_width``, ``band_centres``, ``field_centres``, ``radec_new``,
         ``times``); ``selected`` caches each node for the pass-1 dispatch;
         ``all_freqs`` every selected channel (the wizards' frequency check);
@@ -904,8 +910,6 @@ def scan_ms(
     max_blength = 0.0
     # 3D: bounds |uv| after any rephasing, which max_blength (uv only) does not
     max_uvw = 0.0
-    # shortest non-zero baseline: the lower edge of the L2 bins (#432)
-    min_blength = np.inf
     vis_col = wgt_col = None
     selected = []  # cached (ims, node, freqs_node, times_node, chan0, field_radec) for the dispatch loop
     for ims, ms_name in enumerate(ms):
@@ -951,9 +955,6 @@ def scan_ms(
             if uvw.size:
                 max_blength = max(max_blength, float(np.sqrt(uvw[:, 0] ** 2 + uvw[:, 1] ** 2).max()))
                 max_uvw = max(max_uvw, float(np.linalg.norm(uvw, axis=-1).max()))
-                blen = np.sqrt(uvw[:, 0] ** 2 + uvw[:, 1] ** 2)
-                if (blen > 0).any():
-                    min_blength = min(min_blength, float(blen[blen > 0].min()))
             selected.append((ims, node, freqs_node, ds.time.load().values, sel.chan0, sel.field_radec))
 
     if not selected:
@@ -998,8 +999,6 @@ def scan_ms(
         "max_blength": max_blength,
         "max_uvw": max_uvw,
         "max_freq": float(all_freqs.max()),
-        "min_freq": float(all_freqs.min()),
-        "min_blength": float(min_blength) if np.isfinite(min_blength) else None,
         "min_chan_width": min_chan_width,
         "band_centres": band_centres.tolist(),
         "field_centres": field_centres.tolist(),
@@ -1083,7 +1082,8 @@ def check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad):
 
 # Bump when what pass 1 writes changes, so older scratches are refused (#354).
 # 2: the counts beside the weight sums, on a cell-only sparse index (#432).
-SCRATCH_SCHEMA = 2
+# 3: each piece's visibility histogram over |uv| (UVLEN_HIST), for the L2 bins (#432).
+SCRATCH_SCHEMA = 3
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
@@ -1345,7 +1345,6 @@ def imager(
     npix_super: int = 0,
     l2_reweight_dof: float | None = None,
     l2_nbins: int = 32,
-    l2_smooth: bool = True,
     l2_scale_per: str = "partition",
     l2_piece_stride: int = 1,
     epsilon: float = 1e-5,
@@ -1478,7 +1477,7 @@ def imager(
             )
         # the option checks only; the bins are set once the data's extent is known
         try:
-            l2_config(l2_reweight_dof, 1.0, 2.0, l2_nbins, l2_smooth, l2_scale_per, l2_piece_stride)
+            l2_config(l2_reweight_dof, l2_nbins, l2_scale_per, l2_piece_stride)
         except ValueError as e:
             log.error_and_raise(str(e), ValueError)
 
@@ -1709,19 +1708,12 @@ def imager(
     log.info(f"Image size (nx={nx}, ny={ny}), cell={np.rad2deg(cell_rad) * 3600:.4e} arcsec")
     l2 = None
     if l2_reweight_dof is not None:
-        # log-spaced bins from the shortest to the longest |uv| in wavelengths; a
-        # scratch from before min_blength was recorded starts them at one uv cell
-        uv_max = max_uvw * max_freq / lightspeed
-        if derived.get("min_blength"):
-            uv_min = float(derived["min_blength"]) * float(derived["min_freq"]) / lightspeed
-        else:
-            uv_min = 1.0 / (counts_nx * counts_cell)
-        l2 = l2_config(l2_reweight_dof, uv_min, uv_max, l2_nbins, l2_smooth, l2_scale_per, l2_piece_stride)
+        l2 = l2_config(l2_reweight_dof, l2_nbins, l2_scale_per, l2_piece_stride)
         if l2.scale_per == "partition" and l2.piece_stride != 1:
             log.warning("--l2-piece-stride applies only under --l2-scale-per image; ignored")
         log.info(
-            f"L2 reweighting at dof {l2.dof} in {l2.nbins} baseline-length bins from {uv_min:.1f} to {uv_max:.1f} "
-            f"wavelengths, noise scale per {l2.scale_per}"
+            f"L2 reweighting at dof {l2.dof} in up to {l2.nbins} baseline-length bins of at least "
+            f"{L2_MIN_SAMPLES} visibilities, noise scale per {l2.scale_per}"
         )
     if not weight_on_image_grid:
         # < 1: finer than the image's own uv cell, so robust weights lean towards natural
@@ -2151,6 +2143,7 @@ def imager(
     # computed below before pass 2; scratch node -> its piece paths
     piece_info = {}
     piece_mem = {}
+    piece_uvhist = {}
     node_pieces = {}
     for name in scratch_dt.children:
         if not name.startswith("band"):
@@ -2170,8 +2163,11 @@ def imager(
             # partition and in-memory size (as _load_piece loads it), for pass 2's estimate
             piece_mem[f"{name}/{c}"] = (
                 (a["msid"], a["field_name"], a["spw_name"], a["baseline_group"]),
-                int(ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore").nbytes),
+                int(ds.drop_vars(SCRATCH_ONLY_VARS, errors="ignore").nbytes),
             )
+            if l2 is not None:
+                # a few KB per piece: the L2 bins are placed from these (D72)
+                piece_uvhist[f"{name}/{c}"] = ds.UVLEN_HIST.values
             node_pieces.setdefault(name, []).append(f"{name}/{c}")
         node_info[name] = {
             "bandid": bandid,
@@ -2254,6 +2250,24 @@ def imager(
         meta["freq_out"] = effective_frequency(
             [(w, piece_info[p][1]) for p, w in pieces.items()], band_centres[meta["bandid"]]
         )
+    if l2 is not None:
+        # equal-count baseline-length bins per fit: each partition's own, or the
+        # image's under --l2-scale-per image, where the first sweep sees every
+        # stride-th piece and so needs stride times the visibilities (D72)
+        nbins_used = []
+        for _, src_names, meta in work:
+            hists = {}
+            for p in (p for sn in src_names for p in node_pieces[sn]):
+                key = piece_mem[p][0]
+                hists[key] = hists.get(key, 0) + piece_uvhist[p]
+            if l2.scale_per == "image":
+                edges = l2_edges(sum(hists.values()), l2.nbins, L2_MIN_SAMPLES * l2.piece_stride)
+                meta["l2_edges"] = {key: edges for key in hists}
+            else:
+                meta["l2_edges"] = {key: l2_edges(h, l2.nbins) for key, h in hists.items()}
+            nbins_used += [e.size - 1 for e in meta["l2_edges"].values()]
+        log.info(f"L2 bins per fit: {min(nbins_used)} to {max(nbins_used)}")
+        del piece_uvhist
     if transfer_model_from is not None:
         msg = transfer_coverage_warning([meta["freq_out"] for _, _, meta in work], transfer_coverage)
         if msg is not None:
