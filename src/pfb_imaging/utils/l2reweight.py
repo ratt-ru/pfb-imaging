@@ -311,13 +311,19 @@ def _merge_sparse(num: np.ndarray, cnt: np.ndarray, min_samples: int) -> np.ndar
     return out
 
 
-def _smoothed(raw, cnt, centres, theta):
+def _smoothed(raw: np.ndarray, cnt: np.ndarray, centres: np.ndarray, theta: np.ndarray | None):
     """The bins' own scales where they are well measured, ``kanterp`` of the log-scales elsewhere.
 
     ``kanterp``'s fit across bins (weighted by their sample counts) replaces a
     bin's raw scale only where the bin cannot contradict it: it has fewer than
     ``L2_RAW_SAMPLES`` samples and differs from the fit by less than
     ``L2_RAW_NSIGMA`` of its own counting error, ``1 / sqrt(N)`` in log scale.
+
+    Args:
+        raw: ``(nbins,)`` raw scales; 0 where a bin has no positive scale.
+        cnt: ``(nbins,)`` sample counts.
+        centres: Bin centres in log |uv|.
+        theta: kanterp's hyperparameters from the previous call, or ``None``.
 
     Returns:
         ``(scales, theta)`` on every bin, and kanterp's hyperparameters for the next call.
@@ -373,7 +379,10 @@ def fit_scales(sums: Callable, centres: np.ndarray, smooth: bool, label: str = "
         new = np.where(live, new, 0.0)
         done = scale is not None and np.all(np.abs(new - scale) <= L2_TOL * np.maximum(scale, 1e-300))
         scale = new
-        if done or it == L2_MAXITER - 1:
+        if done:
+            break
+        if it == L2_MAXITER - 1:
+            log.debug(f"L2 noise scales for {label} stopped at {L2_MAXITER} iterations before converging to {L2_TOL}")
             break
         num, cnt = sums(scale, False)
     return scale

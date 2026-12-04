@@ -588,6 +588,15 @@ def test_l2_reweighted_residual_matches_the_image_space_residual(robustness):
     # the weights before tau are the ones the driver predicted (D65)
     np.testing.assert_allclose(out["WSUM_PRE"], plain["WSUM"], rtol=1e-12)
 
+    # tau's own move of the channel-weighted frequency, sign included
+    def fbar(w):
+        wc = (w * mask[None]).sum(axis=(0, 1))
+        return (wc * freq).sum() / wc.sum()
+
+    shift = fbar(out["WEIGHT"]) - fbar(plain["WEIGHT"])
+    assert shift != 0
+    assert out["FREQ_SHIFT"] == pytest.approx(shift, rel=1e-9)
+
     stored = part.assign(WEIGHT=(("corr", "row", "chan"), out["WEIGHT"]))
     ref = residual_from_partitions(out["DIRTY"], [stored], model, cell, epsilon=1e-10)
     assert np.abs(ref).max() > 0
@@ -662,6 +671,60 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
     np.testing.assert_allclose(flat["WEIGHT"], plain["WEIGHT"], rtol=1e-6)
     assert abs(flat["FREQ_SHIFT"]) < 1e-6 * freq.mean()
     np.testing.assert_allclose(flat["WSUM_PRE"], plain["WSUM"], rtol=1e-6)
+
+
+def test_image_mode_histograms_match_the_partition_fit():
+    """l2_partition_histogram forms the same residuals as grid_partition, and its pooled fit agrees (#432, D72).
+
+    Two halves of one partition accumulated as two pieces, then the histogram
+    fixed point, against the per-sample fixed point grid_partition runs.
+    """
+    from pfb_imaging.operators.gridder import l2_partition_histogram
+    from pfb_imaging.utils.l2reweight import HIST_NBIN, fit_scales, hist_sums, l2_config
+
+    rng = np.random.default_rng(9)
+    nx = ny = 32
+    cell = 2e-5
+    nrow, nchan = 3000, 4
+    uvw = rng.uniform(-2e3, 2e3, (nrow, 3))
+    uvw[:, 2] = 0
+    freq = np.linspace(1.0e9, 1.3e9, nchan)
+    mask = np.ones((nrow, nchan), np.uint8)
+    wgt = rng.uniform(0.5, 2.0, (1, nrow, nchan))
+    noise = (rng.standard_normal((1, nrow, nchan)) + 1j * rng.standard_normal((1, nrow, nchan))) / np.sqrt(wgt)
+    noise[rng.random((1, nrow, nchan)) < 0.01] *= 30
+    yy, xx = np.mgrid[:ny, :nx]
+    beam = (1.0 - 0.02 * np.hypot(yy - ny / 2, xx - nx / 2))[None]
+    model = np.zeros((1, ny, nx))
+    model[0, 10, 20] = 1.0
+
+    def piece(rows):
+        return xr.Dataset(
+            {
+                "VIS": (("corr", "row", "chan"), noise[:, rows]),
+                "WEIGHT": (("corr", "row", "chan"), wgt[:, rows]),
+                "MASK": (("row", "chan"), mask[rows]),
+                "UVW": (("row", "three"), uvw[rows]),
+                "FREQ": (("chan",), freq),
+                "BEAM": (("corr", "y", "x"), beam),
+            },
+            coords={"corr": ["I"]},
+        )
+
+    uv = np.hypot(uvw[:, 0], uvw[:, 1])
+    l2 = l2_config(5.0, uv.min() * freq[0] / 3e8, uv.max() * freq[-1] / 3e8, 8)
+    out = grid_partition(
+        piece(slice(None)), None, nx, ny, 2 * nx, 2 * ny, cell, model=model, l2=l2, epsilon=1e-10, do_psf=False
+    )
+    hist = np.zeros((1, l2.nbins, HIST_NBIN))
+    xsum = np.zeros((1, l2.nbins))
+    for rows in (slice(0, nrow // 2), slice(nrow // 2, None)):
+        l2_partition_histogram(piece(rows), model, cell, l2, hist, xsum, epsilon=1e-10)
+    pooled = fit_scales(hist_sums(hist[0], xsum[0], l2.dof), l2.centres(), l2.smooth)
+    exact = out["L2_SCALE"][0]
+    live = np.isfinite(exact)
+    assert live.sum() >= 3
+    np.testing.assert_allclose(pooled[live], exact[live], rtol=5e-3)
 
 
 def test_l2_needs_a_model():

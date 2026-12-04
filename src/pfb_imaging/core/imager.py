@@ -465,6 +465,16 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
     visibilities formed and their histograms accumulated; the fixed point then
     runs on the pooled histograms.
 
+    Args:
+        dt: The scratch tree.
+        groups: Partition key -> its pieces' node paths (not consumed).
+        meta: The image's metadata.
+        model: The rendered band model ``(corr, ny, nx)``.
+        cell_rad, nx, ny: The image grid.
+        real_type: The tree's real dtype.
+        l2: ``l2reweight.L2Config``.
+        nthreads, epsilon, do_wgridding: as ``grid_partition``.
+
     Returns:
         A list of ``(nbins,)`` scales (or ``None``) per Stokes.
     """

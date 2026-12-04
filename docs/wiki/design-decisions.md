@@ -772,8 +772,9 @@ update it (and this page's `last_verified_commit`) in the same session.
   a non-uniform frequency axis; per-plane `FREQ%04d` cards (or `--fits-split-bands`) are a
   separate follow-up.
   **Amended by D72:** under L2 reweighting a partition's `freq_out` adds the shift tau
-  causes to this frequency, and `BEAM` stays on the weights before tau, because the beam
-  is placed before the degrid that tau depends on.
+  causes to this frequency, and a partition's `BEAM` stays on the pieces' weights before
+  tau, because it is placed before the degrid that tau depends on. The band's `BEAM` and
+  `freq_out` are reduced with the reweighted partition wsums, as before.
 - **Source:** issue #296; `src/pfb_imaging/utils/stokes2vis.py` (`stokes_vis`);
   `src/pfb_imaging/core/imager.py` (`_concat_pieces`, `_grid_image`, `band_centres`);
   `src/pfb_imaging/utils/fits.py` (`dt2fits` sort key); commits 44bfbab, 090711e, 39cfb6c,
@@ -2827,8 +2828,9 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     partition of an output image: a first sweep inside the pass-2 task degrids every
     `--l2-piece-stride`-th piece and keeps only per-bin histograms of `log10 x` (0.094 dex),
     on which the same fixed point runs.
-  - Fallbacks: fewer than 3 bins with a positive scale give one scale per partition; an
-    exactly zero residual (or bin) keeps its weights; non-finite residuals take no part.
+  - Fallbacks: fewer than 3 bins with a positive scale give one scale for the whole fit (a
+    partition, or the image in `image` mode); an exactly zero residual (or bin) keeps its
+    weights; non-finite residuals take no part.
 - **Rationale:**
   - Whitening with the weights the model was fit with was considered first, because natural
     whitening down-weighted extended emission. But on pure noise it tapers: `E[x] ∝ 1/D`,
@@ -2852,15 +2854,17 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - The model is rendered at the prediction (D65), before τ exists. The band records it as
     `model_freq`; each partition's `freq_out` is D28's plus the shift τ causes to the
     channel-weighted frequency of its imaging weights, and the band reduces those. With
-    τ ≡ 1 everything reduces to a run without L2. The D65 checks run on the weights before
-    τ. `BEAM` stays on the weights before τ (D28 amended).
+    τ ≡ 1 everything reduces to a run without L2 (measured to 2.4e-14 across robust and
+    natural weighting, I and IQUV, both scale modes). The D65 checks run on the weights
+    before τ. A partition's `BEAM` stays on its pieces' weights before τ; the band's `BEAM`
+    and `freq_out` are reduced with the reweighted wsums (D28 amended).
   - A whole bin inflated by RFI cannot be told from a real excess and is not down-weighted;
     RFI on a minority of a bin's samples is, because the per-bin fixed point is itself
     Student-t.
   - With ν = 5, a few percent of purely Gaussian samples fall below τ = 0.5: the
     Student-t's own tails.
-  - Each partition stores `L2_SCALE (corr, l2_bin)` (NaN where a Stokes was not
-    reweighted, at `--precision`) with the bin centres as `l2_bin`, and the attrs `l2_down`
+  - Each partition stores `L2_SCALE (corr, l2_bin)` (at `--precision`; NaN where a bin's
+    samples kept their weights: empty, zero residual, or a Stokes not reweighted) with the bin centres as `l2_bin`, and the attrs `l2_down`
     (the fraction of samples below τ = 0.5; the weight kept is uninformative, since τ
     averages 1) and `l2_edges`. Band attrs record the L2 options.
   - `grid_partition` grids each Stokes' residual first, then DIRTY and the PSF; without L2

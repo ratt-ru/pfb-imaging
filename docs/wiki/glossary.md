@@ -4,7 +4,7 @@ title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
 timestamp: 2026-12-04T12:00:00Z
-last_verified_commit: ef7124d
+last_verified_commit: 6361a88
 ---
 
 # Domain glossary
@@ -69,8 +69,8 @@ reweighting judges each visibility an outlier or not.
 _Avoid_: sigma, variance (the weights carry those), noise level
 
 **L2 factor**:
-The multiplier L2 reweighting applies to one visibility's weight: below 1 for an outlier, about
-1 otherwise, and 1 on average over a bin.
+The multiplier L2 reweighting applies to one visibility's weight: well below 1 for an outlier, up
+to (dof + 2) / dof for a small residual, and 1 on average over a bin.
 _Avoid_: tau in prose, robust weight (that is the Briggs weighting), reweighting factor
 
 ## Parallelism
