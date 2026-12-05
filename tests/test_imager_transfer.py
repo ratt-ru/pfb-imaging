@@ -75,6 +75,31 @@ def test_transfer_refuses_a_missing_product_before_ray(ms_name, tmp_path, monkey
         )
 
 
+@pytest.mark.parametrize(
+    "kw, match",
+    [
+        (dict(l2_reweight_dof=5.0), "needs --transfer-model-from"),
+        (dict(l2_reweight_dof=-1.0, transfer_model_from="m"), "must be positive"),
+        (dict(l2_reweight_dof=5.0, l2_nbins=0, transfer_model_from="m"), "l2_nbins"),
+        (dict(l2_reweight_dof=5.0, l2_piece_stride=0, transfer_model_from="m"), "stride"),
+    ],
+)
+def test_l2_refusals_before_ray(ms_name, tmp_path, monkeypatch, kw, match):
+    """L2 reweighting needs a transferred model and sane options, checked before Ray (#432)."""
+    _no_ray(monkeypatch)
+    if kw.get("transfer_model_from") == "m":
+        kw["transfer_model_from"] = _write_mds(tmp_path / "m.mds", radec=_ms_radec(ms_name), cell_rad=1e-5)
+    with pytest.raises(ValueError, match=match):
+        imager_core(
+            [Path(ms_name)],
+            str(tmp_path / "out"),
+            overwrite=True,
+            keep_ray_alive=True,
+            log_directory=str(tmp_path / "logs"),
+            **kw,
+        )
+
+
 def test_transfer_refuses_a_missing_path_before_ray(ms_name, tmp_path, monkeypatch):
     _no_ray(monkeypatch)
     with pytest.raises(ValueError, match="No .mds"):
@@ -244,34 +269,21 @@ def test_residual_sweep_holds_one_streamed_partition():
     assert held == [False, False, False]
 
 
-@pytest.mark.slow
-def test_transferred_truth_nulls_the_residual(sky_truth, ms_meta, ms_name, tmp_path):
-    """Transfer the injected sky; pass 2's RESIDUAL must be ~0 and deconv must resume.
+def _truth_mds(ms, sky_truth, ms_meta, common, tmp_path):
+    """Image ``ms`` once and write the injected sky at its bands' frequencies as an .mds.
 
-    Same construction as test_imager_degrid_nulls_the_residual, but the
-    subtraction happens in the imager's pass 2 instead of via degrid.
+    Returns:
+        ``(mds_path, model, wsum, dirty_peak, bdirty_peak)``: the model cube
+        ``(band, 1, ny, nx)``, the first run's total wsum and its wsum-normalised
+        DIRTY and BDIRTY peaks.
     """
     import xarray as xr
     from pfb_model_spec.utils.io import model_to_ds
 
     from pfb_imaging.operators.gridder import wgridder_conventions
 
-    common = dict(
-        channels_per_image=4,
-        integrations_per_image=-1,
-        product="I",
-        nx=sky_truth.nx,
-        ny=sky_truth.ny,
-        cell_size=sky_truth.cell_size,
-        robustness=0.0,
-        psf=True,
-        fits_mfs=False,
-        fits_cubes=False,
-        overwrite=True,
-        keep_ray_alive=True,
-    )
     first = str(tmp_path / "first")
-    imager_core([Path(ms_name)], first, **common)
+    imager_core([Path(ms)], first, **common)
     dt = xr.open_datatree(first + "_I.dt", engine="zarr", chunks=None)
     try:
         nodes = sorted(n for n in dt.children if n.startswith("band"))
@@ -312,6 +324,34 @@ def test_transferred_truth_nulls_the_residual(sky_truth, ms_meta, ms_name, tmp_p
         stokes=["I"],
         writer_version="test",
     )
+    return mds_path, model, wsum, dirty_peak, bdirty_peak
+
+
+@pytest.mark.slow
+def test_transferred_truth_nulls_the_residual(sky_truth, ms_meta, ms_name, tmp_path):
+    """Transfer the injected sky; pass 2's RESIDUAL must be ~0 and deconv must resume.
+
+    Same construction as test_imager_degrid_nulls_the_residual, but the
+    subtraction happens in the imager's pass 2 instead of via degrid.
+    """
+    import xarray as xr
+
+    common = dict(
+        channels_per_image=4,
+        integrations_per_image=-1,
+        product="I",
+        nx=sky_truth.nx,
+        ny=sky_truth.ny,
+        cell_size=sky_truth.cell_size,
+        robustness=0.0,
+        psf=True,
+        fits_mfs=False,
+        fits_cubes=False,
+        overwrite=True,
+        keep_ray_alive=True,
+    )
+    mds_path, model, wsum, dirty_peak, bdirty_peak = _truth_mds(ms_name, sky_truth, ms_meta, common, tmp_path)
+    nx, ny = sky_truth.nx, sky_truth.ny
 
     second = str(tmp_path / "second")
     fits_dir = tmp_path / "fits"
@@ -393,3 +433,86 @@ def test_transferred_truth_nulls_the_residual(sky_truth, ms_meta, ms_name, tmp_p
         fits_cubes=False,
         log_directory=str(tmp_path / "logs"),
     )
+
+
+@pytest.mark.slow
+def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, writable_ms, tmp_path):
+    """Visibilities corrupted far beyond the noise get tau ~ 0, and the residual is cleaner (#432, D72).
+
+    The truth sky plus Gaussian noise, with 0.5% of (row, channel) samples
+    corrupted at 100x the noise, is imaged against the transferred truth with
+    and without L2 reweighting, on one scratch, with the noise scales fitted
+    per partition and pooled over each output image.
+    """
+    import arcae
+    import xarray as xr
+
+    rng = np.random.default_rng(11)
+    with arcae.table(writable_ms, readonly=False) as tab:
+        data = np.asarray(tab.getcol("DATA"))
+        flag = np.asarray(tab.getcol("FLAG"))
+        sigma = 0.01 * np.abs(data).max()
+        noise = sigma * (rng.standard_normal(data.shape) + 1j * rng.standard_normal(data.shape))
+        bad = rng.random(data.shape[:2]) < 0.005
+        data = data + noise + 100 * bad[:, :, None] * noise
+        tab.putcol("DATA", data.astype(data.dtype))
+    nbad = float((bad & ~flag.all(axis=-1)).sum()) / float((~flag.all(axis=-1)).sum())
+
+    common = dict(
+        channels_per_image=4,
+        integrations_per_image=-1,
+        product="I",
+        nx=sky_truth.nx,
+        ny=sky_truth.ny,
+        cell_size=sky_truth.cell_size,
+        robustness=0.0,
+        psf=False,
+        fits_mfs=False,
+        fits_cubes=False,
+        overwrite=True,
+        keep_ray_alive=True,
+    )
+    mds_path, *_ = _truth_mds(writable_ms, sky_truth, ms_meta, common, tmp_path)
+
+    def run(**kw):
+        out = str(tmp_path / "l2")
+        imager_core([Path(writable_ms)], out, transfer_model_from=mds_path, **common, **kw)
+        dt = xr.open_datatree(out + "_I.dt", engine="zarr", chunks=None)
+        bands = {n: dt[n] for n in sorted(dt.children) if n.startswith("band")}
+        return dt, bands
+
+    dt, plain = run()
+    plain_w = {n: {p: b[p].ds.WEIGHT.values for p in b.children} for n, b in plain.items()}
+    plain_rms = {n: float(np.std(b.ds.RESIDUAL.values) / b.ds.WSUM.values[0]) for n, b in plain.items()}
+    dt.close()
+
+    for scale_per in ("partition", "image"):
+        _check_l2_run(run, scale_per, plain_w, plain_rms, nbad)
+
+
+def _check_l2_run(run, scale_per, plain_w, plain_rms, nbad):
+    """One L2 run against the plain run's weights and residual."""
+    dt, l2 = run(l2_reweight_dof=5.0, l2_scale_per=scale_per)
+    try:
+        for n, band in l2.items():
+            a = band.ds.attrs
+            assert a["l2_reweight_dof"] == 5.0 and a["l2_scale_per"] == scale_per
+            # the model was rendered at the prediction; the band reports what was gridded
+            assert a["model_freq"] > 0 and abs(a["freq_out"] / a["model_freq"] - 1) < 1e-2
+            ratios = []
+            for p, part in band.children.items():
+                assert "L2_SCALE" in part.ds and np.isfinite(part.ds.L2_SCALE.values).any()
+                # equal-count bins from pass 1's histograms: one more edge than bins
+                assert len(part.attrs["l2_edges"]) == part.ds.sizes["l2_bin"] + 1
+                on = part.ds.MASK.values.astype(bool)
+                ratios.append((part.ds.WEIGHT.values[0][on] / plain_w[n][p][0][on]))
+            ratios = np.concatenate(ratios)
+            # the corrupted samples, and essentially only they, are all but removed
+            frac = float((ratios < 0.05).mean())
+            assert 0.5 * nbad < frac < 2 * nbad, (frac, nbad)
+            rms = float(np.std(band.ds.RESIDUAL.values) / band.ds.WSUM.values[0])
+            # the model-mismatch floor of the transferred truth (up to 5% of the dirty
+            # peak, test_transferred_truth_nulls_the_residual) stays; 0.56x measured
+            assert rms < 0.75 * plain_rms[n], (rms, plain_rms[n])
+    finally:
+        dt.close()

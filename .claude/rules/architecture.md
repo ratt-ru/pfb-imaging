@@ -160,7 +160,7 @@ Two Ray-distributed passes over MSv4 data into a single `xarray.DataTree` (`.dt`
   broadcast from `OBSERVATION::TELESCOPE_NAME` and is identical for every
   antenna). The cross group's beam is stored as `Re(B)` (D46).
 * **The tree is uniformly at `--precision`** except `UVW`/`FREQ` (always f8), `MASK` (u1) and
-  the scratch's `COUNTS_INDEX`/`COUNTS_VALUE` (i8 cell indices and sample counts, D71).
+  the scratch's `COUNTS_INDEX`/`COUNTS_VALUE`/`UVLEN_HIST` (i8 cell indices and counts, D71, D72).
   ducc enforces this; it is not a memory optimisation (D27).
 * **Memory discipline — do not regress** (`docs/wiki/memory-and-ray.md` has the measured
   story; D44 is the test-harness equivalent):
@@ -188,6 +188,11 @@ Two Ray-distributed passes over MSv4 data into a single `xarray.DataTree` (`.dt`
   `_grid_image_body` holds at its peak must update those estimates and re-measure them with
   memray; `tests/test_memplan.py` pins the measured production peaks. Never rescale the cluster
   between passes: change the claims.
+* **L2 reweighting is per Stokes and inside pass 2 (D72).** `grid_partition` multiplies each
+  Stokes' imaging weights by the L2 factor before anything is gridded, from the natural weights
+  it keeps beside them; the counts never see it (D71). Never make it cumulative across runs
+  (always from the scratch's natural weights), and keep the D65 checks on the weights before
+  the factor.
 * **Deconvolution operators.** `HessianTree` is PSF-convolution only;
   `gridder.residual_from_partitions` owns deconv's exact degrid/grid path and **never recomputes
   the PSF** (the imager's transfer residual is gridded from residual visibilities in pass 2
