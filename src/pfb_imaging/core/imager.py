@@ -31,7 +31,7 @@ from pfb_imaging.utils.baselines import (
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
-from pfb_imaging.utils.l2reweight import HIST_NBIN, L2_MIN_SAMPLES, fit_scales, hist_sums, l2_config, l2_edges
+from pfb_imaging.utils.l2reweight import HIST_NBIN, L2_MIN_SAMPLES, l2_config, l2_edges, median_scales
 from pfb_imaging.utils.memplan import (
     GIB,
     P1_THREADS,
@@ -467,8 +467,8 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
 
     Every ``l2.piece_stride``-th piece of each partition is loaded, its residual
     visibilities formed and their histograms accumulated over the image's bins
-    (``meta["l2_edges"]``, the same for every partition); the fixed point then
-    runs on the pooled histograms.
+    (``meta["l2_edges"]``, the same for every partition); the scales are the
+    pooled histograms' medians.
 
     Args:
         dt: The scratch tree.
@@ -483,21 +483,19 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
     Returns:
         A list of ``(nbins,)`` scales (or ``None``) per Stokes.
     """
-    hist = xsum = None
+    hist = None
     edges = next(iter(meta["l2_edges"].values()))
     nbins = edges.size - 1
     for key in sorted(groups):
         part = _load_partition(dt, groups[key][:: l2.piece_stride], meta, cell_rad, nx, ny, real_type, nthreads)
         if hist is None:
             hist = np.zeros((part.corr.size, nbins, HIST_NBIN))
-            xsum = np.zeros((part.corr.size, nbins))
         l2_partition_histogram(
             part,
             model,
             cell_rad,
             edges,
             hist,
-            xsum,
             l0=meta.get("l0", 0.0),
             m0=meta.get("m0", 0.0),
             nthreads=nthreads,
@@ -506,7 +504,7 @@ def _l2_image_scales(dt, groups, meta, model, cell_rad, nx, ny, real_type, l2, n
         )
         del part
         gc.collect()
-    return [fit_scales(hist_sums(hist[c], xsum[c], l2.dof), nbins) for c in range(hist.shape[0])]
+    return [median_scales(hist[c]) for c in range(hist.shape[0])]
 
 
 def fit_l2_edges(node_hists: list[dict], l2) -> dict:

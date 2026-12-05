@@ -5,6 +5,7 @@ import pytest
 from scipy.constants import c as lightspeed
 
 from pfb_imaging.utils.l2reweight import (
+    CHI2_2_MEDIAN,
     HIST_NBIN,
     L2_DOWN,
     L2_MAX_BINS,
@@ -14,11 +15,10 @@ from pfb_imaging.utils.l2reweight import (
     UVLEN_NBIN,
     accumulate_hist,
     apply_l2,
-    fit_scales,
-    hist_sums,
+    gauss_mean_tau,
     l2_config,
     l2_edges,
-    partition_sums,
+    median_scales,
     sample_bins,
     uvlen_hist,
 )
@@ -57,11 +57,16 @@ def _data(profile=None, nrow=4000, nchan=8, seed=0, outliers=0.0, nbins=32, wran
     return edges, bins, wnat, r, bad
 
 
-def _tau(edges, bins, wnat, r):
-    nbins = edges.size - 1
-    scale = fit_scales(partition_sums(bins, wnat, r, DOF, nbins), nbins)
+def _scales(edges, bins, wnat, r):
+    hist = np.zeros((edges.size - 1, HIST_NBIN))
+    accumulate_hist(bins, wnat, r, hist)
+    return median_scales(hist)
+
+
+def _tau(edges, bins, wnat, r, dof=DOF):
+    scale = _scales(edges, bins, wnat, r)
     w = wnat.copy()
-    down = apply_l2(bins, wnat, r, scale, DOF, w)
+    down = apply_l2(bins, wnat, r, scale, dof, w)
     return w / wnat, scale, down
 
 
@@ -131,10 +136,9 @@ def test_l2_edges_of_nothing_or_too_little_is_one_bin():
 def test_gaussian_residuals_are_not_tapered(profile):
     """Whatever the noise scale does with baseline length, Gaussian data keep tau ~ 1 along |uv|.
 
-    Measured over |uv| deciles, not over the bins: at a bin's fixed point its
-    mean tau is 1 by construction, so a taper can only hide inside a bin,
-    where the scale varies across it. With 32 bins of 1000 that stays small;
-    a small fit's few wide bins taper more (D72).
+    Measured over |uv| deciles, not over the bins, because a taper can hide
+    inside a bin where the scale varies across it. With 32 bins of 1000 that
+    stays small; a small fit's few wide bins taper more (D72).
     """
     edges, bins, wnat, r, _ = _data(PROFILES[profile])
     tau, _, _ = _tau(edges, bins, wnat, r)
@@ -147,24 +151,61 @@ def test_gaussian_residuals_are_not_tapered(profile):
 
 
 def test_outliers_get_the_irls_weight():
-    """Outliers are down-weighted to (dof + 2) / (dof + x / s); clean samples are not."""
+    """Outliers are down-weighted to (dof + 2) / (dof + x / s) over its Gaussian mean; clean samples are not."""
     edges, bins, wnat, r, bad = _data(outliers=0.01)
     tau, scale, down = _tau(edges, bins, wnat, r)
     x = np.abs(r) ** 2 * wnat
-    np.testing.assert_allclose(tau, (DOF + 2) / (DOF + x / scale[bins]), rtol=1e-12)
+    np.testing.assert_allclose(tau, (DOF + 2) / (DOF + x / scale[bins]) / gauss_mean_tau(DOF), rtol=1e-12)
     assert np.median(tau[bad]) < 0.02
     assert np.median(tau[~bad]) > 0.9
-    # the injected 1% and the Student-t's own Gaussian tails (x / s > 9 at dof 5)
-    assert 0.01 < down < 0.06
+    # the injected 1% and the Student-t's own Gaussian tails (x / s > 8.2 at dof 5)
+    assert 0.01 < down < 0.05
     assert down == pytest.approx((tau < L2_DOWN).mean())
 
 
-def test_the_fixed_point_tau_averages_one_per_bin():
-    """At the EM fixed point tau * (dof + x/s) = dof + 2, so tau sums to the bin's sample count."""
-    edges, bins, wnat, r, _ = _data(outliers=0.02)
+def test_gaussian_bins_average_one():
+    """The scale is the median over the chi-square's, and tau is over its Gaussian mean: clean bins average 1."""
+    edges, bins, wnat, r, _ = _data(PROFILES["knee"])
     tau, _, _ = _tau(edges, bins, wnat, r)
     for b in range(edges.size - 1):
-        assert tau[bins == b].mean() == pytest.approx(1.0, abs=1e-2)
+        assert tau[bins == b].mean() == pytest.approx(1.0, abs=0.04)
+
+
+@pmp("dof", [2.0, 5.0, 30.0])
+@pmp("frac", [0.1, 0.25, 0.4])
+def test_heavy_rfi_on_the_short_baselines_is_caught(dof, frac):
+    """RFI on up to half a bin's samples is down-weighted, whatever the dof (D72).
+
+    The shortest quarter of the samples (the first quarter of the equal-count
+    bins) carries a 10x diffuse excess and RFI
+    on ``frac`` of its samples. A Student-t EM scale breaks down at 2 / (dof + 2)
+    (29% at dof 5) and then absorbs the RFI; the median breaks down only at 50%.
+    Clean samples beside the RFI gain some weight, the more the smaller the dof
+    (the EM scale gave them 1.71 at dof 2 and 40%), and long baselines none.
+    """
+    rng, uvw, freq = _tracks(8000, 8, 3)
+    mask = np.ones((8000, 8), np.uint8)
+    edges = l2_edges(uvlen_hist(uvw, freq, mask), 32)
+    bins = sample_bins(uvw, freq, mask, edges)
+    short = bins < (edges.size - 1) // 4
+    wnat = rng.uniform(0.1, 10.0, bins.shape)
+    s = np.where(short, 10.0, 1.0)
+    r = (rng.standard_normal(s.shape) + 1j * rng.standard_normal(s.shape)) * np.sqrt(s / wnat)
+    rfi = short & (rng.random(s.shape) < frac)
+    r[rfi] *= 30
+    tau, _, _ = _tau(edges, bins, wnat, r, dof)
+    assert np.median(tau[rfi]) < 0.1
+    assert tau[short & ~rfi].mean() < 1 + frac
+    assert tau[~short].mean() == pytest.approx(1.0, abs=0.02)
+
+
+def test_gauss_mean_tau_is_the_chi_square_mean_and_tends_to_one():
+    y = 2 * np.random.default_rng(4).exponential(size=2_000_000)
+    for dof in (0.5, 2.0, 5.0, 30.0):
+        assert gauss_mean_tau(dof) == pytest.approx(((dof + 2) / (dof + y)).mean(), rel=2e-3)
+    # continuous across the switch to the asymptotic series at dof = 1200
+    assert gauss_mean_tau(1200.0 - 1e-9) == pytest.approx(gauss_mean_tau(1200.0), rel=1e-9)
+    assert gauss_mean_tau(1e6) == pytest.approx(1.0, rel=1e-6)
 
 
 def test_a_zero_residual_reweights_nothing():
@@ -182,6 +223,27 @@ def test_a_bin_with_a_zero_residual_keeps_its_weights():
     assert (tau[zero] == 1).all() and scale[0] == 0 and (scale[1:] > 0).all()
 
 
+def test_exact_zero_residuals_take_no_part_in_the_scale():
+    """Exact zeros are not noise: 40% of a bin's residuals zeroed leaves its scale that of the rest."""
+    edges, bins, wnat, r, _ = _data()
+    ref = _scales(edges, bins, wnat, r)
+    zero = (bins == 0) & (np.random.default_rng(6).random(bins.shape) < 0.4)
+    r0 = r.copy()
+    r0[zero] = 0
+    keep = bins == 0
+    hist = np.zeros((edges.size - 1, HIST_NBIN))
+    accumulate_hist(bins[keep & ~zero][:, None], wnat[keep & ~zero][:, None], r[keep & ~zero][:, None], hist)
+    scale = _scales(edges, bins, wnat, r0)
+    assert scale[0] == median_scales(hist)[0]
+    np.testing.assert_array_equal(scale[1:], ref[1:])
+
+
+def test_a_median_off_the_histogram_warns():
+    edges, bins, wnat, r, _ = _data()
+    with pytest.warns(UserWarning, match="only bounds"):
+        _scales(edges, bins, wnat, r * 1e-9)
+
+
 def test_non_finite_residuals_take_no_part():
     """A NaN or inf residual neither informs the scales nor disables the reweighting."""
     edges, bins, wnat, r, _ = _data(outliers=0.01)
@@ -194,24 +256,27 @@ def test_non_finite_residuals_take_no_part():
     np.testing.assert_allclose(scale, scale_ref, rtol=1e-2)
 
 
-def test_histogram_pooling_matches_the_exact_fixed_point():
-    """image mode's histograms reproduce the exact per-sample fixed point to the bin width."""
+def test_histogram_median_matches_the_exact_median_and_pools():
+    """The interpolated histogram median is the exact one to within a column (2.7%), and pools across partitions.
+
+    A median of 1000 samples is itself uncertain by ~4.6%, so the column costs nothing that matters.
+    """
     edges, bins, wnat, r, _ = _data(PROFILES["excess x100"], outliers=0.01)
     nbins = edges.size - 1
-    exact = fit_scales(partition_sums(bins, wnat, r, DOF, nbins), nbins)
-    hist = np.zeros((nbins, HIST_NBIN))
-    xsum = np.zeros(nbins)
+    x = np.abs(r) ** 2 * wnat
+    exact = np.array([np.median(x[bins == b]) for b in range(nbins)]) / CHI2_2_MEDIAN
+    whole = _scales(edges, bins, wnat, r)
+    np.testing.assert_allclose(whole, exact, rtol=1.5e-2)
     # two halves accumulated separately, as two partitions are
+    hist = np.zeros((nbins, HIST_NBIN))
     half = r.shape[0] // 2
-    accumulate_hist(bins[:half], wnat[:half], r[:half], hist, xsum)
-    accumulate_hist(bins[half:], wnat[half:], r[half:], hist, xsum)
-    pooled = fit_scales(hist_sums(hist, xsum, DOF), nbins)
-    np.testing.assert_allclose(pooled, exact, rtol=5e-3)
-    # an exactly zero residual is told exactly, as in partition mode
+    accumulate_hist(bins[:half], wnat[:half], r[:half], hist)
+    accumulate_hist(bins[half:], wnat[half:], r[half:], hist)
+    np.testing.assert_array_equal(median_scales(hist), whole)
+    # an exactly zero residual is told exactly
     hist[:] = 0
-    xsum[:] = 0
-    accumulate_hist(bins, wnat, np.zeros_like(r), hist, xsum)
-    assert fit_scales(hist_sums(hist, xsum, DOF), nbins) is None
+    accumulate_hist(bins, wnat, np.zeros_like(r), hist)
+    assert median_scales(hist) is None
 
 
 def test_sample_bins_follows_the_edges_and_skips_masked():
@@ -227,6 +292,7 @@ def test_sample_bins_follows_the_edges_and_skips_masked():
     "kw, match",
     [
         (dict(dof=0.0), "dof"),
+        (dict(dof=np.inf), "dof"),
         (dict(nbins=0), "nbins"),
         (dict(nbins=L2_MAX_BINS + 1), "nbins"),
         (dict(scale_per="band"), "scale_per"),

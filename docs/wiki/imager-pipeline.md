@@ -256,8 +256,9 @@ without it.
 
    **L2 reweighting** (`--l2-reweight-dof`, needs `--transfer-model-from`; D72) happens inside
    `grid_partition`, per Stokes: once the Briggs weights are formed it degrids the model,
-   fits a noise scale per baseline-length bin to the residuals against the natural weights
-   it keeps aside (`utils/l2reweight.fit_scales`). The bins hold equal numbers of
+   measures a noise scale per baseline-length bin, the median of the residuals weighted by
+   the natural weights it keeps aside (`utils/l2reweight.median_scales`, from per-bin
+   histograms that `accumulate_hist` fills). The bins hold equal numbers of
    visibilities; the driver places their edges per fit (`meta["l2_edges"]`) from the
    `UVLEN_HIST` every pass-1 piece records. It then multiplies that Stokes' imaging weights by
    the L2 factor and grids its residual; DIRTY and the PSF are gridded afterwards with the

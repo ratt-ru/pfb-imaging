@@ -5,9 +5,12 @@ Each visibility's natural weight is multiplied by a Student-t factor
     tau = (dof + 2) / (dof + |r|^2 w_nat / s_b)
 
 where ``r`` is its residual against a transferred model, ``w_nat`` its natural
-weight and ``s_b`` the noise scale of its baseline-length bin. ``s_b`` and
-``tau`` are iterated to a fixed point per bin (the EM scale update of a complex
-Student-t, for which ``E[|r|^2 w_nat / s] = 2`` under Gaussian noise). The bins
+weight and ``s_b`` the noise scale of its baseline-length bin: the median of
+``x = |r|^2 w_nat`` over the bin divided by ``2 ln 2``, the median of ``x / s``
+under Gaussian noise (a chi-square with two degrees of freedom). Unlike the
+Student-t EM scale it breaks down only when RFI fills half a bin, whatever the
+degrees of freedom, so heavy RFI on the short baselines is still down-weighted
+(D72). ``tau`` is divided by its Gaussian mean, so clean data average 1. The bins
 hold about equal numbers of visibilities, at least ``L2_MIN_SAMPLES`` each: the
 driver places their edges from the visibility histograms pass 1 records over a
 fixed log-|uv| grid (``uvlen_hist``), so every bin's scale is measured to about
@@ -16,28 +19,29 @@ outlier test, so ``tau`` is relative to 1 and the weights keep their absolute
 scale; the density of robust weighting never sees ``tau``.
 """
 
-from collections.abc import Callable
+import warnings
 from typing import NamedTuple
 
 import numpy as np
 from numba import njit
 from scipy.constants import c as lightspeed
+from scipy.special import exp1
 
-# fixed-point controls (constants by design, #432)
-L2_TOL = 1e-3  # stop at this largest relative change of a bin's scale
-L2_MAXITER = 20
-# visibilities per bin: the sd of a bin's log-scale is ~1/sqrt(N), ~3% here
+# visibilities per bin: a bin's median scale is uncertain by ~1.44/sqrt(N), ~4.6% here
 L2_MIN_SAMPLES = 1000
 L2_MAX_BINS = 1000  # the bin index is int16
 # pass 1's visibility histogram over |uv|: a fixed absolute log grid, so it
 # depends on no run setting (0.45% wide bins from 1 to 1e8 wavelengths)
 UVLEN_LOG_LO, UVLEN_LOG_HI, UVLEN_NBIN = 0.0, float(np.log(1e8)), 4096
-# image mode pools log10(|r|^2 w_nat) in histograms over this range (~0.094 dex bins)
-HIST_LOG_LO, HIST_LOG_HI, HIST_NBIN = -12.0, 12.0, 256
+# the scales are medians of per-bin histograms of log10(|r|^2 w_nat) over this
+# range (0.012 dex, 2.7% wide columns, interpolated: within a fraction of a column,
+# well below the ~4.6% sampling error of a median of 1000)
+HIST_LOG_LO, HIST_LOG_HI, HIST_NBIN = -12.0, 12.0, 2048
+# median of a chi-square with two degrees of freedom: median(x) / s under Gaussian noise
+CHI2_2_MEDIAN = 2 * np.log(2)
 L2_SCALES_PER = ("partition", "image")
-# a sample is reported as down-weighted below this tau. tau averages exactly 1
-# over a bin at the fixed point, so the weight it keeps says nothing; how many
-# samples it suppresses does
+# a sample is reported as down-weighted below this tau. tau averages 1 over a
+# clean bin, so the weight it keeps says little; how many samples it suppresses does
 L2_DOWN = 0.5
 
 
@@ -47,7 +51,7 @@ class L2Config(NamedTuple):
     Attributes:
         dof: Student-t degrees of freedom of the complex residuals.
         nbins: The most baseline-length bins a fit may have.
-        scale_per: ``"partition"`` or ``"image"``: what one fixed point pools.
+        scale_per: ``"partition"`` or ``"image"``: what one scale fit pools.
         piece_stride: ``image`` mode estimates the scales from every k-th piece.
     """
 
@@ -61,7 +65,7 @@ def l2_config(dof: float, nbins: int, scale_per: str = "partition", piece_stride
     """A validated ``L2Config``.
 
     Args:
-        dof: Student-t degrees of freedom (``> 0``).
+        dof: Student-t degrees of freedom (``> 0`` and finite).
         nbins: The most bins a fit may have, in ``[1, L2_MAX_BINS]``.
         scale_per, piece_stride: as ``L2Config``.
 
@@ -72,8 +76,8 @@ def l2_config(dof: float, nbins: int, scale_per: str = "partition", piece_stride
         ValueError: on a non-positive ``dof`` or ``piece_stride``, a bin count
             out of range or an unknown ``scale_per``.
     """
-    if not dof > 0:
-        raise ValueError(f"l2_reweight_dof must be positive, got {dof}")
+    if not (dof > 0 and np.isfinite(dof)):
+        raise ValueError(f"l2_reweight_dof must be positive and finite, got {dof}")
     if not 1 <= nbins <= L2_MAX_BINS:
         raise ValueError(f"l2_nbins must be in [1, {L2_MAX_BINS}], got {nbins}")
     if scale_per not in L2_SCALES_PER:
@@ -201,31 +205,23 @@ def _sample_x(bins, wnat, rvis, r, f):
     return b, x
 
 
-@njit(nogil=True, cache=True)
-def _bin_sums(bins, wnat, rvis, scale, dof, nbins, first):
-    """Per-bin ``sum(tau * x)`` and sample count, in float64 whatever the data precision.
+def gauss_mean_tau(dof: float) -> float:
+    """``E[(dof + 2) / (dof + y)]`` for ``y`` chi-square with two degrees of freedom.
 
-    ``tau`` is 1 on the first pass (``first``) and where a bin's scale is not positive.
+    Equals ``(dof + 2) / 2 * exp(z) E1(z)`` with ``z = dof / 2``; dividing tau by it
+    makes tau average 1 over Gaussian noise.
     """
-    num = np.zeros(nbins)
-    cnt = np.zeros(nbins)
-    nrow, nchan = bins.shape
-    for r in range(nrow):
-        for f in range(nchan):
-            b, x = _sample_x(bins, wnat, rvis, r, f)
-            if b < 0:
-                continue
-            s = scale[b]
-            if first or not s > 0:
-                num[b] += x
-            else:
-                num[b] += (dof + 2) / (dof + x / s) * x
-            cnt[b] += 1
-    return num, cnt
+    z = dof / 2
+    if z < 600:  # neither factor over- or underflows
+        ez = float(np.exp(z) * exp1(z))
+    else:  # asymptotic series, relative error ~ 24 / z**4 < 2e-10
+        iz = 1 / z
+        ez = iz * (1 - iz * (1 - iz * (2 - 6 * iz)))
+    return (dof + 2) / 2 * ez
 
 
 @njit(nogil=True, cache=True)
-def _apply_tau(bins, wnat, rvis, scale, dof, wimg):
+def _apply_tau(bins, wnat, rvis, scale, dof, norm, wimg):
     """Multiply ``wimg`` by tau in place; return the samples reweighted and those with tau below ``L2_DOWN``."""
     nsamp = 0
     ndown = 0
@@ -236,7 +232,7 @@ def _apply_tau(bins, wnat, rvis, scale, dof, wimg):
             if b < 0:
                 continue
             s = scale[b]
-            tau = (dof + 2) / (dof + x / s) if s > 0 else 1.0
+            tau = norm * (dof + 2) / (dof + x / s) if s > 0 else 1.0
             wimg[r, f] *= tau
             nsamp += 1
             if tau < L2_DOWN:
@@ -245,15 +241,17 @@ def _apply_tau(bins, wnat, rvis, scale, dof, wimg):
 
 
 @njit(nogil=True, cache=True)
-def accumulate_hist(bins, wnat, rvis, hist, xsum):
-    """Add one Stokes' samples to the per-bin histograms of ``log10 x`` used by ``image`` mode.
+def accumulate_hist(bins, wnat, rvis, hist):
+    """Add one Stokes' samples to the per-bin histograms of ``log10 x`` the scales are the medians of.
 
     Args:
-        bins, wnat, rvis: as ``partition_sums``.
-        hist: ``(nbins, HIST_NBIN)`` counts, updated in place. ``x`` beyond the
-            histogram's range goes to its end bins; ``x = 0`` to the first.
-        xsum: ``(nbins,)`` exact float64 ``sum(x)``, updated in place: the
-            first pass of the fixed point, and what tells a zero residual.
+        bins: ``(row, chan)`` bin indices (``sample_bins``).
+        wnat: ``(row, chan)`` natural weights.
+        rvis: ``(row, chan)`` residual visibilities.
+        hist: ``(nbins, HIST_NBIN)`` counts over the log grid, updated in place;
+            ``x`` beyond the grid goes to its end columns. Exact zeros take no part
+            in the scale (they are not noise, and would pull the median down) and
+            are not counted.
     """
     nh = hist.shape[1]
     dh = (HIST_LOG_HI - HIST_LOG_LO) / nh
@@ -263,85 +261,48 @@ def accumulate_hist(bins, wnat, rvis, hist, xsum):
             b, x = _sample_x(bins, wnat, rvis, r, f)
             if b < 0:
                 continue
-            lx = np.log10(x) if x > 0 else HIST_LOG_LO
-            h = int(np.floor((lx - HIST_LOG_LO) / dh))
-            hist[b, min(max(h, 0), nh - 1)] += 1
-            xsum[b] += x
+            if x > 0:
+                h = int(np.floor((np.log10(x) - HIST_LOG_LO) / dh))
+                hist[b, min(max(h, 0), nh - 1)] += 1
 
 
-def hist_sums(hist: np.ndarray, xsum: np.ndarray, dof: float) -> Callable:
-    """The fixed point's ``sums(scale, first)`` from per-bin histograms of ``log10 x``.
+def median_scales(hist: np.ndarray) -> np.ndarray | None:
+    """The noise scale of every bin: its median non-zero ``x`` over ``CHI2_2_MEDIAN``.
 
-    Args:
-        hist: ``(nbins, HIST_NBIN)`` counts (``accumulate_hist``).
-        xsum: ``(nbins,)`` exact ``sum(x)``: the first pass, exactly.
-        dof: Student-t degrees of freedom.
-
-    Returns:
-        ``sums(scale, first) -> (num, cnt)``; later passes evaluate tau at the
-        histogram's bin centres.
-    """
-    dh = (HIST_LOG_HI - HIST_LOG_LO) / hist.shape[1]
-    xc = 10.0 ** (HIST_LOG_LO + dh * (np.arange(hist.shape[1]) + 0.5))
-    cnt = hist.sum(axis=1)
-
-    def sums(scale, first):
-        if first:
-            return xsum.copy(), cnt
-        s = np.where(scale > 0, scale, 1.0)[:, None]
-        tau = np.where(scale[:, None] > 0, (dof + 2) / (dof + xc[None, :] / s), 1.0)
-        # a bin of only exact zeros keeps its zero
-        num = np.where(xsum > 0, (hist * tau * xc[None, :]).sum(axis=1), 0.0)
-        return num, cnt
-
-    return sums
-
-
-def partition_sums(bins: np.ndarray, wnat: np.ndarray, rvis: np.ndarray, dof: float, nbins: int) -> Callable:
-    """The fixed point's ``sums(scale, first)`` over one partition's visibilities of one Stokes.
+    The median is interpolated linearly in ``log10 x`` within its histogram column.
+    A median in an end column means ``x`` ran off the grid, so that scale is only
+    a bound; a warning says so.
 
     Args:
-        bins: ``(row, chan)`` bin indices (``sample_bins``).
-        wnat: ``(row, chan)`` natural weights.
-        rvis: ``(row, chan)`` residual visibilities.
-        dof: Student-t degrees of freedom.
-        nbins: Number of bins.
+        hist: ``(nbins, HIST_NBIN)`` counts (``accumulate_hist``), pooled over
+            whatever the fit spans.
 
     Returns:
-        ``sums(scale, first) -> (num, cnt)``.
+        ``(nbins,)`` scales; 0 marks a bin whose samples keep their weights (no
+        non-zero residual in it). ``None`` when no bin has a scale: nothing to
+        reweight.
     """
-
-    def sums(scale, first):
-        return _bin_sums(bins, wnat, rvis, scale, float(dof), nbins, first)
-
-    return sums
-
-
-def fit_scales(sums: Callable, nbins: int) -> np.ndarray | None:
-    """The noise scale of every bin, at the tau/scale fixed point.
-
-    Args:
-        sums: ``sums(scale, first) -> (num, cnt)``: per-bin ``sum(tau * x)``
-            and sample counts (``partition_sums`` or ``hist_sums``).
-        nbins: Number of bins.
-
-    Returns:
-        ``(nbins,)`` scales; 0 marks a bin whose samples keep their weights
-        (empty, or with an exactly zero residual). ``None`` when the whole
-        residual is exactly zero: nothing to reweight.
-    """
-    num, cnt = sums(np.zeros(nbins), True)
-    if not num.sum() > 0:
-        return None
-    scale = None
-    for _ in range(L2_MAXITER):
-        new = np.where(cnt > 0, num / (2 * np.maximum(cnt, 1)), 0.0)
-        done = scale is not None and np.all(np.abs(new - scale) <= L2_TOL * np.maximum(scale, 1e-300))
-        scale = new
-        if done:
-            break
-        num, cnt = sums(scale, False)
-    return scale
+    nbins, ncol = hist.shape
+    dh = (HIST_LOG_HI - HIST_LOG_LO) / ncol
+    scale = np.zeros(nbins)
+    clipped = 0
+    for b in range(nbins):
+        cum = np.cumsum(hist[b])
+        if cum[-1] == 0:
+            continue
+        k = cum[-1] / 2  # rank of the median
+        i = int(np.searchsorted(cum, k))
+        below = cum[i - 1] if i > 0 else 0.0
+        lx = HIST_LOG_LO + dh * (i + (k - below) / hist[b, i])
+        scale[b] = 10.0**lx / CHI2_2_MEDIAN
+        clipped += i in (0, ncol - 1)
+    if clipped:
+        warnings.warn(
+            f"L2 reweighting: the median |r|^2 w_nat of {clipped} baseline-length bin(s) is beyond "
+            f"[1e{HIST_LOG_LO:g}, 1e{HIST_LOG_HI:g}]; their noise scales are only bounds",
+            stacklevel=2,
+        )
+    return scale if np.any(scale > 0) else None
 
 
 def apply_l2(
@@ -350,8 +311,9 @@ def apply_l2(
     """Multiply one Stokes' imaging weights ``wimg`` by tau in place.
 
     Args:
-        bins, wnat, rvis, dof: as ``partition_sums``.
-        scale: ``(nbins,)`` scales (``fit_scales``), or ``None`` to leave the weights.
+        bins, wnat, rvis: as ``accumulate_hist``.
+        scale: ``(nbins,)`` scales (``median_scales``), or ``None`` to leave the weights.
+        dof: Student-t degrees of freedom.
         wimg: ``(row, chan)`` imaging weights, updated in place.
 
     Returns:
@@ -360,5 +322,5 @@ def apply_l2(
     """
     if scale is None:
         return 0.0
-    nsamp, ndown = _apply_tau(bins, wnat, rvis, scale, float(dof), wimg)
+    nsamp, ndown = _apply_tau(bins, wnat, rvis, scale, float(dof), 1.0 / gauss_mean_tau(dof), wimg)
     return ndown / nsamp if nsamp else 0.0

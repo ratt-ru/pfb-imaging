@@ -3,7 +3,7 @@ from ducc0.fft import r2c
 from ducc0.misc import resize_thread_pool
 from ducc0.wgridder.experimental import dirty2vis, vis2dirty
 
-from pfb_imaging.utils.l2reweight import accumulate_hist, apply_l2, fit_scales, partition_sums, sample_bins
+from pfb_imaging.utils.l2reweight import HIST_NBIN, accumulate_hist, apply_l2, median_scales, sample_bins
 from pfb_imaging.utils.misc import fitcleanbeam
 from pfb_imaging.utils.weighting import counts_to_weights
 
@@ -265,7 +265,9 @@ def grid_partition(
             rvis = residual_vis(uvw, freq, mask, vis[c], beam[c], model[c], geom)
             if l2 is not None:
                 if l2_scales is None:
-                    scale = fit_scales(partition_sums(bins, wnat[c], rvis, l2.dof, nbins), nbins)
+                    hist = np.zeros((nbins, HIST_NBIN))
+                    accumulate_hist(bins, wnat[c], rvis, hist)
+                    scale = median_scales(hist)
                 else:
                     scale = l2_scales[c]
                 l2_down[c] = apply_l2(bins, wnat[c], rvis, scale, l2.dof, wgt[c])
@@ -411,7 +413,7 @@ def grid_partition(
 
 
 def l2_partition_histogram(
-    part, model, cell_rad, l2_edges, hist, xsum, l0=0.0, m0=0.0, nthreads=1, epsilon=1e-7, do_wgridding=True
+    part, model, cell_rad, l2_edges, hist, l0=0.0, m0=0.0, nthreads=1, epsilon=1e-7, do_wgridding=True
 ):
     """Add one partition's residuals to the per-Stokes histograms of ``image``-mode L2 reweighting.
 
@@ -426,7 +428,6 @@ def l2_partition_histogram(
         cell_rad: Image cell size (rad).
         l2_edges: The image's baseline-length bin edges in natural log |uv|.
         hist: ``(corr, nbins, HIST_NBIN)`` histograms, updated in place.
-        xsum: ``(corr, nbins)`` exact ``sum(x)``, updated in place.
         l0, m0, nthreads, epsilon, do_wgridding: as ``grid_partition``.
     """
     resize_thread_pool(nthreads)
@@ -443,7 +444,7 @@ def l2_partition_histogram(
     bins = sample_bins(uvw, freq, mask, l2_edges)
     for c in range(part.corr.size):
         rvis = residual_vis(uvw, freq, mask, vis[c], beam[c], model[c], geom)
-        accumulate_hist(bins, wnat[c], rvis, hist[c], xsum[c])
+        accumulate_hist(bins, wnat[c], rvis, hist[c])
         del rvis
 
 

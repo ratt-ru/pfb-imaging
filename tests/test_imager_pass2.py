@@ -613,7 +613,7 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
     identically 1 (a huge dof) the weights, the wsum and the frequency are the
     plain run's.
     """
-    from pfb_imaging.utils.l2reweight import l2_config, l2_edges, uvlen_hist
+    from pfb_imaging.utils.l2reweight import gauss_mean_tau, l2_config, l2_edges, uvlen_hist
 
     rng = np.random.default_rng(5)
     nx = ny = 32
@@ -658,11 +658,12 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
     again = grid_partition(stored, None, **{**kw, "model": None})
     np.testing.assert_allclose(again["DIRTY"], out["DIRTY"], rtol=0, atol=1e-5 * np.abs(out["DIRTY"]).max())
 
-    # pooled scales are used as given: a scale 1e6 times too large leaves every tau ~ (dof + 2) / dof
+    # pooled scales are used as given: a scale 1e6 times too large leaves every
+    # tau ~ (dof + 2) / dof over its Gaussian mean
     given = [np.full(nb, 1e6), None]
     pooled = grid_partition(part, None, l2=l2_config(5.0, 8, "image"), l2_edges=edges, l2_scales=given, **kw)
     np.testing.assert_allclose(pooled["L2_SCALE"][0], 1e6, rtol=1e-6)
-    np.testing.assert_allclose(pooled["WEIGHT"][0] / plain["WEIGHT"][0], 7.0 / 5.0, rtol=1e-4)
+    np.testing.assert_allclose(pooled["WEIGHT"][0] / plain["WEIGHT"][0], 7.0 / 5.0 / gauss_mean_tau(5.0), rtol=1e-4)
     np.testing.assert_array_equal(pooled["WEIGHT"][1], plain["WEIGHT"][1])
 
     # tau identically 1: nothing moves
@@ -675,11 +676,11 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
 def test_image_mode_histograms_match_the_partition_fit():
     """l2_partition_histogram forms the same residuals as grid_partition, and its pooled fit agrees (#432, D72).
 
-    Two halves of one partition accumulated as two pieces, then the histogram
-    fixed point, against the per-sample fixed point grid_partition runs.
+    Two halves of one partition accumulated as two pieces: both modes take the
+    medians of the same histograms, so the pooled scales are the partition's.
     """
     from pfb_imaging.operators.gridder import l2_partition_histogram
-    from pfb_imaging.utils.l2reweight import HIST_NBIN, fit_scales, hist_sums, l2_config, l2_edges, uvlen_hist
+    from pfb_imaging.utils.l2reweight import HIST_NBIN, l2_config, l2_edges, median_scales, uvlen_hist
 
     rng = np.random.default_rng(9)
     nx = ny = 32
@@ -728,14 +729,13 @@ def test_image_mode_histograms_match_the_partition_fit():
         do_psf=False,
     )
     hist = np.zeros((1, nb, HIST_NBIN))
-    xsum = np.zeros((1, nb))
     for rows in (slice(0, nrow // 2), slice(nrow // 2, None)):
-        l2_partition_histogram(piece(rows), model, cell, edges, hist, xsum, epsilon=1e-10)
-    pooled = fit_scales(hist_sums(hist[0], xsum[0], l2.dof), nb)
+        l2_partition_histogram(piece(rows), model, cell, edges, hist, epsilon=1e-10)
+    pooled = median_scales(hist[0])
     exact = out["L2_SCALE"][0]
     live = np.isfinite(exact)
     assert live.sum() >= 2
-    np.testing.assert_allclose(pooled[live], exact[live], rtol=5e-3)
+    np.testing.assert_allclose(pooled[live], exact[live], rtol=1e-9)
 
 
 def test_l2_needs_a_model():
