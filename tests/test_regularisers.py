@@ -202,7 +202,8 @@ def test_l21_robust_rms_comps_match_the_std_on_beam_correlated_noise():
         reg = L21(Psi(1, n, n, bases, 2, 1), bases, nu=len(bases), robust_rms=robust)
         reg.init_reweighting(update)
         scales[robust] = _rms_comps(reg)
-    assert_allclose(scales[True], scales[False], rtol=0.05)
+    # ~5% sampling scatter over seeds at 128^2; the per-basis MAD bug was ~84% off
+    assert_allclose(scales[True], scales[False], rtol=0.15)
 
 
 @pytest.mark.parametrize("robust_rms", [False, True])

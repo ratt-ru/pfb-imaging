@@ -4,7 +4,7 @@ title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
 timestamp: 2026-12-06T12:00:00Z
-last_verified_commit: fd68b8f
+last_verified_commit: df4b5c5
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -168,10 +168,10 @@ per-basis median is dominated by the finest detail subband, which holds most of 
 coefficients but little of the beam-correlated noise, and reads it several to ~30× low
 (`tests/test_regularisers.py::test_l21_robust_rms_comps_match_the_std_on_beam_correlated_noise`).
 A zero scale on either path falls back to 1.0. The std path and `update_weights` read
-only the band sum of the coefficients, `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`, so `L21` asks `psi.dot_sum` for one analysis of the band-summed image
-(`PsiNocopytRay` does it with the driver's own dictionary) and never allocates the
-`(nband, nbasis, ...)` coefficient cube; a `psi` without `dot_sum` gets the per-band
-analysis summed. Inside the backward solve, `ReweightOnConverge` (`deconv/pfb.py`) fires on
+only the band sum of the coefficients, `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`, so `L21` asks
+`psi.dot_sum` for one analysis of the band-summed image (`PsiNocopytRay` does it with the
+driver's own dictionary) and never allocates the `(nband, nbasis, ...)` coefficient cube;
+a `psi` without `dot_sum` gets the per-band analysis summed. Inside the backward solve, `ReweightOnConverge` (`deconv/pfb.py`) fires on
 inner convergence: reweight and continue, up to `maxreweight` consecutive times.
 
 **Semantics trap:** `PFBSolver.reweight_active` means "the driver should STOP at

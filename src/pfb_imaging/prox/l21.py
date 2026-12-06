@@ -59,7 +59,8 @@ class L21:
         alpha: Exponent in the reweighting formula.
         robust_rms: Set ``rms_comps`` for every basis to ``1.4826 * MAD``
             of the band-summed update's nonzero pixels, instead of the
-            per-basis standard deviation of its coefficients (#434).
+            per-basis standard deviation of its coefficients (#434). Assumes
+            orthonormal bases, where coefficient and pixel scales agree.
     """
 
     def __init__(
