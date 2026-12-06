@@ -452,37 +452,14 @@ def imager(
     l2_reweight_dof: Annotated[
         float | None,
         typer.Option(
-            help="Degrees of freedom of the Student-t reweighting of the natural weights by their residuals. "
+            help="Degrees of freedom of the Student-t reweighting of the imaging weights by their residuals. "
             "None (the default) -> no reweighting. "
             "Needs transfer-model-from, whose model forms the residual visibilities. "
+            "The residuals are measured against the weights that model was fitted with, as its mds records them. "
             "Smaller values reweight more aggressively.",
             rich_help_panel="L2 Reweight",
         ),
     ] = None,
-    l2_nbins: Annotated[
-        int,
-        typer.Option(
-            help="Most baseline-length bins, each with its own residual noise scale. "
-            "The bins hold equal numbers of visibilities, at least 1000 each, so a small partition gets fewer.",
-            rich_help_panel="L2 Reweight",
-        ),
-    ] = 32,
-    l2_scale_per: Annotated[
-        Literal["partition", "image"],
-        typer.Option(
-            help="What one noise-scale fit pools. "
-            "partition -> each data partition on its own. "
-            "image -> every partition of an output image, at the cost of a second read of its data.",
-            rich_help_panel="L2 Reweight",
-        ),
-    ] = "partition",
-    l2_piece_stride: Annotated[
-        int,
-        typer.Option(
-            help="Under l2-scale-per image, fit the noise scales to every k-th piece of each partition.",
-            rich_help_panel="L2 Reweight",
-        ),
-    ] = 1,
     epsilon: Annotated[
         float,
         typer.Option(
@@ -652,9 +629,6 @@ def imager(
         filter_counts_level=filter_counts_level,
         npix_super=npix_super,
         l2_reweight_dof=l2_reweight_dof,
-        l2_nbins=l2_nbins,
-        l2_scale_per=l2_scale_per,
-        l2_piece_stride=l2_piece_stride,
         epsilon=epsilon,
         do_wgridding=do_wgridding,
         double_accum=double_accum,

@@ -399,8 +399,8 @@ def image_item(
 
     if cfg.l2_reweight_dof:
         # TODO(#432): make consistent with the imager's L2 reweighting (D72): a
-        # complex Student-t (dof + 2), a noise scale per baseline-length bin and a
-        # factor relative to 1. This divides by one scale per Stokes instead.
+        # complex Student-t (dof + 2) against the model's fit weights, no estimated
+        # scale and a factor relative to 1. This divides by one scale per Stokes instead.
         dof = cfg.l2_reweight_dof
         # data should contain residual_vis at this point
         ressq = (data * data.conj()).real * mask[None]

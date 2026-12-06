@@ -3,7 +3,7 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-04T18:00:00Z
+timestamp: 2026-12-06T18:00:00Z
 last_verified_commit: 0283531
 ---
 
@@ -2800,107 +2800,72 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `::test_predicted_imaging_wsum_matches_the_applied_weights`,
   `tests/test_stokes2vis.py::test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers`.
 
-### D72 — L2 reweighting: a Student-t factor per visibility, against a median noise scale per equal-count baseline-length bin
+### D72 — L2 reweighting: a Student-t factor per visibility, against the weights the model was fitted with
 
 - **Context:** the robust (L2) reweighting the retired `grid` worker did was lost with it
   (#304, #432). Pass 2 already forms each partition's residual visibilities under
   `--transfer-model-from` (D65), and since D71 the density of robust weighting does not
-  depend on the weights, so a reweighting of the natural weights can happen inside pass 2
-  with no extra pass and no change to the counts.
+  depend on the weights, so a reweighting can happen inside pass 2 with no extra pass and no
+  change to the counts. A deconvolution under robust weighting tapers the over-sampled short
+  spacings and so under-fits them: the residual there holds sky the model does not have.
 - **Decision:** `--l2-reweight-dof ν` (requires `--transfer-model-from`, refused before Ray
   otherwise) multiplies each visibility's imaging weight by
-  `τ = (ν + 2) / (ν + |r|² w_nat / s_b) / g_ν`, per Stokes, before anything is gridded, so DIRTY,
+  `τ = (ν + 2) / (ν + |r|² w_fit) / g_ν`, per Stokes, before anything is gridded, so DIRTY,
   PSF, RESIDUAL, WSUM and the stored WEIGHT all carry it and deconv needs no change.
-  - `r` is the residual against the transferred model, `w_nat` the natural weight from the
-    scratch, never a previous run's: the factor is not cumulative.
-  - `s_b` is the noise scale of the visibility's **baseline-length bin**. The bins hold equal
-    numbers of visibilities: at most `--l2-nbins` (32) of them, each with at least 1000
-    (`L2_MIN_SAMPLES`; a bin's median scale is then uncertain by about `1.44/√N`, 4.6%). Pass 1 records each
-    piece's visibilities the fit will use (unflagged, some weight) over a fixed log-|uv| grid
-    (`UVLEN_HIST`, 4096 bins from 1 to 1e8 wavelengths, so it depends on no run setting).
-    The driver sums them per fit (`core/imager.fit_l2_edges`) and cuts at the grid edges
-    nearest equal steps of the cumulative count, starting from
-    `min(--l2-nbins, N // 1000)` bins and recutting with one fewer while the grid's
-    granularity leaves any bin short (`l2reweight.l2_edges`): usually the ideal number of
-    bins, at most one fewer, with counts within a few percent.
-    `s_b = median(x) / (2 ln 2)` over the bin's non-zero `x = |r|² w_nat`: `2 ln 2` is the
-    median of `x / s` for Gaussian noise (a χ² with two degrees of freedom). Exact zeros are
-    not noise and would pull the median down, so they take no part in it. The median is
-    read from a per-bin histogram of `log10 x` (2048 columns of 0.012 dex from 1e-12 to 1e12,
-    interpolated), which is within a fraction of a column (2.7%) of the exact median, below
-    the ~4.6% sampling error of a median of 1000. A median in an end column, where `x` ran
-    off the grid, warns.
-  - `s_b` only normalises the outlier test. The weights are not divided by it, so `τ` is
-    relative to 1. `g_ν = E[(ν + 2) / (ν + y)]`, `y ~ χ²₂`, is `τ`'s Gaussian mean
-    (`l2reweight.gauss_mean_tau`; 1.062 at ν = 5), so `τ` averages 1 over a clean bin and
-    reaches at most `(ν + 2) / (ν g_ν)` (1.32 at ν = 5).
-  - `--l2-scale-per partition` (default) fits each partition alone. `image` pools every
-    partition of an output image, on edges placed from the whole image (needing
-    `stride × 1000` visibilities a bin): a first sweep inside the pass-2 task degrids every
-    `--l2-piece-stride`-th piece and keeps only its per-bin histograms of `log10 x`, pooled
-    over the image. Partition mode takes the medians of the same histograms of its own
-    samples, so the two modes give identical scales on identical samples.
-  - Fallbacks: a fit with fewer than 1000 visibilities has one bin; a bin with no non-zero
-    residual keeps its weights; non-finite residuals take no part.
-  - The cost of coarse bins is a taper *inside* a bin where the scale varies across it. A
-    bin's mean τ is about 1 whatever the scale does across it, so only a finer measurement
-    shows it. Over |uv| deciles, with a steep short-spacing profile (a 10× step, a knee or a
-    100× excess, five seeds each), the worst |mean τ − 1| is 0.3–0.4 for a fit of 3200
-    visibilities (3 bins), 0.05–0.11 at 8000 (7 bins) and 0.01–0.02 at 32 000 (31 bins).
-    Small partitions therefore taper where the scale changes fast; that is the price of
-    measuring each scale to a few percent.
+  - `r` is the residual against the transferred model, from the scratch's natural weights
+    and data, never a previous run's: the factor is not cumulative.
+  - `w_fit = w_nat · D_min / D` is the weight the model was fitted with. `D` is the Briggs
+    divisor of the sample's uv cell, rebuilt on this run's counts grid with the robustness
+    and density type the `.mds` records (`weighting`, `robustness`, `weight_density`;
+    landmanbester/pfb-model-spec#57). `D_min` is the smallest divisor over the occupied cells
+    (`weighting.briggs_floor`), so the sparsest cells keep their natural weight and the
+    correction is the fit's taper relative to them. Below robustness 0, `D` itself is well
+    above 1 even on a cell with one sample (about 28 at robustness -1 in the tests), and
+    unnormalised it would switch off outlier detection on the long baselines.
+  - Missing fields follow the legacy rules: a recorded robustness with no `weighting` is
+    Briggs, and Briggs with no `weight_density` summed the weights, as every imager before
+    #436 did.
+  - A model fitted with natural weights (or robustness > 2) uses `w_fit = w_nat`. A `.mds`
+    that does not record its weighting (an older one, or `model2comps`' WSClean model) does
+    the same, with a warning; it is not refused. An unknown `weighting` value is refused.
+  - Where the fit's weights come from: this run's imaging weights before τ when the run uses
+    the fit's robustness and density type; this run's density grid with the fit's robustness
+    when only the density type matches; otherwise a second density grid, reduced by the
+    driver from the same pass-1 counts into the scratch's `l2fit/` groups
+    (`write_group_counts(prefix="l2fit")`). A naturally weighted run against a robust fit
+    therefore runs the counts reduction it otherwise skips. Every other setting of the
+    density (grid size, `--filter-counts-level`, `--npix-super`, grouping) is this run's,
+    on the assumption that it matches the run that fitted the model, as in a self-cal loop.
+  - There is no estimated noise scale: the natural weights are taken to be calibrated, `1/w`
+    the variance of each of the real and imaginary parts, so `|r|² w_nat ~ χ²₂` under noise.
+    `g_ν = E[(ν + 2) / (ν + y)]`, `y ~ χ²₂`, is `τ`'s Gaussian mean
+    (`l2reweight.gauss_mean_tau`; 1.062 at ν = 5), so `τ` averages 1 over clean data and
+    reaches at most `(ν + 2) / (ν g_ν)` (1.32 at ν = 5). Without `--weight-column` or
+    `--sigma-column` the natural weights are all 1, and the imager warns.
+  - Masked samples, zero fit weights, and exact-zero or non-finite residuals keep their
+    weights.
 - **Rationale:**
-  - **A median scale, because RFI is worst on the short baselines.** The first version
-    iterated `s_b` and `τ` to the Student-t EM fixed point `s_b = Σ τ x / (2 N_b)`. Each
-    outlier adds at most `(ν + 2) s_b` to that sum, so its breakdown point is `2 / (ν + 2)`
-    of a bin's samples, 29% at ν = 5: past that the RFI increasingly sets the scale, and the
-    stronger the RFI the more completely. And since its τ averages exactly 1 per bin, the
-    weight taken from the RFI went to the clean samples beside it, by about `1 / (1 − f)` at
-    occupancy `f`. Simulated with 30σ RFI on the shortest quarter of the samples over a 10×
-    diffuse excess (ν = 5, the setup of the test below, mean of five seeds): the fraction of
-    the RFI cut at least tenfold (τ < 0.1) / the RFI's median τ / the clean short samples'
-    mean τ; the long baselines' mean τ is 1.00 throughout.
-
-    | RFI occupancy | 10% | 20% | 30% | 40% |
-    |---|---|---|---|---|
-    | EM fixed point | 0.95 / 0.01 / 1.11 | 0.90 / 0.02 / 1.24 | 0.57 / 0.08 / 1.37 | **0.08 / 0.31** / 1.39 |
-    | median | 0.96 / 0.01 / 1.03 | 0.95 / 0.01 / 1.07 | 0.94 / 0.01 / 1.11 | 0.92 / 0.01 / 1.16 |
-
-    The median breaks down only at 50%, for any ν, so ν sets how hard outliers are
-    down-weighted and not how much RFI a bin tolerates; whole channels of RFI on the short
-    baselines (32% occupancy) were caught as well. A diffuse excess still raises the whole
-    bin's median, so the scale protects it as before. It needs no iteration, and both modes
-    share one histogram path (`tests/test_l2reweight.py::test_heavy_rfi_on_the_short_baselines_is_caught`).
-  - Whitening with the weights the model was fit with was considered first, because natural
-    whitening down-weighted extended emission. But on pure noise it tapers: `E[x] ∝ 1/D`,
-    and a simulation gave mean τ 0.76 in the sparsest cells against 1.25 in the densest.
-    A scale per baseline-length bin gives τ ≈ 1 everywhere on noise, while a systematic
-    excess at short spacings (unmodelled diffuse emission) sets its own bin's scale instead
-    of being down-weighted. It is a discretised form of resolve's baseline-dependent noise
-    correction `σ = σ_th·α(|b|)` (Arras et al. 2021, arXiv:2008.11435, eq. 6), and needs
-    nothing from the run the model came from.
-  - Unlike resolve, the weights are not multiplied by `1/s_b`: that would down-weight the
-    short baselines systematically, which is what the scale is there to prevent.
-  - **Equal-count bins rather than fixed log-spaced bins with smoothing.** Fixed bins over the
-    run's |uv| range leave some bins with few visibilities, whose scales are noisy; worst, a
-    bin of one or two samples takes its scale from its own outlier and can never down-weight
-    it. Smoothing the scales across bins was tried and dropped (#438 review history):
-    - smoove's `kanterp` alone treats a short-spacing excess spanning a few bins as outlier
-      bins and flattens it, giving those baselines mean τ 0.40 (a 10× step over 4 bins) and
-      0.03 (a steep knee);
-    - a hybrid (a bin's own scale where well measured or contradicting the fit, `kanterp`
-      elsewhere) avoided that, but took a smoother, an extra dependency and four thresholds
-      to buy ~3 points of recall on moderate outliers in sparse partitions;
-    - a median clip of the scales, the analogue of `filter_extreme_counts` on scales, removes
-      exactly the short-spacing excess the scale protects (0.89 at a dense knee).
-    Equal-count bins remove the problem at its source: every bin's scale is measured to about
-    the same precision, and no bin is small enough for an outlier to set its own scale.
-    They also put the resolution where the visibilities are, which on MeerKAT is the short
-    spacings where an excess lives. `filter_extreme_counts` is no help here: it floors the 2-D
-    Briggs density, which τ never sees.
-  - The edges come from a histogram of the averaged visibilities, not from the counts grid
-    (D71): the counts are raw samples, and a bin's precision depends on how many averaged
-    visibilities it holds, which BDA makes fewer at short spacings.
+  - **Only the fit's taper is protected.** L2 should not down-weight flux the model lacks
+    because the imaging weights tapered it away. Measuring each residual against the weight
+    it was fitted with does exactly that, and nothing more: flux the model lacks because the
+    deconvolution was incomplete is still down-weighted, and so is anything else the model
+    cannot explain. True outliers on the tapered scales are down-weighted more slowly (a 30×
+    outlier on a 1% taper keeps about 0.3 of its weight at ν = 5); that is accepted.
+  - **Why the median noise scale per baseline-length bin was dropped.** The first merged-for-
+    review version (#438, fd68b8f) took `s_b = median(|r|² w_nat) / (2 ln 2)` over
+    equal-count baseline-length bins, a discretised form of resolve's `α(|b|)` (Arras et al.
+    2021, arXiv:2008.11435, eq. 6), which itself replaced a Student-t EM fixed point that
+    breaks down when RFI fills `2/(ν + 2)` of a bin. On real MeerKAT data (a bright extended
+    source, robust 0, #438 review) it down-weighted about 95% of the visibilities below
+    300 λ in every band and scan: their residual was sky the deconvolution had tapered, not
+    RFI, and it rose too steeply inside the shortest bin for that bin's median to absorb it.
+    Bins and the taper correction also cancel: dividing by a bin's own median removes any
+    taper that is roughly constant across the bin. The bins, `UVLEN_HIST`, image-mode
+    pooling and their options (`--l2-nbins`, `--l2-scale-per`, `--l2-piece-stride`) went with it.
+  - **The cost of having no scale:** miscalibrated natural weights shift every `τ`, so the
+    reweighting is only as good as the weights. On pure noise, the most tapered samples have
+    `x` well below χ²₂, so their τ rises towards 1.32 at ν = 5: the reweighting gives
+    the densely sampled cells back some of the weight the robust weighting took.
   - Per Stokes, as the old `grid` worker and `hci` did; a joint factor from the summed
     Stokes would let noise-dominated Q/U/V dilute it.
 - **Consequences:**
@@ -2908,40 +2873,30 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - The model is rendered at the prediction (D65), before τ exists. The band records it as
     `model_freq`; each partition's `freq_out` is D28's plus the shift τ causes to the
     channel-weighted frequency of its imaging weights, and the band reduces those. With
-    τ ≡ 1 everything reduces to a run without L2 (measured to 2.4e-14 across robust and
-    natural weighting, I and IQUV, both scale modes). The D65 checks run on the weights
-    before τ. A partition's `BEAM` stays on its pieces' weights before τ; the band's `BEAM`
-    and `freq_out` are reduced with the reweighted wsums (D28 amended).
-  - RFI on fewer than half a bin's samples is down-weighted, however strong. RFI on more than
-    half of them cannot be told from a real excess and is not down-weighted: it must be
-    flagged before imaging. Clean samples beside heavy RFI gain some weight (the table
-    above; more at small ν, 1.28 at ν = 2 and 40%, where the EM gave 1.69), since the RFI
-    raises the median.
-  - With ν = 5, about 1.7% of purely Gaussian samples fall below τ = 0.5 (`x / s > 8.2`):
-    the Student-t's own tails.
-  - Each partition stores `L2_SCALE (corr, l2_bin)` (at `--precision`; NaN where a bin's
-    samples kept their weights: empty (possible in `image` mode with a stride, or when all
-    of a bin's samples have zero weight in that Stokes), no non-zero residual, or a Stokes not
-    reweighted) with its own bin
-    centres as `l2_bin` (wavelengths), and the attrs `l2_down` (the fraction of samples below
-    τ = 0.5; the weight kept is uninformative, since τ averages about 1) and `l2_edges`
-    (wavelengths). Band attrs record the L2 options.
+    τ ≡ 1 everything reduces to a run without L2. The D65 checks run on the weights before τ.
+    A partition's `BEAM` stays on its pieces' weights before τ; the band's `BEAM` and
+    `freq_out` are reduced with the reweighted wsums (D28 amended).
+  - With ν = 5 and calibrated weights, about 1.7% of purely Gaussian samples fall below
+    τ = 0.5 (`x > 8.2`): the Student-t's own tails.
+  - Each partition stores the attr `l2_down`, the fraction of its reweighted samples below
+    τ = 0.5. The band attrs record `l2_reweight_dof`, `l2_fit_weighting` (`natural`,
+    `briggs` or `unknown`) and, under a Briggs fit, `l2_fit_robustness` and `l2_fit_density`.
   - `grid_partition` grids each Stokes' residual first, then DIRTY and the PSF; without L2
     the products are bitwise unchanged. Under L2 it keeps the natural weights beside the
-    imaging weights (one weight-sized array). Memory estimates are a follow-up.
-  - Pass 1 writes `UVLEN_HIST (uvlen_bin,)` int64 per piece (32 KB; an exception to D27),
-    computed whatever the options so one scratch serves any L2 setting: `SCRATCH_SCHEMA` 3.
-    The driver reads it only under L2.
-  - `image` mode reads and degrids the image's data twice (less with a stride).
+    imaging weights, and a third weight-sized array when the fit's weights are rebuilt from a
+    density grid. Memory estimates are a follow-up.
   - `hip-cargo>=0.5.0`, so the lock has one hip-cargo for every Python.
   - `hci`'s own `--l2-reweight-dof` is unchanged and inconsistent with this (a TODO).
-- **Source:** #432, #304; `src/pfb_imaging/utils/l2reweight.py`,
-  `src/pfb_imaging/operators/gridder.py` (`grid_partition`, `l2_partition_histogram`),
-  `src/pfb_imaging/core/imager.py` (`_grid_image_body`, `_l2_image_scales`, `l2_config` use);
-  `tests/test_l2reweight.py`, `tests/test_imager_pass2.py::test_l2_reweighted_residual_matches_the_image_space_residual`,
+- **Source:** #432, #304, #438; landmanbester/pfb-model-spec#57;
+  `src/pfb_imaging/utils/l2reweight.py`, `src/pfb_imaging/utils/weighting.py`
+  (`briggs_floor`, `write_group_counts`), `src/pfb_imaging/operators/gridder.py`
+  (`grid_partition`), `src/pfb_imaging/core/imager.py` (`_grid_image_body`, the `l2fit`
+  groups); `tests/test_l2reweight.py`,
+  `tests/test_imager_pass2.py::test_l2_measures_the_residuals_against_the_fit_weights`,
+  `::test_l2_reweighted_residual_matches_the_image_space_residual`,
   `::test_l2_reweights_each_stokes_and_the_psf_sees_it`,
   `tests/test_imager_transfer.py::test_l2_reweighting_suppresses_corrupted_visibilities`,
-  `::test_l2_refusals_before_ray`.
+  `::test_l2_reads_the_fit_weighting_before_ray`, `::test_l2_refusals_before_ray`.
 
 ## Known debt
 

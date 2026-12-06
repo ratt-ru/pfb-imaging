@@ -3,7 +3,7 @@ from ducc0.fft import r2c
 from ducc0.misc import resize_thread_pool
 from ducc0.wgridder.experimental import dirty2vis, vis2dirty
 
-from pfb_imaging.utils.l2reweight import HIST_NBIN, accumulate_hist, apply_l2, median_scales, sample_bins
+from pfb_imaging.utils.l2reweight import apply_l2
 from pfb_imaging.utils.misc import fitcleanbeam
 from pfb_imaging.utils.weighting import counts_to_weights
 
@@ -80,8 +80,7 @@ def residual_vis(uvw, freq, mask, vis, beam, model, geom):
     Formed in the model visibilities' own buffer, so a residual costs one
     vis-sized array. The masked samples are zeroed outright: a NaN VIS under
     the mask leaks through vis2dirty on aarch64, so the mask alone is not
-    enough. Shared by ``grid_partition`` and ``l2_partition_histogram``, so the
-    two L2 modes see the same residuals.
+    enough.
 
     Args:
         uvw, freq, mask: The partition's ``(row, 3)``, ``(chan,)`` and ``(row, chan)``.
@@ -138,8 +137,8 @@ def grid_partition(
     overwrite_weight=False,
     model=None,
     l2=None,
-    l2_edges=None,
-    l2_scales=None,
+    l2_density=None,
+    l2_floor=None,
 ):
     """Grid one data partition's image-space products with ducc0 (casacore-free).
 
@@ -176,13 +175,15 @@ def grid_partition(
             small residual, so ducc's relative ``epsilon`` applies to it.
         l2: Optional ``l2reweight.L2Config`` (needs ``model``). Each Stokes'
             imaging weights are multiplied by the Student-t factor of its
-            residual visibilities before anything is gridded, so DIRTY, PSF and
-            RESIDUAL all see the reweighted weights (#432, D72).
-        l2_edges: Under ``l2``, the partition's baseline-length bin edges in
-            natural log |uv| (``l2reweight.l2_edges``, placed by the driver).
-        l2_scales: Under ``l2``, per-Stokes noise scales ``(nbins,)`` (or
-            ``None``) pooled over the output image (``scale_per="image"``);
-            ``None`` fits them to this partition alone.
+            residual visibilities, measured against the weights the model was
+            fitted with, before anything is gridded, so DIRTY, PSF and RESIDUAL
+            all see the reweighted weights (#432, D72).
+        l2_density: Under ``l2`` with ``l2.fit_robustness`` set, the applied
+            density grid the model's fit weighting is rebuilt from, on the
+            ``counts`` grid's geometry. ``None`` means the model was fitted with
+            this run's own weighting, so the imaging weights before tau are used.
+        l2_floor: Under ``l2`` with ``l2.fit_robustness`` set, the fit's smallest
+            Briggs divisor per density plane (``weighting.briggs_floor``).
 
     Returns:
         dict with ``DIRTY`` ``(corr,ny,nx)``, ``BEAM`` ``(corr,ny,nx)``,
@@ -190,17 +191,20 @@ def grid_partition(
         ``PSF`` ``(corr,ny_psf,nx_psf)``, ``PSFHAT`` ``(corr,ny_psf,nx_psf//2+1)``
         and ``PSFPARSN`` ``(corr,3)`` are present only when ``do_psf``, and
         ``RESIDUAL`` ``(corr,ny,nx)`` only when ``model`` is given. Under ``l2``
-        also: ``L2_SCALE`` ``(corr, nbins)``, NaN where a bin's samples kept
-        their weights (an empty bin, a zero residual, a Stokes not reweighted);
-        ``L2_DOWN`` ``(corr,)``, the fraction of samples down-weighted below
+        also: ``L2_DOWN`` ``(corr,)``, the fraction of samples down-weighted below
         ``l2reweight.L2_DOWN``; ``WSUM_PRE`` ``(corr,)``, the imaging wsum
         before tau; and ``FREQ_SHIFT``, how far tau moved the channel-weighted
         frequency of the imaging weights (Hz).
         Image-space arrays are (Y, X)-ordered (wiki D19); ducc's x-major
         layout exists only behind transposed views.
     """
-    if l2 is not None and (model is None or l2_edges is None):
-        raise ValueError("L2 reweighting needs a model to form the residual visibilities, and bin edges")
+    if l2 is not None and model is None:
+        raise ValueError("L2 reweighting needs a model to form the residual visibilities")
+    if l2 is not None and l2.fit_robustness is not None:
+        if l2_floor is None:
+            raise ValueError("L2 reweighting against a robust fit needs the fit's Briggs floor")
+        if l2_density is None and robustness is None:
+            raise ValueError("L2 reweighting against a robust fit needs its density grid under natural weighting")
     resize_thread_pool(nthreads)
     flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(l0, m0)
     uvw = part.UVW.values
@@ -232,6 +236,33 @@ def grid_partition(
             vsign=1.0 if flip_v else -1.0,
         )
 
+    # the weights the transferred model was fitted with, which the residuals are
+    # measured against (D72): the natural ones, this run's imaging weights before
+    # tau, or those rebuilt from the fit's own density grid
+    wfit, wfit_floor = None, None
+    if l2 is not None:
+        if l2.fit_robustness is None:
+            wfit, wfit_floor = wnat, np.ones(1)
+        else:
+            wfit_floor = np.asarray(l2_floor, dtype=np.float64)
+            if l2_density is None:
+                wfit = wgt
+            else:
+                wfit = counts_to_weights(
+                    l2_density.copy(),
+                    uvw,
+                    freq,
+                    wnat.copy(),
+                    mask,
+                    counts_nx,
+                    counts_ny,
+                    cell_rad if counts_cell is None else counts_cell,
+                    cell_rad if counts_cell is None else counts_cell,
+                    l2.fit_robustness,
+                    usign=1.0 if flip_u else -1.0,
+                    vsign=1.0 if flip_v else -1.0,
+                )
+
     # the partition BEAM is already on the output image grid: core.imager
     # reduces the pieces' field-centred beams (_concat_pieces, wsum_img-weighted
     # mean, wiki D28) and places the mean once (stokes2vis.partition_beam, #365):
@@ -252,9 +283,6 @@ def grid_partition(
         model = np.require(model, dtype=real_type)
         residual = np.zeros((ncorr, ny, nx), dtype=real_type)
         if l2 is not None:
-            bins = sample_bins(uvw, freq, mask, l2_edges)
-            nbins = l2_edges.size - 1
-            l2_scale = np.full((ncorr, nbins), np.nan, dtype=real_type)
             l2_down = np.zeros(ncorr)
             # the imaging weights before tau: what the driver predicted (D65)
             wsum_pre = wgt[:, mask.astype(bool)].sum(axis=-1)
@@ -264,15 +292,9 @@ def grid_partition(
         for c in range(ncorr):
             rvis = residual_vis(uvw, freq, mask, vis[c], beam[c], model[c], geom)
             if l2 is not None:
-                if l2_scales is None:
-                    hist = np.zeros((nbins, HIST_NBIN))
-                    accumulate_hist(bins, wnat[c], rvis, hist)
-                    scale = median_scales(hist)
-                else:
-                    scale = l2_scales[c]
-                l2_down[c] = apply_l2(bins, wnat[c], rvis, scale, l2.dof, wgt[c])
-                if scale is not None:
-                    l2_scale[c] = np.where(scale > 0, scale, np.nan)
+                # one density plane serves every Stokes, or one each
+                floor = wfit_floor[c if wfit_floor.size > 1 else 0]
+                l2_down[c] = apply_l2(mask, wfit[c], rvis, floor, l2.dof, wgt[c])
             vis2dirty(
                 uvw=uvw,
                 freq=freq,
@@ -289,7 +311,7 @@ def grid_partition(
             del rvis
 
     if l2 is not None:
-        del bins
+        del wfit
         # tau's own move of the channel-weighted frequency; the frequency it moves
         # is D28's (natural weights within each piece), which the caller holds
         wchan_post = _channel_wsum(wgt, mask)
@@ -297,7 +319,6 @@ def grid_partition(
         if wchan_pre.sum() > 0 and wchan_post.sum() > 0:
             shift = float((wchan_post * freq).sum() / wchan_post.sum() - (wchan_pre * freq).sum() / wchan_pre.sum())
         l2_out = {
-            "L2_SCALE": l2_scale,
             "L2_DOWN": l2_down,
             "WSUM_PRE": wsum_pre,
             "FREQ_SHIFT": shift,
@@ -410,42 +431,6 @@ def grid_partition(
         out["RESIDUAL"] = residual
     out.update(l2_out)
     return out
-
-
-def l2_partition_histogram(
-    part, model, cell_rad, l2_edges, hist, l0=0.0, m0=0.0, nthreads=1, epsilon=1e-7, do_wgridding=True
-):
-    """Add one partition's residuals to the per-Stokes histograms of ``image``-mode L2 reweighting.
-
-    The first sweep of ``scale_per="image"`` (#432, D72): the residual
-    visibilities are formed exactly as ``grid_partition`` forms them, and only
-    their per-bin histograms of ``log10(|r|^2 w_nat)`` are kept.
-
-    Args:
-        part: Partition dataset as ``grid_partition`` takes it (natural ``WEIGHT``,
-            ``BEAM`` on the image grid).
-        model: Band model ``(corr, ny, nx)``.
-        cell_rad: Image cell size (rad).
-        l2_edges: The image's baseline-length bin edges in natural log |uv|.
-        hist: ``(corr, nbins, HIST_NBIN)`` histograms, updated in place.
-        l0, m0, nthreads, epsilon, do_wgridding: as ``grid_partition``.
-    """
-    resize_thread_pool(nthreads)
-    flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(l0, m0)
-    uvw = part.UVW.values
-    vis = part.VIS.values
-    wnat = part.WEIGHT.values
-    mask = part.MASK.values
-    freq = part.FREQ.values
-    real_type = vis.real.dtype
-    beam = np.require(part.BEAM.values, dtype=real_type)
-    model = np.require(model, dtype=real_type)
-    geom = _ducc_geom(cell_rad, flip_u, flip_v, flip_w, x0, y0, epsilon, do_wgridding, nthreads)
-    bins = sample_bins(uvw, freq, mask, l2_edges)
-    for c in range(part.corr.size):
-        rvis = residual_vis(uvw, freq, mask, vis[c], beam[c], model[c], geom)
-        accumulate_hist(bins, wnat[c], rvis, hist[c])
-        del rvis
 
 
 def residual_from_partitions(

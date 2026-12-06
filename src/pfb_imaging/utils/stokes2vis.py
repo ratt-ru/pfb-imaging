@@ -17,7 +17,6 @@ from scipy.constants import c as lightspeed
 from pfb_imaging import pfb_version, set_numba_threads
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid, beam_on_image_grid
-from pfb_imaging.utils.l2reweight import uvlen_hist
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
@@ -764,9 +763,6 @@ def stokes_vis(
         data_vars["BEAM_SMALL"] = (("corr", "m_beam", "l_beam"), beam_small.astype(real_type))
     data_vars.update(counts_vars)
     del counts_vars
-    # visibilities the L2 fit will use (unflagged, some weight) over a fixed
-    # log-|uv| grid: the driver places the equal-count bins from these (#432, D72)
-    data_vars["UVLEN_HIST"] = (("uvlen_bin",), uvlen_hist(uvw, freq, mask * (wgt_cf > 0).any(axis=0)))
 
     coords = {
         "chan": (("chan",), freq),

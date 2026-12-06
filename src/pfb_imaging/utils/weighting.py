@@ -224,6 +224,25 @@ def briggs_denominator(counts, robust):
     return counts
 
 
+def briggs_floor(density, robust):
+    """Smallest Briggs divisor over each plane's occupied cells: that of its least-tapered sample.
+
+    ``w_nat * floor / D`` is then the weighting's taper relative to natural on
+    the sparsest cells, whatever the robustness. ``D`` itself is not: below
+    robustness 0 it is well above 1 even on a cell holding one sample (D72).
+
+    Args:
+        density: Applied ``(plane, u, v)`` density grid (not modified).
+        robust: Briggs robustness.
+
+    Returns:
+        ``(plane,)`` float64 floors, 1 for a plane with no occupied cell.
+    """
+    divisor = briggs_denominator(density.copy(), robust)
+    occupied = density > 0
+    return np.array([float(d[o].min()) if o.any() else 1.0 for d, o in zip(divisor, occupied)])
+
+
 @njit(**JIT_OPTIONS)
 def counts_to_weights(counts, uvw, freq, weight, mask, nx, ny, cell_size_x, cell_size_y, robust, usign=1.0, vsign=-1.0):
     # an all-zero grid (nothing gridded) leaves the natural weights
@@ -564,7 +583,7 @@ def piece_imaging_wsum(index, wsum, denom, wsum_offgrid):
     return inside + float(wsum_offgrid)
 
 
-def write_group_counts(store, sources, robust, density="counts", filter_level=5.0, npix_super=0):
+def write_group_counts(store, sources, robust, density="counts", filter_level=5.0, npix_super=0, prefix="counts"):
     """Reduce pass-1 piece counts or weight sums into one applied density grid per weighting group, on disk.
 
     Streams: each piece's occupied cells (``sparse_counts``) are read and added
@@ -593,10 +612,12 @@ def write_group_counts(store, sources, robust, density="counts", filter_level=5.
         density: ``"counts"`` or ``"weights"``: what the Briggs density sums.
         filter_level: ``filter_extreme_counts`` level.
         npix_super: ``box_sum_counts`` half-width (0 = standard uniform).
+        prefix: Store group the grids are written under; L2 writes the density
+            its model was fitted with beside the run's own (D72).
 
     Returns:
         ``(groups, wsum_img)``: weighting-group key -> node path
-        (``counts/group####``) of its applied ``DENSITY`` grid in ``store``, and
+        (``{prefix}/group####``) of its applied ``DENSITY`` grid in ``store``, and
         piece node path -> corr-summed imaging-weight sum.
 
     Raises:
@@ -629,7 +650,7 @@ def write_group_counts(store, sources, robust, density="counts", filter_level=5.
                     # exact and sums each cell in the same order as a dense add
                     acc.reshape(wsum.shape[0], -1)[:, cells] += wsum
             acc = box_sum_counts(filter_extreme_counts(acc, level=filter_level), npix_super).astype(dtype, copy=False)
-            group = f"counts/group{gi:04d}"
+            group = f"{prefix}/group{gi:04d}"
             xr.Dataset({"DENSITY": (("plane", "u", "v"), acc)}).to_zarr(
                 store, group=group, mode="w", consolidated=False
             )

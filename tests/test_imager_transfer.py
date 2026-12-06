@@ -16,7 +16,17 @@ def _ms_radec(ms_name):
 
 
 def _write_mds(
-    path, *, radec, cell_rad, stokes=("I",), nx=32, ny=32, freqs=(1.0e9, 1.1e9), flux_scale=None, freq_bounds=True
+    path,
+    *,
+    radec,
+    cell_rad,
+    stokes=("I",),
+    nx=32,
+    ny=32,
+    freqs=(1.0e9, 1.1e9),
+    flux_scale=None,
+    freq_bounds=True,
+    attrs=None,
 ):
     from pfb_model_spec.utils.io import build_mds_dataset
 
@@ -47,6 +57,8 @@ def _write_mds(
         freq_bounds=np.stack([freqs - 5e7, freqs + 5e7], axis=1) if freq_bounds else None,
         flux_scale=flux_scale,
     )
+    # the fit weighting, written as landmanbester/pfb-model-spec#57 records it
+    ds.attrs.update(attrs or {})
     ds.to_zarr(str(path), mode="w")
     return str(path)
 
@@ -80,15 +92,15 @@ def test_transfer_refuses_a_missing_product_before_ray(ms_name, tmp_path, monkey
     [
         (dict(l2_reweight_dof=5.0), "needs --transfer-model-from"),
         (dict(l2_reweight_dof=-1.0, transfer_model_from="m"), "must be positive"),
-        (dict(l2_reweight_dof=5.0, l2_nbins=0, transfer_model_from="m"), "l2_nbins"),
-        (dict(l2_reweight_dof=5.0, l2_piece_stride=0, transfer_model_from="m"), "stride"),
+        (dict(l2_reweight_dof=5.0, transfer_model_from="m", fit={"weighting": "uniform"}), "weighting"),
     ],
 )
 def test_l2_refusals_before_ray(ms_name, tmp_path, monkeypatch, kw, match):
-    """L2 reweighting needs a transferred model and sane options, checked before Ray (#432)."""
+    """L2 reweighting needs a transferred model, a sane dof and a known fit weighting, checked before Ray (#432)."""
     _no_ray(monkeypatch)
+    fit = kw.pop("fit", None)
     if kw.get("transfer_model_from") == "m":
-        kw["transfer_model_from"] = _write_mds(tmp_path / "m.mds", radec=_ms_radec(ms_name), cell_rad=1e-5)
+        kw["transfer_model_from"] = _write_mds(tmp_path / "m.mds", radec=_ms_radec(ms_name), cell_rad=1e-5, attrs=fit)
     with pytest.raises(ValueError, match=match):
         imager_core(
             [Path(ms_name)],
@@ -98,6 +110,46 @@ def test_l2_refusals_before_ray(ms_name, tmp_path, monkeypatch, kw, match):
             log_directory=str(tmp_path / "logs"),
             **kw,
         )
+
+
+@pytest.mark.parametrize(
+    "fit, weight_column, warned",
+    [
+        ({}, "WEIGHT", ["does not record the weighting"]),
+        ({"weighting": "natural"}, "WEIGHT", []),
+        ({"weighting": "briggs", "robustness": 0.0, "weight_density": "counts"}, "WEIGHT", []),
+        ({"weighting": "natural"}, None, ["calibrated"]),
+    ],
+)
+def test_l2_reads_the_fit_weighting_before_ray(ms_name, tmp_path, monkeypatch, fit, weight_column, warned):
+    """An unknown fit weighting, or uncalibrated unit weights, is said out loud, not refused (D72).
+
+    Captured off the module logger: the pfb root logger does not propagate, so caplog sees nothing.
+    """
+    import pfb_imaging.core.imager as imager_mod
+
+    _no_ray(monkeypatch)
+    warnings, infos = [], []
+    monkeypatch.setattr(imager_mod.log, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
+    monkeypatch.setattr(imager_mod.log, "info", lambda msg, *a, **k: infos.append(str(msg)))
+    mds = _write_mds(tmp_path / "fit.mds", radec=_ms_radec(ms_name), cell_rad=1e-9, attrs=fit)
+    with pytest.raises(AssertionError, match="init_ray was called"):
+        imager_core(
+            [Path(ms_name)],
+            str(tmp_path / "out"),
+            product="I",
+            field_of_view=1.0,
+            transfer_model_from=mds,
+            l2_reweight_dof=5.0,
+            weight_column=weight_column,
+            overwrite=True,
+            keep_ray_alive=True,
+            log_directory=str(tmp_path / "logs"),
+        )
+    l2_warnings = [w for w in warnings if "L2" in w or "weighting" in w]
+    assert len(l2_warnings) == len(warned) and all(m in w for m, w in zip(warned, l2_warnings)), l2_warnings
+    weighting = fit.get("weighting", "unknown")
+    assert any(f"against the model's {weighting} fit weighting" in m for m in infos)
 
 
 def test_transfer_refuses_a_missing_path_before_ray(ms_name, tmp_path, monkeypatch):
@@ -435,14 +487,26 @@ def test_transferred_truth_nulls_the_residual(sky_truth, ms_meta, ms_name, tmp_p
     )
 
 
+def _stamp_fit(mds_path, out_path, **fit):
+    """A copy of ``mds_path`` recording the weighting its model was fitted with (landmanbester/pfb-model-spec#57)."""
+    from pfb_model_spec.utils.spec import open_mds
+
+    ds = open_mds(mds_path)
+    ds.attrs.update(fit)
+    ds.to_zarr(out_path, mode="w")
+    return out_path
+
+
 @pytest.mark.slow
 def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, writable_ms, tmp_path):
     """Visibilities corrupted far beyond the noise get tau ~ 0, and the residual is cleaner (#432, D72).
 
-    The truth sky plus Gaussian noise, with 0.5% of (row, channel) samples
-    corrupted at 100x the noise, is imaged against the transferred truth with
-    and without L2 reweighting, on one scratch, with the noise scales fitted
-    per partition and pooled over each output image.
+    The truth sky plus Gaussian noise, with calibrated weights and 0.5% of
+    (row, channel) samples corrupted at 100x the noise, is imaged at robustness
+    0 against the transferred truth, without L2 and with it. With the model's
+    fit weighting unknown the residuals are measured against the natural
+    weights; with a robustness -1 fit, against those weights, rebuilt from their
+    own density grid, which protects the densely sampled cells.
     """
     import arcae
     import xarray as xr
@@ -456,7 +520,11 @@ def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, wr
         bad = rng.random(data.shape[:2]) < 0.005
         data = data + noise + 100 * bad[:, :, None] * noise
         tab.putcol("DATA", data.astype(data.dtype))
-    nbad = float((bad & ~flag.all(axis=-1)).sum()) / float((~flag.all(axis=-1)).sum())
+        # calibrated: 1 / the variance of each part of a visibility
+        weight = np.asarray(tab.getcol("WEIGHT"))
+        tab.putcol("WEIGHT", np.full_like(weight, 1 / sigma**2))
+    unflagged = ~flag.all(axis=-1)
+    nbad = float((bad & unflagged).sum()) / float(unflagged.sum())
 
     common = dict(
         channels_per_image=4,
@@ -466,6 +534,7 @@ def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, wr
         ny=sky_truth.ny,
         cell_size=sky_truth.cell_size,
         robustness=0.0,
+        weight_column="WEIGHT",
         psf=False,
         fits_mfs=False,
         fits_cubes=False,
@@ -473,46 +542,59 @@ def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, wr
         keep_ray_alive=True,
     )
     mds_path, *_ = _truth_mds(writable_ms, sky_truth, ms_meta, common, tmp_path)
+    briggs_path = _stamp_fit(
+        mds_path, str(tmp_path / "briggs.mds"), weighting="briggs", robustness=-1.0, weight_density="counts"
+    )
 
-    def run(**kw):
-        out = str(tmp_path / "l2")
-        imager_core([Path(writable_ms)], out, transfer_model_from=mds_path, **common, **kw)
+    def run(mds, name, **kw):
+        out = str(tmp_path / name)
+        imager_core([Path(writable_ms)], out, transfer_model_from=mds, **common, **kw)
         dt = xr.open_datatree(out + "_I.dt", engine="zarr", chunks=None)
         bands = {n: dt[n] for n in sorted(dt.children) if n.startswith("band")}
         return dt, bands
 
-    dt, plain = run()
+    dt, plain = run(mds_path, "plain")
     plain_w = {n: {p: b[p].ds.WEIGHT.values for p in b.children} for n, b in plain.items()}
     plain_rms = {n: float(np.std(b.ds.RESIDUAL.values) / b.ds.WSUM.values[0]) for n, b in plain.items()}
     dt.close()
 
-    for scale_per in ("partition", "image"):
-        _check_l2_run(run, scale_per, plain_w, plain_rms, nbad)
+    unknown = _check_l2_run(run(mds_path, "unknown", l2_reweight_dof=5.0), "unknown", plain_w, plain_rms, nbad)
+    briggs = _check_l2_run(run(briggs_path, "briggs", l2_reweight_dof=5.0), "briggs", plain_w, plain_rms, nbad)
+    # the fit's taper only lowers |r|^2 w_fit, so no sample keeps less weight than
+    # against the natural weights, and the densely sampled cells keep more
+    for n, parts in briggs.items():
+        for p, w in parts.items():
+            assert (w >= unknown[n][p] * (1 - 1e-6)).all(), (n, p)
+            assert np.median(w / unknown[n][p]) > 1.2
 
 
-def _check_l2_run(run, scale_per, plain_w, plain_rms, nbad):
-    """One L2 run against the plain run's weights and residual."""
-    dt, l2 = run(l2_reweight_dof=5.0, l2_scale_per=scale_per)
+def _check_l2_run(dt_bands, fit_weighting, plain_w, plain_rms, nbad):
+    """One L2 run against the plain run's weights and residual; returns its unflagged weights per partition."""
+    dt, l2 = dt_bands
+    weights = {}
     try:
         for n, band in l2.items():
             a = band.ds.attrs
-            assert a["l2_reweight_dof"] == 5.0 and a["l2_scale_per"] == scale_per
+            assert a["l2_reweight_dof"] == 5.0 and a["l2_fit_weighting"] == fit_weighting
+            assert a.get("l2_fit_robustness") == (-1.0 if fit_weighting == "briggs" else None)
             # the model was rendered at the prediction; the band reports what was gridded
             assert a["model_freq"] > 0 and abs(a["freq_out"] / a["model_freq"] - 1) < 1e-2
             ratios = []
+            weights[n] = {}
             for p, part in band.children.items():
-                assert "L2_SCALE" in part.ds and np.isfinite(part.ds.L2_SCALE.values).any()
-                # equal-count bins from pass 1's histograms: one more edge than bins
-                assert len(part.attrs["l2_edges"]) == part.ds.sizes["l2_bin"] + 1
+                assert 0 <= part.attrs["l2_down"][0] < 1
                 on = part.ds.MASK.values.astype(bool)
-                ratios.append((part.ds.WEIGHT.values[0][on] / plain_w[n][p][0][on]))
+                weights[n][p] = part.ds.WEIGHT.values[0][on]
+                ratios.append(weights[n][p] / plain_w[n][p][0][on])
             ratios = np.concatenate(ratios)
-            # the corrupted samples, and essentially only they, are all but removed
+            # the corrupted samples, and essentially only they, are all but removed; a
+            # robust fit lets those on its most tapered cells keep more (0.85 of them cut)
             frac = float((ratios < 0.05).mean())
             assert 0.5 * nbad < frac < 2 * nbad, (frac, nbad)
             rms = float(np.std(band.ds.RESIDUAL.values) / band.ds.WSUM.values[0])
             # the model-mismatch floor of the transferred truth (up to 5% of the dirty
-            # peak, test_transferred_truth_nulls_the_residual) stays; 0.56x measured
+            # peak, test_transferred_truth_nulls_the_residual) stays; 0.31-0.52x measured
             assert rms < 0.75 * plain_rms[n], (rms, plain_rms[n])
     finally:
         dt.close()
+    return weights

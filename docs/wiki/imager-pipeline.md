@@ -3,7 +3,7 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-04T18:00:00Z
+timestamp: 2026-12-06T18:00:00Z
 last_verified_commit: e10ee8e
 ---
 
@@ -78,8 +78,8 @@ child with its own `BEAM`.
 **Every float array above carries the requested `--precision`** — f4/c4 for `single`,
 f8/c8 for `double` — in both the `.dt` and the `.scratch`. The only exceptions are `UVW`
 and `FREQ` (always f8: ducc takes those as double whatever the vis precision), `MASK`
-(u1) and the scratch's `COUNTS_INDEX`/`COUNTS_VALUE`/`UVLEN_HIST` (i8: cell indices and the
-sample and visibility counts, integers rather than data, D71, D72). This is an invariant ducc enforces, not a memory optimisation: see design-decisions
+(u1) and the scratch's `COUNTS_INDEX`/`COUNTS_VALUE` (i8: cell indices and the sample
+counts there, integers rather than data, D71). This is an invariant ducc enforces, not a memory optimisation: see design-decisions
 D27. Pinned by `tests/test_imager_precision.py`.
 
 ## Product selection
@@ -255,19 +255,16 @@ without it.
    so workers write concurrently without contention.
 
    **L2 reweighting** (`--l2-reweight-dof`, needs `--transfer-model-from`; D72) happens inside
-   `grid_partition`, per Stokes: once the Briggs weights are formed it degrids the model,
-   measures a noise scale per baseline-length bin, the median of the residuals weighted by
-   the natural weights it keeps aside (`utils/l2reweight.median_scales`, from per-bin
-   histograms that `accumulate_hist` fills). The bins hold equal numbers of
-   visibilities; the driver places their edges per fit (`meta["l2_edges"]`) from the
-   `UVLEN_HIST` every pass-1 piece records. It then multiplies that Stokes' imaging weights by
-   the L2 factor and grids its residual; DIRTY and the PSF are gridded afterwards with the
-   final weights. Under `--l2-scale-per image` a first sweep over the image's partitions
-   (every `--l2-piece-stride`-th piece) pools the residuals as per-bin histograms
-   (`_l2_image_scales`), and the main loop applies those scales. The D65 checks compare the
-   weights before the factor; the band records the model's render frequency as `model_freq`
-   and its `freq_out` adds the factor's shift. Partitions store `L2_SCALE (corr, l2_bin)`
-   and the attrs `l2_down` and `l2_edges`.
+   `grid_partition`, per Stokes: once the Briggs weights are formed it degrids the model and
+   measures each residual against the model's fit weights, rebuilt from the robustness the
+   `.mds` records (`utils/l2reweight.apply_l2`). They are this run's imaging weights when
+   the robustness and density type match, else rebuilt from this run's density grid or, for
+   another density type or a naturally weighted run, from a grid the driver reduces into the
+   scratch's `l2fit/` groups. It then multiplies that Stokes' imaging weights by the L2
+   factor and grids its residual; DIRTY and the PSF are gridded afterwards with the final
+   weights. The D65 checks compare the weights before the factor; the band records the
+   model's render frequency as `model_freq`, the fit weighting as `l2_fit_*`, and its
+   `freq_out` adds the factor's shift. Partitions store the attr `l2_down`.
 
 **How many tasks run at once** is decided per pass from `--ncpu` and `--mem-limit` (D68). Pass
 1 runs 2 threads per task and `ncpu // 2` tasks. Pass 2 runs as many images at once as the
