@@ -11,6 +11,24 @@ from pfb_imaging.utils.misc import l1reweight_func
 
 log = pfb_logging.get_logger("L21")
 
+# 1 / Phi^{-1}(3/4): makes the MAD a consistent estimator of a Gaussian's sigma
+MAD_TO_SIGMA = 1.4826
+
+
+def mad_rms(c: np.ndarray) -> float:
+    """``1.4826 * median(|c - median(c)|)``, the Gaussian-consistent MAD.
+
+    Unlike ``np.std`` it is not pulled up by the few large coefficients of
+    unsubtracted bright structure, so it tracks the noise in the update (#434).
+
+    Args:
+        c: Coefficients (any shape, flattened).
+
+    Returns:
+        The robust scale estimate.
+    """
+    return float(MAD_TO_SIGMA * np.median(np.abs(c - np.median(c))))
+
 
 class L21:
     """Satisfies the ``Regulariser`` Protocol; owns the l1-reweighting state.
@@ -24,15 +42,27 @@ class L21:
             ``nbasis`` for a concatenation of orthonormal bases).
         rmsfactor: Threshold factor in the reweighting formula.
         alpha: Exponent in the reweighting formula.
+        robust_rms: Estimate the per-basis scale ``rms_comps`` with
+            ``1.4826 * MAD`` of the nonzero coefficients instead of their
+            standard deviation (#434).
     """
 
-    def __init__(self, psi, bases, nu: float = 1.0, rmsfactor: float = 1.0, alpha: float = 2.0):
+    def __init__(
+        self,
+        psi,
+        bases,
+        nu: float = 1.0,
+        rmsfactor: float = 1.0,
+        alpha: float = 2.0,
+        robust_rms: bool = False,
+    ):
         require_protocol(psi, PsiOperator, "psi")
         self.psi = psi
         self.nu = nu
         self.bases = tuple(bases)
         self.rmsfactor = rmsfactor
         self.alpha = alpha
+        self.robust_rms = robust_rms
         self.l1weight = np.ones((psi.nbasis, psi.nymax, psi.nxmax))
         self._reweighter = None
         self._vsum = None
@@ -115,7 +145,13 @@ class L21:
                 # l1reweight_func; keep the unit default instead
                 log.warning(f"No nonzero coefficients for base {base}; using rms_comps = 1.0")
                 continue
-            rms_comps[i] = np.std(nonzero)
+            rms_comps[i] = mad_rms(nonzero) if self.robust_rms else np.std(nonzero)
+            if self.robust_rms and not rms_comps[i] > 0:
+                # a zero MAD (over half the coefficients equal) would make every
+                # weight 0 or NaN; fall back to the std, which is zero only
+                # when every coefficient is equal
+                rms_comps[i] = np.std(nonzero)
+                log.warning(f"MAD of the coefficients for base {base} is zero; using their std")
             log.info(f"rms_comps for base {base} is {rms_comps[i]:.3e}")
         self._reweighter = partial(
             l1reweight_func,

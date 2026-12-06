@@ -119,6 +119,7 @@ def deconv(
     alpha: float = 2.0,
     hess_norm: float | None = None,
     rmsfactor: float = 1.0,
+    robust_rms: bool = False,
     eta: float = 0.001,
     eta_mode: str | None = None,
     eta_cap: float = 100.0,

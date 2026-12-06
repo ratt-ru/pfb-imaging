@@ -177,6 +177,16 @@ def deconv(
             rich_help_panel="PFB",
         ),
     ] = 1.0,
+    robust_rms: Annotated[
+        bool,
+        typer.Option(
+            help="Estimate the l1 reweighting scale (rms_comps) robustly. "
+            "Uses 1.4826 times the median absolute deviation of the nonzero update coefficients per basis. "
+            "By default it is their standard deviation. "
+            "Unsubtracted bright structure inflates the standard deviation, which over-penalises faint emission.",
+            rich_help_panel="PFB",
+        ),
+    ] = False,
     eta: Annotated[
         float,
         typer.Option(
@@ -564,6 +574,7 @@ def deconv(
         alpha=alpha,
         hess_norm=hess_norm,
         rmsfactor=rmsfactor,
+        robust_rms=robust_rms,
         eta=eta,
         eta_mode=eta_mode,
         eta_cap=eta_cap,

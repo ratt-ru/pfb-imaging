@@ -128,6 +128,16 @@ cabs:
         default: 1.0
         metadata:
           rich_help_panel: PFB
+      robust-rms:
+        info:
+          Estimate the l1 reweighting scale (rms_comps) robustly.
+          Uses 1.4826 times the median absolute deviation of the nonzero update coefficients per basis.
+          By default it is their standard deviation.
+          Unsubtracted bright structure inflates the standard deviation, which over-penalises faint emission.
+        dtype: bool
+        default: false
+        metadata:
+          rich_help_panel: PFB
       eta:
         info:
           Tikhonov regularisation for the inversion of the Hessian approximation.

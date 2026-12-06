@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-01T12:00:00Z
-last_verified_commit: 08f9560
+timestamp: 2026-12-06T12:00:00Z
+last_verified_commit: fd68b8f
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -156,8 +156,13 @@ iterates as the driver-held path to rounding
 `L21` owns all reweighting state. `PFBSolver.last()` — once `_iter ≥ l1_reweight_from`
 — calls `init_reweighting(update)` (per-basis `rms_comps = std` of the nonzero
 coefficients of the CG update; empty bases fall back to 1.0) then `update_weights(model)`
-(`l1reweight_func`). This re-estimates `rms_comps` **every major iteration**, matching
-legacy sara. Both read only the band sum of the coefficients, `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`,
+(`l1reweight_func`, `w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). This re-estimates
+`rms_comps` **every major iteration**, matching legacy sara. Every coefficient below
+`rms_comps` is penalised at up to `(1 + rmsfactor)` times the unweighted threshold, so an
+inflated scale over-penalises faint emission: unsubtracted bright structure pulls the std
+far above the noise in the update (3.6× on a MeerKAT field, #434). `--robust-rms` (opt-in,
+`L21(robust_rms=True)`) uses `1.4826·MAD` of the same coefficients instead
+(`prox/l21.mad_rms`), falling back to the std when the MAD is zero. Both read only the band sum of the coefficients, `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`,
 so `L21` asks `psi.dot_sum` for one analysis of the band-summed image
 (`PsiNocopytRay` does it with the driver's own dictionary) and never allocates the
 `(nband, nbasis, ...)` coefficient cube; a `psi` without `dot_sum` gets the per-band

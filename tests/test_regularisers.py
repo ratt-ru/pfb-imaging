@@ -57,11 +57,11 @@ class SlicePsi:
         xout[:] = v[:, :, : self.nx, : self.ny].sum(axis=1)
 
 
-def _l21_reg(nband=2, nx=8, ny=8, nbasis=2, npad=4):
+def _l21_reg(nband=2, nx=8, ny=8, nbasis=2, npad=4, **kwargs):
     from pfb_imaging.prox.l21 import L21
 
     psi = SlicePsi(nband, nx, ny, nbasis, nx + npad, ny + npad)
-    return L21(psi, bases=("self", "db1"), rmsfactor=1.0, alpha=2.0), psi
+    return L21(psi, bases=("self", "db1"), rmsfactor=1.0, alpha=2.0, **kwargs), psi
 
 
 def test_l21_prox_matches_kernel():
@@ -118,3 +118,62 @@ def test_l21_reweighting_survives_zero_update():
     model = np.abs(rng.standard_normal((psi.nband, psi.nx, psi.ny)))
     reg.update_weights(model)
     assert np.isfinite(reg.l1weight).all()
+
+
+def test_mad_rms_is_gaussian_consistent_and_ignores_bright_outliers():
+    from pfb_imaging.prox.l21 import mad_rms
+
+    rng = np.random.default_rng(11)
+    c = 3.0 * rng.standard_normal(200_000)
+    assert_allclose(mad_rms(c), 3.0, rtol=0.01)
+    # 5% bright structure inflates the std several-fold but barely moves the MAD
+    c[: c.size // 20] = 300.0
+    assert np.std(c) > 20.0
+    assert_allclose(mad_rms(c), 3.0, rtol=0.1)
+
+
+def _rms_comps(reg):
+    return reg._reweighter.keywords["rms_comps"]
+
+
+def _noisy_update_with_bright_source(psi, seed=12):
+    rng = np.random.default_rng(seed)
+    update = rng.standard_normal((psi.nband, psi.nx, psi.ny))
+    update[:, :4, :4] += 200.0  # unsubtracted bright structure
+    return update
+
+
+def test_l21_rms_comps_default_is_the_std_of_the_band_sum():
+    """Default behaviour is unchanged by the robust option (#434)."""
+    reg, psi = _l21_reg(nx=32, ny=32)
+    update = _noisy_update_with_bright_source(psi)
+    reg.init_reweighting(update)
+    assert_allclose(_rms_comps(reg), np.std(update.sum(axis=0)), rtol=1e-12)
+
+
+def test_l21_robust_rms_comps_tracks_the_noise_not_the_bright_structure():
+    from pfb_imaging.prox.l21 import mad_rms
+
+    reg, psi = _l21_reg(nx=32, ny=32, robust_rms=True)
+    update = _noisy_update_with_bright_source(psi)
+    reg.init_reweighting(update)
+    csum = update.sum(axis=0)
+    assert_allclose(_rms_comps(reg), mad_rms(csum), rtol=1e-12)
+    # band-summed noise has sigma sqrt(nband); the std is pulled far above it
+    assert_allclose(_rms_comps(reg), np.sqrt(psi.nband), rtol=0.15)
+    assert np.std(csum) > 5 * np.sqrt(psi.nband)
+
+
+def test_l21_robust_rms_falls_back_to_the_std_when_the_mad_is_zero(monkeypatch):
+    from pfb_imaging.prox import l21 as l21_mod
+
+    warnings = []
+    monkeypatch.setattr(l21_mod.log, "warning", lambda msg, *a, **k: warnings.append(msg))
+    reg, psi = _l21_reg(robust_rms=True)
+    update = np.full((psi.nband, psi.nx, psi.ny), 0.5)  # band sum 1.0 everywhere ...
+    update[:, 0, :] = np.arange(psi.ny)[None, :] + 2.0  # ... except one row: MAD is 0
+    reg.init_reweighting(update)
+    assert_allclose(_rms_comps(reg), np.std(update.sum(axis=0)), rtol=1e-12)
+    assert sum("MAD" in w for w in warnings) == psi.nbasis
+    reg.update_weights(np.abs(update))
+    assert np.isfinite(reg.l1weight).all() and (reg.l1weight > 0).all()

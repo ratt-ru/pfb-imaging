@@ -433,6 +433,46 @@ def test_make_sara_sets_dictionary_nu():
     assert solver.reg.nu == len(bases)
 
 
+@pytest.mark.parametrize("robust_rms", [None, False, True])
+def test_make_sara_passes_robust_rms(robust_rms):
+    """--robust-rms reaches L21; an opts dict without it keeps the std (#434)."""
+    from pfb_imaging.deconv.presets import make_sara
+
+    geometry = {"nx": 16, "ny": 16, "nx_psf": 32, "ny_psf": 32}
+    model = np.zeros((1, 16, 16))
+    opts = dict(
+        bases=["self"],
+        nlevels=1,
+        rmsfactor=1.0,
+        alpha=2.0,
+        gamma=1.0,
+        positivity=0,
+        eta=0.5,
+        l1_reweight_from=5,
+        hess_norm=1.0,
+        opt_backend="primal-dual",
+        acceleration=True,
+        nthreads=1,
+        verbosity=0,
+        pd_tol=1e-6,
+        pd_maxit=10,
+        pd_verbose=0,
+        pd_report_freq=100,
+        cg_tol=1e-6,
+        cg_maxit=10,
+        cg_verbose=0,
+        cg_report_freq=100,
+        pm_tol=1e-3,
+        pm_maxit=10,
+        pm_verbose=0,
+        pm_report_freq=100,
+    )
+    if robust_rms is not None:
+        opts["robust_rms"] = robust_rms
+    solver = make_sara(_delta_partitions(1, 16, 16), geometry, model.copy(), model.copy(), opts)
+    assert solver.reg.robust_rms is bool(robust_rms)
+
+
 @pytest.mark.slow
 def test_make_sara_colocates_band_state(band_pool):
     """Hess and Psi share one BandWorkerPool: one worker process per band.
