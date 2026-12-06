@@ -4520,7 +4520,7 @@ test = [
 [[package]]
 name = "pfb-model-spec"
 version = "0.1.1rc1"
-source = { git = "https://github.com/landmanbester/pfb-model-spec?branch=feat%2Fmds-weighting#66af1e6b406149047106809ebb448129da7981ab" }
+source = { git = "https://github.com/landmanbester/pfb-model-spec?branch=feat%2Fmds-weighting#b59923814672793fc2b2dcb7f0fd951ecb538797" }
 dependencies = [
     { name = "hip-cargo", marker = "python_full_version >= '3.11'" },
 ]
