@@ -18,16 +18,31 @@ MAD_TO_SIGMA = 1.4826
 def mad_rms(c: np.ndarray) -> float:
     """``1.4826 * median(|c - median(c)|)``, the Gaussian-consistent MAD.
 
-    Unlike ``np.std`` it is not pulled up by the few large coefficients of
+    Unlike ``np.std`` it is not pulled up by the few large values of
     unsubtracted bright structure, so it tracks the noise in the update (#434).
+    Holds one temporary the size of ``c`` at a time, as ``np.std`` does.
 
     Args:
-        c: Coefficients (any shape, flattened).
+        c: Values (any shape, flattened); not modified.
 
     Returns:
         The robust scale estimate.
     """
-    return float(MAD_TO_SIGMA * np.median(np.abs(c - np.median(c))))
+    d = c - np.median(c)
+    np.abs(d, out=d)
+    return float(MAD_TO_SIGMA * np.median(d, overwrite_input=True))
+
+
+def _positive_or_unit(scale: float, what: str) -> float:
+    """``scale`` if it is positive, else 1.0 with a warning.
+
+    A zero (or NaN) ``rms_comps`` makes ``l1reweight_func`` return 0/0 = NaN
+    weights, which would poison the prox.
+    """
+    if scale > 0:
+        return scale
+    log.warning(f"{what} is {scale}; using rms_comps = 1.0")
+    return 1.0
 
 
 class L21:
@@ -42,9 +57,9 @@ class L21:
             ``nbasis`` for a concatenation of orthonormal bases).
         rmsfactor: Threshold factor in the reweighting formula.
         alpha: Exponent in the reweighting formula.
-        robust_rms: Estimate the per-basis scale ``rms_comps`` with
-            ``1.4826 * MAD`` of the nonzero coefficients instead of their
-            standard deviation (#434).
+        robust_rms: Set ``rms_comps`` for every basis to ``1.4826 * MAD``
+            of the band-summed update's nonzero pixels, instead of the
+            per-basis standard deviation of its coefficients (#434).
     """
 
     def __init__(
@@ -136,6 +151,16 @@ class L21:
 
     def init_reweighting(self, update):
         """Estimate per-basis component rms from the update and arm reweighting."""
+        rms_comps = self._robust_rms_comps(update) if self.robust_rms else self._std_rms_comps(update)
+        self._reweighter = partial(
+            l1reweight_func,
+            rmsfactor=self.rmsfactor,
+            rms_comps=rms_comps,
+            alpha=self.alpha,
+        )
+
+    def _std_rms_comps(self, update):
+        """Per basis, the standard deviation of the update's nonzero coefficients."""
         tmp = self._coeff_sum(update)
         rms_comps = np.ones(self.psi.nbasis, dtype=float)
         for i, base in enumerate(self.bases):
@@ -145,20 +170,34 @@ class L21:
                 # l1reweight_func; keep the unit default instead
                 log.warning(f"No nonzero coefficients for base {base}; using rms_comps = 1.0")
                 continue
-            rms_comps[i] = mad_rms(nonzero) if self.robust_rms else np.std(nonzero)
-            if self.robust_rms and not rms_comps[i] > 0:
-                # a zero MAD (over half the coefficients equal) would make every
-                # weight 0 or NaN; fall back to the std, which is zero only
-                # when every coefficient is equal
-                rms_comps[i] = np.std(nonzero)
-                log.warning(f"MAD of the coefficients for base {base} is zero; using their std")
+            rms_comps[i] = _positive_or_unit(np.std(nonzero), f"std of the coefficients for base {base}")
             log.info(f"rms_comps for base {base} is {rms_comps[i]:.3e}")
-        self._reweighter = partial(
-            l1reweight_func,
-            rmsfactor=self.rmsfactor,
-            rms_comps=rms_comps,
-            alpha=self.alpha,
-        )
+        return rms_comps
+
+    def _robust_rms_comps(self, update):
+        """One robust scale, from the image, for every basis.
+
+        A per-basis MAD would be wrong for the wavelet bases. Each basis plane
+        holds every subband, and the finest detail subband holds most of the
+        coefficients but almost none of the beam-correlated noise, so the
+        median reads the noise several to ~30x low (smoothed noise, 2 levels).
+        The bases are orthonormal, so the std is the same for every basis, and
+        the robust analogue is the image's MAD, the self basis's coefficients.
+        """
+        usum = np.sum(update, axis=0)
+        nonzero = usum[usum != 0]
+        del usum
+        if nonzero.size == 0:
+            log.warning("No nonzero pixels in the update; using rms_comps = 1.0")
+            return np.ones(self.psi.nbasis, dtype=float)
+        scale = mad_rms(nonzero)
+        if not scale > 0:
+            # over half the pixels equal: fall back to the std
+            log.warning("MAD of the update is zero; using its std")
+            scale = np.std(nonzero)
+        scale = _positive_or_unit(scale, "robust scale of the update")
+        log.info(f"rms_comps for every base is {scale:.3e} (1.4826 x MAD of the band-summed update)")
+        return np.full(self.psi.nbasis, scale)
 
     def update_weights(self, x):
         """Recompute l1 weights from the current model/iterate."""

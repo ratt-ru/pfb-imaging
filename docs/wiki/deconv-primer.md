@@ -159,11 +159,16 @@ coefficients of the CG update; empty bases fall back to 1.0) then `update_weight
 (`l1reweight_func`, `w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). This re-estimates
 `rms_comps` **every major iteration**, matching legacy sara. Every coefficient below
 `rms_comps` is penalised at up to `(1 + rmsfactor)` times the unweighted threshold, so an
-inflated scale over-penalises faint emission: unsubtracted bright structure pulls the std
-far above the noise in the update (3.6× on a MeerKAT field, #434). `--robust-rms` (opt-in,
-`L21(robust_rms=True)`) uses `1.4826·MAD` of the same coefficients instead
-(`prox/l21.mad_rms`), falling back to the std when the MAD is zero. Both read only the band sum of the coefficients, `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`,
-so `L21` asks `psi.dot_sum` for one analysis of the band-summed image
+inflated scale over-penalises faint emission, and unsubtracted bright structure pulls the
+std far above the noise in the update (3.6× on a MeerKAT field, #434). `--robust-rms`
+(opt-in, `L21(robust_rms=True)`) instead gives every basis one scale, `1.4826·MAD` of the
+band-summed update's nonzero pixels (`prox/l21.mad_rms`). It is one image-domain scale
+and not a MAD per basis: the std is the same for every orthonormal basis, while a
+per-basis median is dominated by the finest detail subband, which holds most of the
+coefficients but little of the beam-correlated noise, and reads it several to ~30× low
+(`tests/test_regularisers.py::test_l21_robust_rms_comps_match_the_std_on_beam_correlated_noise`).
+A zero scale on either path falls back to 1.0. The std path and `update_weights` read
+only the band sum of the coefficients, `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`, so `L21` asks `psi.dot_sum` for one analysis of the band-summed image
 (`PsiNocopytRay` does it with the driver's own dictionary) and never allocates the
 `(nband, nbasis, ...)` coefficient cube; a `psi` without `dot_sum` gets the per-band
 analysis summed. Inside the backward solve, `ReweightOnConverge` (`deconv/pfb.py`) fires on

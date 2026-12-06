@@ -433,13 +433,8 @@ def test_make_sara_sets_dictionary_nu():
     assert solver.reg.nu == len(bases)
 
 
-@pytest.mark.parametrize("robust_rms", [None, False, True])
-def test_make_sara_passes_robust_rms(robust_rms):
-    """--robust-rms reaches L21; an opts dict without it keeps the std (#434)."""
-    from pfb_imaging.deconv.presets import make_sara
-
-    geometry = {"nx": 16, "ny": 16, "nx_psf": 32, "ny_psf": 32}
-    model = np.zeros((1, 16, 16))
+def _small_opts(**overrides):
+    """Single-band, single-basis preset options for the robust_rms tests."""
     opts = dict(
         bases=["self"],
         nlevels=1,
@@ -458,6 +453,10 @@ def test_make_sara_passes_robust_rms(robust_rms):
         pd_maxit=10,
         pd_verbose=0,
         pd_report_freq=100,
+        fb_tol=1e-6,
+        fb_maxit=10,
+        fb_verbose=0,
+        fb_report_freq=100,
         cg_tol=1e-6,
         cg_maxit=10,
         cg_verbose=0,
@@ -467,10 +466,44 @@ def test_make_sara_passes_robust_rms(robust_rms):
         pm_verbose=0,
         pm_report_freq=100,
     )
-    if robust_rms is not None:
-        opts["robust_rms"] = robust_rms
-    solver = make_sara(_delta_partitions(1, 16, 16), geometry, model.copy(), model.copy(), opts)
+    opts.update(overrides)
+    return opts
+
+
+_SMALL_GEOMETRY = {"nx": 16, "ny": 16, "nx_psf": 32, "ny_psf": 32}
+
+
+@pytest.mark.parametrize("robust_rms", [None, False, True])
+def test_make_sara_passes_robust_rms(robust_rms):
+    """--robust-rms reaches L21; an opts dict without it keeps the std (#434)."""
+    from pfb_imaging.deconv.presets import make_sara
+
+    opts = _small_opts() if robust_rms is None else _small_opts(robust_rms=robust_rms)
+    model = np.zeros((1, 16, 16))
+    solver = make_sara(_delta_partitions(1, 16, 16), _SMALL_GEOMETRY, model.copy(), model.copy(), opts)
     assert solver.reg.robust_rms is bool(robust_rms)
+
+
+@pytest.mark.parametrize(
+    "preset, overrides, warns",
+    [
+        ("sara", dict(robust_rms=True, l1_reweight_from=-1), True),
+        ("sara", dict(robust_rms=True), False),
+        ("sara", dict(robust_rms=False, l1_reweight_from=-1), False),
+        ("ista", dict(robust_rms=True, opt_backend="forward-backward"), True),
+        ("ista", dict(robust_rms=False, opt_backend="forward-backward"), False),
+    ],
+)
+def test_presets_warn_when_robust_rms_is_ignored(preset, overrides, warns, monkeypatch):
+    from pfb_imaging.deconv import presets
+
+    warnings = []
+    monkeypatch.setattr(presets.log, "warning", lambda msg, *a, **k: warnings.append(msg))
+    model = np.zeros((1, 16, 16))
+    presets.PRESETS[preset](
+        _delta_partitions(1, 16, 16), _SMALL_GEOMETRY, model.copy(), model.copy(), _small_opts(**overrides)
+    )
+    assert any("robust_rms is ignored" in w for w in warnings) is warns
 
 
 @pytest.mark.slow

@@ -181,8 +181,8 @@ def deconv(
         bool,
         typer.Option(
             help="Estimate the l1 reweighting scale (rms_comps) robustly. "
-            "Uses 1.4826 times the median absolute deviation of the nonzero update coefficients per basis. "
-            "By default it is their standard deviation. "
+            "Uses 1.4826 times the median absolute deviation of the band-summed update, for every basis. "
+            "By default each basis uses the standard deviation of its coefficients of the update. "
             "Unsubtracted bright structure inflates the standard deviation, which over-penalises faint emission.",
             rich_help_panel="PFB",
         ),

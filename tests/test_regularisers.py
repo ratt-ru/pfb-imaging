@@ -1,6 +1,7 @@
 """Regulariser implementations against the Regulariser Protocol contract."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 from pfb_imaging.deconv import Regulariser
@@ -158,7 +159,8 @@ def test_l21_robust_rms_comps_tracks_the_noise_not_the_bright_structure():
     update = _noisy_update_with_bright_source(psi)
     reg.init_reweighting(update)
     csum = update.sum(axis=0)
-    assert_allclose(_rms_comps(reg), mad_rms(csum), rtol=1e-12)
+    # one image-domain scale shared by every basis
+    assert_allclose(_rms_comps(reg), np.full(psi.nbasis, mad_rms(csum)), rtol=1e-12)
     # band-summed noise has sigma sqrt(nband); the std is pulled far above it
     assert_allclose(_rms_comps(reg), np.sqrt(psi.nband), rtol=0.15)
     assert np.std(csum) > 5 * np.sqrt(psi.nband)
@@ -174,6 +176,47 @@ def test_l21_robust_rms_falls_back_to_the_std_when_the_mad_is_zero(monkeypatch):
     update[:, 0, :] = np.arange(psi.ny)[None, :] + 2.0  # ... except one row: MAD is 0
     reg.init_reweighting(update)
     assert_allclose(_rms_comps(reg), np.std(update.sum(axis=0)), rtol=1e-12)
-    assert sum("MAD" in w for w in warnings) == psi.nbasis
+    assert sum("MAD" in w for w in warnings) == 1
     reg.update_weights(np.abs(update))
     assert np.isfinite(reg.l1weight).all() and (reg.l1weight > 0).all()
+
+
+def test_l21_robust_rms_comps_match_the_std_on_beam_correlated_noise():
+    """On pure noise the robust scale agrees with the std for every basis (#434).
+
+    A MAD taken per wavelet basis reads beam-correlated noise several times
+    low: the finest detail subband holds most of the coefficients but almost
+    none of the noise. The std is the same for every orthonormal basis, so the
+    robust scale must be too.
+    """
+    from scipy.ndimage import gaussian_filter
+
+    from pfb_imaging.operators.psi import Psi
+    from pfb_imaging.prox.l21 import L21
+
+    n, bases = 128, ("self", "db1", "db2")
+    rng = np.random.default_rng(13)
+    update = gaussian_filter(rng.standard_normal((n, n)), 2.0)[None]
+    scales = {}
+    for robust in (False, True):
+        reg = L21(Psi(1, n, n, bases, 2, 1), bases, nu=len(bases), robust_rms=robust)
+        reg.init_reweighting(update)
+        scales[robust] = _rms_comps(reg)
+    assert_allclose(scales[True], scales[False], rtol=0.05)
+
+
+@pytest.mark.parametrize("robust_rms", [False, True])
+def test_l21_zero_scale_falls_back_to_unit_rms_comps(robust_rms, monkeypatch):
+    """A single nonzero value has zero std and MAD; the weights must stay finite."""
+    from pfb_imaging.prox import l21 as l21_mod
+
+    warnings = []
+    monkeypatch.setattr(l21_mod.log, "warning", lambda msg, *a, **k: warnings.append(msg))
+    reg, psi = _l21_reg(robust_rms=robust_rms)
+    update = np.zeros((psi.nband, psi.nx, psi.ny))
+    update[:, 3, 3] = 1.0
+    reg.init_reweighting(update)
+    assert_allclose(_rms_comps(reg), 1.0)
+    assert any("using rms_comps = 1.0" in w for w in warnings)
+    reg.update_weights(update)
+    assert np.isfinite(reg.l1weight).all()
