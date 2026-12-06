@@ -2738,9 +2738,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `WSUM_VALUE` `(corr, counts_cell)`. `--weight-density {counts,weights}` (default `counts`)
   picks the **density** in the counts reduction, which writes `DENSITY (plane, u, v)`: one plane
   for the counts, shared by every correlation, and one per correlation for the weight sums.
-  africanus' averagers do not return the count yet (ratt-ru/codex-africanus#364). Until they
-  do, `stokes2vis.averaged_sample_counts` averages an all-ones `weight_spectrum` with the same
-  flags: the averagers sum it over the unflagged inputs of each bin.
+  africanus' averagers return the count as `counts` and take it back in, so channel
+  averaging chains into BDA (ratt-ru/codex-africanus#364, ratt-ru/codex-africanus#367). A
+  fully flagged output bin counts all its inputs, as the other outputs do, and pass 1 zeroes
+  it with the mask. This replaced `averaged_sample_counts`, which averaged an all-ones
+  `weight_spectrum` with the same flags in a second averager call.
 - **Rationale:**
   - Counts taken before averaging are unchanged by channel averaging and BDA, which fixes the
     problem the weight sums were introduced for.
@@ -2793,12 +2795,12 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     density sums the weights.
 - **Source:** #432, ratt-ru/codex-africanus#364; `src/pfb_imaging/utils/weighting.py`
   (`_accumulate_counts`, `compute_sparse_counts`, `write_group_counts`, `counts_to_weights`),
-  `src/pfb_imaging/utils/stokes2vis.py` (`averaged_sample_counts`),
+  `src/pfb_imaging/utils/stokes2vis.py` (`stokes_vis`),
   `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/utils/memplan.py`;
   `tests/test_weighting.py::test_counts_and_weight_sums_agree_at_constant_weight`,
   `::test_compute_sparse_counts_equals_the_dense_grid_made_sparse`,
   `::test_predicted_imaging_wsum_matches_the_applied_weights`,
-  `tests/test_stokes2vis.py::test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers`.
+  `tests/test_stokes2vis.py::test_averager_counts_conserve_the_raw_samples_through_both_averagers`.
 
 ### D72 — L2 reweighting: a Student-t factor per visibility, against the weights the model was fitted with
 

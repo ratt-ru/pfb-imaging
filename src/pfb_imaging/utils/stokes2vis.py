@@ -195,31 +195,6 @@ def partition_beam(
     return (beam / nlm[None, :, :]).astype(dtype)
 
 
-def averaged_sample_counts(average, nraw, flag, *args, **kwargs):
-    """Unflagged raw samples behind each visibility an africanus averager returns.
-
-    Workaround until africanus returns the count itself
-    (ratt-ru/codex-africanus#364): the averagers sum ``weight_spectrum`` over
-    the unflagged inputs of each output bin, so averaging the per-sample
-    counts as a weight returns their sum -- exactly, whether the inputs were
-    raw (all ones) or already averaged. The flags are shared by every
-    correlation (pass 1 tiles them), so one correlation's carries the binning.
-    A fully flagged output bin sums all its inputs; the caller zeroes it.
-
-    Args:
-        average: ``africanus.averaging.time_and_channel`` or ``bda``.
-        nraw: ``(row, chan, 1)`` float64 samples behind each input visibility.
-        flag: ``(row, chan, corr)`` input flags, as passed to the data's own call.
-        *args, **kwargs: the remaining arguments of the data's own call
-            (time, interval, antennas, uvw, frequencies and binning).
-
-    Returns:
-        The averager's ``weight_spectrum`` of ``nraw``: ``(row_out, chan_out, 1)``
-        for ``time_and_channel``, flattened for ``bda``.
-    """
-    return average(*args, flag=flag[..., :1], weight_spectrum=nraw, **kwargs).weight_spectrum
-
-
 def stokes_vis(
     dc1=None,
     dc2=None,
@@ -539,8 +514,8 @@ def stokes_vis(
     corr = list("".join(dict.fromkeys(sorted(product))))
     ncorr = len(corr)
 
-    # unflagged raw samples behind each visibility, carried through the
-    # averaging below for the counts (#432); without averaging each is one
+    # raw samples behind each visibility, which the averagers below return and
+    # chain (#432, ratt-ru/codex-africanus#367); without averaging each is one
     nraw = None
 
     # simple average over channels
@@ -552,8 +527,6 @@ def stokes_vis(
             "time_bin_secs": 1e-15,
             "chan_bin_size": chan_average,
         }
-        nraw = np.ones((*flag.shape[:2], 1), dtype=np.float64)
-        nraw = averaged_sample_counts(time_and_channel, nraw, flag, time, interval, ant1, ant2, **avg_kw)
         res = time_and_channel(
             time,
             interval,
@@ -567,6 +540,7 @@ def stokes_vis(
 
         data = res.visibilities
         weight = res.weight_spectrum
+        nraw = res.counts
         flag = res.flag
         freq = res.chan_freq
         chan_width = res.chan_width
@@ -582,9 +556,6 @@ def stokes_vis(
             "min_nchan": freq.size,
             "max_fov": max_field_of_view,
         }
-        if nraw is None:
-            nraw = np.ones((*flag.shape[:2], 1), dtype=np.float64)
-        nraw = averaged_sample_counts(bda, nraw, flag, time, interval, ant1, ant2, **avg_kw).reshape(-1, nchan, 1)
         res = bda(
             time,
             interval,
@@ -593,6 +564,7 @@ def stokes_vis(
             flag=flag,
             weight_spectrum=weight,
             visibilities=data,
+            counts=nraw,
             **avg_kw,
         )
 
@@ -601,14 +573,16 @@ def stokes_vis(
         weight = res.weight_spectrum.reshape(-1, nchan, ncorr)
         data = res.visibilities.reshape(-1, nchan, ncorr)
         flag = res.flag.reshape(-1, nchan, ncorr)
+        nraw = res.counts.reshape(-1, nchan, ncorr)
 
     flag = flag.any(axis=-1)
     mask = (~flag).astype(np.uint8)
     if nraw is None:
         nsamp = mask.astype(np.int64)
     else:
-        # a fully flagged output bin sums all its inputs: it holds no unflagged sample
-        nsamp = np.where(mask, np.rint(nraw[..., 0]), 0).astype(np.int64)
+        # a fully flagged output bin counts all its inputs: it holds no unflagged sample.
+        # The flags are shared by every correlation, so the counts are too
+        nsamp = np.where(mask, nraw[..., 0], 0).astype(np.int64)
         del nraw
 
     # Effective frequency of this piece: the weight-weighted mean over the

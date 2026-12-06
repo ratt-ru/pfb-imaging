@@ -159,7 +159,7 @@ without it.
    which are gridded whatever the weighting so one scratch serves natural and robust imaging
    with either density (#354, D66, D71). One scatter at the averaged uv positions fills both:
    each averaged visibility adds the raw samples behind it, which pass 1 carries through
-   channel averaging and BDA (`stokes2vis.averaged_sample_counts`, D71). They go on the padded
+   channel averaging and BDA as the averagers' own `counts` (D71). They go on the padded
    image grid by default (`--weight-on-image-grid`);
    `--no-weight-on-image-grid` puts them on `core/imager.counts_grid`, whose uv cell is the
    padded cell of the largest square image within `--max-field-of-view` and which reaches the

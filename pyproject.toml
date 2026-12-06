@@ -249,3 +249,7 @@ test = [
 
 [tool.uv]
 prerelease="allow"
+
+# Until africanus releases the averagers' counts output (ratt-ru/codex-africanus#367)
+[tool.uv.sources]
+codex-africanus = { git = "https://github.com/ratt-ru/codex-africanus", branch = "feat/averaging-counts" }

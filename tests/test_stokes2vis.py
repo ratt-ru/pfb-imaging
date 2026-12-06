@@ -8,7 +8,7 @@ from pfb_model_spec.utils.degrid import pixel_lm
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import beam_on_image_grid
-from pfb_imaging.utils.stokes2vis import averaged_sample_counts, integration_edges, real_beam_maps
+from pfb_imaging.utils.stokes2vis import integration_edges, real_beam_maps
 
 
 def test_real_maps_pass_through_with_zero_ratio():
@@ -113,33 +113,40 @@ def _tracks(nant=6, ntime=24, nchan=8, ncorr=2, seed=0):
     )
 
 
-def test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers():
-    """Channel averaging then BDA, as pass 1 chains them (#432, ratt-ru/codex-africanus#364).
+def test_averager_counts_conserve_the_raw_samples_through_both_averagers():
+    """Channel averaging then BDA, chaining africanus' counts as pass 1 does (#432, ratt-ru/codex-africanus#367).
 
     Every unflagged raw sample is counted exactly once, a fully flagged output
-    bin holds none, and BDA combines already-averaged channels in time.
+    bin holds none once masked, and BDA combines already-averaged channels in time.
     """
     t = _tracks()
-    flag, nrow, nchan = t["flag"], *t["flag"].shape[:2]
+    flag, nrow = t["flag"], t["flag"].shape[0]
     rows = (t["time"], t["interval"], t["ant1"], t["ant2"])
-    nraw = np.ones((nrow, nchan, 1))
+    data = np.ones(flag.shape, np.complex128)
 
     kw = dict(uvw=t["uvw"], chan_freq=t["freq"], chan_width=t["chan_width"], time_bin_secs=1e-15, chan_bin_size=4)
-    nraw = averaged_sample_counts(time_and_channel, nraw, flag, *rows, **kw)
-    res = time_and_channel(*rows, flag=flag, weight_spectrum=np.ones(flag.shape), **kw)
-    assert nraw.shape == (*res.flag.shape[:2], 1)
+    res = time_and_channel(*rows, flag=flag, weight_spectrum=np.ones(flag.shape), visibilities=data, **kw)
+    assert res.counts.shape == res.flag.shape
 
     kw = dict(uvw=res.uvw, chan_freq=res.chan_freq, chan_width=res.chan_width, decorrelation=0.98, max_fov=3.0)
     kw["min_nchan"] = res.chan_freq.size
-    nraw = averaged_sample_counts(bda, nraw, res.flag, *rows, **kw).reshape(-1, res.chan_freq.size, 1)
-    out = bda(*rows, flag=res.flag, weight_spectrum=res.weight_spectrum, **kw)
+    out = bda(
+        *rows,
+        flag=res.flag,
+        weight_spectrum=res.weight_spectrum,
+        visibilities=res.visibilities,
+        counts=res.counts,
+        **kw,
+    )
     out_flag = out.flag.reshape(-1, res.chan_freq.size, flag.shape[-1])
+    counts = out.counts.reshape(out_flag.shape)
     assert out.offsets.size - 1 < nrow, "BDA averaged nothing in time; the chaining is untested"
+    # the flags are shared by every correlation, so the counts are too
+    assert (counts == counts[..., :1]).all()
 
     # stokes_vis' own masking of the result
     mask = ~out_flag.any(axis=-1)
-    nsamp = np.where(mask, np.rint(nraw[..., 0]), 0).astype(np.int64)
-    assert_allclose(nraw[..., 0], np.rint(nraw[..., 0]))
+    nsamp = np.where(mask, counts[..., 0], 0).astype(np.int64)
     assert nsamp.sum() == (~flag[..., 0]).sum()
     assert nsamp.max() > 4, "no output bin combined averaged channels in time"
     assert (~mask).any() and (nsamp[~mask] == 0).all()
