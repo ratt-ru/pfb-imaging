@@ -144,12 +144,22 @@ def _noisy_update_with_bright_source(psi, seed=12):
     return update
 
 
-def test_l21_rms_comps_default_is_the_std_of_the_band_sum():
-    """Default behaviour is unchanged by the robust option (#434)."""
-    reg, psi = _l21_reg(nx=32, ny=32)
+@pytest.mark.parametrize("robust_rms", [False, True])
+def test_l21_rms_comps_is_one_value_from_the_band_summed_image(robust_rms, monkeypatch):
+    """No per-basis analysis: one std (or MAD) of the band-summed update serves every basis."""
+    from pfb_imaging.prox.l21 import mad_rms
+
+    reg, psi = _l21_reg(nx=32, ny=32, robust_rms=robust_rms)
     update = _noisy_update_with_bright_source(psi)
+
+    def no_analysis(*args, **kwargs):
+        raise AssertionError("init_reweighting must not analyse the update into coefficients")
+
+    monkeypatch.setattr(psi, "dot", no_analysis)
     reg.init_reweighting(update)
-    assert_allclose(_rms_comps(reg), np.std(update.sum(axis=0)), rtol=1e-12)
+    usum = update.sum(axis=0)
+    want = mad_rms(usum) if robust_rms else np.std(usum)
+    assert_allclose(_rms_comps(reg), np.full(psi.nbasis, want), rtol=1e-12)
 
 
 def test_l21_robust_rms_comps_tracks_the_noise_not_the_bright_structure():
@@ -159,7 +169,6 @@ def test_l21_robust_rms_comps_tracks_the_noise_not_the_bright_structure():
     update = _noisy_update_with_bright_source(psi)
     reg.init_reweighting(update)
     csum = update.sum(axis=0)
-    # one image-domain scale shared by every basis
     assert_allclose(_rms_comps(reg), np.full(psi.nbasis, mad_rms(csum)), rtol=1e-12)
     # band-summed noise has sigma sqrt(nband); the std is pulled far above it
     assert_allclose(_rms_comps(reg), np.sqrt(psi.nband), rtol=0.15)
@@ -181,13 +190,14 @@ def test_l21_robust_rms_falls_back_to_the_std_when_the_mad_is_zero(monkeypatch):
     assert np.isfinite(reg.l1weight).all() and (reg.l1weight > 0).all()
 
 
-def test_l21_robust_rms_comps_match_the_std_on_beam_correlated_noise():
-    """On pure noise the robust scale agrees with the std for every basis (#434).
+def test_l21_image_rms_matches_every_bases_coefficient_std_on_psf_correlated_noise():
+    """The image's std stands in for every basis's coefficient std (#434).
 
-    A MAD taken per wavelet basis reads beam-correlated noise several times
-    low: the finest detail subband holds most of the coefficients but almost
-    none of the noise. The std is the same for every orthonormal basis, so the
-    robust scale must be too.
+    The bases are orthonormal, so each basis's coefficients carry the image's
+    energy; only the boundary padding of the longer wavelets spreads it over a
+    few more coefficients. On pure noise the robust value agrees too. A MAD
+    per wavelet basis would not: the finest wavelet level holds most of the
+    coefficients but little of the PSF-correlated noise (~84% low here).
     """
     from scipy.ndimage import gaussian_filter
 
@@ -197,13 +207,16 @@ def test_l21_robust_rms_comps_match_the_std_on_beam_correlated_noise():
     n, bases = 128, ("self", "db1", "db2")
     rng = np.random.default_rng(13)
     update = gaussian_filter(rng.standard_normal((n, n)), 2.0)[None]
-    scales = {}
-    for robust in (False, True):
-        reg = L21(Psi(1, n, n, bases, 2, 1), bases, nu=len(bases), robust_rms=robust)
+    psi = Psi(1, n, n, bases, 2, 1)
+    coeffs = np.zeros((1, psi.nbasis, psi.nymax, psi.nxmax))
+    psi.dot(update, coeffs)
+    per_basis_std = [np.std(c[c != 0]) for c in coeffs[0]]
+    # std: db2 boundary padding biases its coefficient std ~2.8% low at 128^2;
+    # MAD: ~5% sampling scatter over seeds
+    for robust, rtol in ((False, 0.05), (True, 0.15)):
+        reg = L21(psi, bases, nu=len(bases), robust_rms=robust)
         reg.init_reweighting(update)
-        scales[robust] = _rms_comps(reg)
-    # ~5% sampling scatter over seeds at 128^2; the per-basis MAD bug was ~84% off
-    assert_allclose(scales[True], scales[False], rtol=0.15)
+        assert_allclose(_rms_comps(reg), per_basis_std, rtol=rtol)
 
 
 @pytest.mark.parametrize("robust_rms", [False, True])

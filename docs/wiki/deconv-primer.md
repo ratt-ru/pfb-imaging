@@ -4,7 +4,7 @@ title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
 timestamp: 2026-12-06T12:00:00Z
-last_verified_commit: df4b5c5
+last_verified_commit: c268d24
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -154,24 +154,33 @@ iterates as the driver-held path to rounding
 ## Reweighting
 
 `L21` owns all reweighting state. `PFBSolver.last()` — once `_iter ≥ l1_reweight_from`
-— calls `init_reweighting(update)` (per-basis `rms_comps = std` of the nonzero
-coefficients of the CG update; empty bases fall back to 1.0) then `update_weights(model)`
-(`l1reweight_func`, `w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). This re-estimates
-`rms_comps` **every major iteration**, matching legacy sara. Every coefficient below
-`rms_comps` is penalised at up to `(1 + rmsfactor)` times the unweighted threshold, so an
-inflated scale over-penalises faint emission, and unsubtracted bright structure pulls the
-std far above the noise in the update (3.6× on a MeerKAT field, #434). `--robust-rms`
-(opt-in, `L21(robust_rms=True)`) instead gives every basis one scale, `1.4826·MAD` of the
-band-summed update's nonzero pixels (`prox/l21.mad_rms`). It is one image-domain scale
-and not a MAD per basis: the std is the same for every orthonormal basis, while a
-per-basis median is dominated by the finest detail subband, which holds most of the
-coefficients but little of the beam-correlated noise, and reads it several to ~30× low
-(`tests/test_regularisers.py::test_l21_robust_rms_comps_match_the_std_on_beam_correlated_noise`).
-A zero scale on either path falls back to 1.0. The std path and `update_weights` read
-only the band sum of the coefficients, `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`, so `L21` asks
-`psi.dot_sum` for one analysis of the band-summed image (`PsiNocopytRay` does it with the
-driver's own dictionary) and never allocates the `(nband, nbasis, ...)` coefficient cube;
-a `psi` without `dot_sum` gets the per-band analysis summed. Inside the backward solve, `ReweightOnConverge` (`deconv/pfb.py`) fires on
+— calls `init_reweighting(update)` then `update_weights(model)` (`l1reweight_func`,
+`w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). `init_reweighting` re-estimates the
+coefficient rms (`rms_comps`) **every major iteration**, matching legacy sara, as **one
+value for every basis**: the std of the band-summed update's nonzero pixels, or
+`1.4826·MAD` of them under `--robust-rms` (`prox/l21.mad_rms`). A zero value falls back
+to 1.0. It used to be the std of each basis's coefficients, which needed an analysis of
+the update. The bases are orthonormal, so each basis carries the image's energy and those
+stds agreed with the image's to ~1% (logged on 8748² MeerKAT runs to four digits); the
+image value replaced them. A MAD per basis would be wrong: the finest wavelet level holds
+most of a basis's coefficients but little of the PSF-correlated noise, so its median reads
+the noise several to ~30× low
+(`tests/test_regularisers.py::test_l21_image_rms_matches_every_bases_coefficient_std_on_psf_correlated_noise`).
+
+Why the estimator matters: every coefficient below the coefficient rms is penalised at up
+to `(1 + rmsfactor)` times the unweighted threshold, so an inflated value over-penalises
+faint emission, and unsubtracted bright structure pulls the std far above the noise in the
+update (3.6× at iteration 3 on a MeerKAT field, #434; 1.2× by the end of a run). One value
+for the whole image is itself an approximation. Measured per wavelet level and orientation,
+the noise in a late update spans 13× within one basis (approximation to finest level) and
+16× across one level's orientations, which a coefficient rms per basis, level and
+orientation would follow (#440).
+
+`update_weights` reads only the band sum of the coefficients,
+`Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`, so `L21` asks `psi.dot_sum` for one analysis of the band-summed
+image (`PsiNocopytRay` does it with the driver's own dictionary) and never allocates the
+`(nband, nbasis, ...)` coefficient cube; a `psi` without `dot_sum` gets the per-band
+analysis summed. Inside the backward solve, `ReweightOnConverge` (`deconv/pfb.py`) fires on
 inner convergence: reweight and continue, up to `maxreweight` consecutive times.
 
 **Semantics trap:** `PFBSolver.reweight_active` means "the driver should STOP at

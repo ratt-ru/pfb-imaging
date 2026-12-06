@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-05T12:00:00Z
-last_verified_commit: 7c3d344
+timestamp: 2026-12-06T12:00:00Z
+last_verified_commit: c268d24
 ---
 
 # Domain glossary
@@ -37,6 +37,41 @@ _Avoid_: time chunk, timeid (that is the output image's time index)
 One term of the approximate Hessian: the image-space PSF and beam of the partitions that share
 a field, spw and baseline group, summed over their time blocks.
 _Avoid_: partition (a Hessian term is coarser), Hessian partition
+
+## Instrument response
+
+**Beam**:
+The primary beam: the antennas' direction-dependent response, which attenuates the sky away
+from the pointing centre. Never the PSF.
+_Avoid_: beam for the PSF, synthesized beam, dirty beam
+
+**PSF**:
+The point spread function: the image a unit point source makes through an output image's
+sampling and weights, which the dirty and residual images are the sky convolved with. Never
+called a beam.
+_Avoid_: synthesized beam, dirty beam, beam
+
+## Deconvolution
+
+**Wavelet level**:
+One step of a wavelet basis's decomposition, numbered from 1 (finest) to `--nlevels`
+(coarsest).
+_Avoid_: subband (band is the frequency axis), scale (see noise scale), band
+
+**Detail coefficients**:
+The coefficients one wavelet level adds, in three orientations (horizontal, vertical and
+diagonal).
+_Avoid_: high band, subband
+
+**Approximation coefficients**:
+The coarse remainder of a wavelet basis after its last wavelet level.
+_Avoid_: low band, smooth
+
+**Coefficient rms**:
+The value the l1 reweighting compares a coefficient's magnitude with, estimated from the
+update. Coefficients well above it are penalised less than the unweighted threshold, and those
+below it up to `1 + rmsfactor` times the unweighted threshold.
+_Avoid_: noise scale (that is L2's), sigma, rms_comps in prose
 
 ## Weighting
 

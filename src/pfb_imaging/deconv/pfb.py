@@ -268,7 +268,7 @@ class PFBSolver:
         self._arm()
 
     def _arm(self) -> None:
-        """Estimate the component rms from the update and weight the current model."""
+        """Estimate the coefficient rms from the update and weight the current model."""
         log.info("Computing L1 weights")
         self.reg.init_reweighting(self._update)
         self.reg.update_weights(self._model)
