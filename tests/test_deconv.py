@@ -862,6 +862,8 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
     mds = xr.open_zarr(f"{output_filename}_I_main.mds", chunks=None)
     assert mds.attrs["flux_scale"] == "intrinsic"
     assert list(mds.stokes.values) == ["I"]
+    # the synthetic .dt records no robustness: natural weighting (D72)
+    assert mds.attrs["weighting"] == "natural" and "robustness" not in mds.attrs
     _, _, _, x0, y0 = wgridder_conventions(l0, m0)
     assert float(mds.center_x) == pytest.approx(x0)
     assert float(mds.center_y) == pytest.approx(y0)
@@ -875,6 +877,25 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
     for n in bands:
         assert dt[n].ds.MODEL.shape == (1, 32, 32)
         assert np.isfinite(dt[n].ds.MODEL.values).all()
+
+
+@pytest.mark.parametrize(
+    "attrs, expected",
+    [
+        ({}, {"weighting": "natural"}),
+        (
+            {"robustness": 0.0, "weight_density": "counts"},
+            {"weighting": "briggs", "robustness": 0.0, "weight_density": "counts"},
+        ),
+        # a .dt from before #436 summed the weights
+        ({"robustness": -1}, {"weighting": "briggs", "robustness": -1.0, "weight_density": "weights"}),
+    ],
+)
+def test_fit_weighting_reads_the_band_attrs(attrs, expected):
+    """The .mds records the weighting the model was fitted with, for L2 reweighting against it (D72)."""
+    from pfb_imaging.core.deconv import fit_weighting
+
+    assert fit_weighting({"bandid": 0, **attrs}) == expected
 
 
 @pytest.mark.slow
@@ -892,6 +913,8 @@ def test_mds_carries_the_band_sampling_bounds(tmp_path):
     names = sorted(n for n in root.group_keys() if n.startswith("band"))
     for k, n in enumerate(names):
         root[n].attrs.update(freq_bounds=[1.0e9 + k * 1e8, 1.1e9 + k * 1e8], time_bounds=[10.0 + k, 20.0 + k])
+        # robust, from before #436: no weight_density recorded
+        root[n].attrs["robustness"] = -0.5
     zarr.consolidate_metadata(store)
 
     without = str(tmp_path / "unbounded")
@@ -915,6 +938,7 @@ def test_mds_carries_the_band_sampling_bounds(tmp_path):
     np.testing.assert_allclose(mds.time_bounds.values, [[10.0, 20.0 + len(names) - 1]])
     assert mds.weights.dims == ("stokes", "t", "f")
     assert mds.attrs["flux_scale"] == "intrinsic"
+    assert (mds.attrs["weighting"], mds.attrs["robustness"], mds.attrs["weight_density"]) == ("briggs", -0.5, "weights")
 
     bare = xr.open_zarr(f"{without}_I_main.mds", chunks=None)
     assert "freq_bounds" not in bare.variables and "time_bounds" not in bare.variables

@@ -4480,7 +4480,7 @@ requires-dist = [
     { name = "msv4-utils", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.0.3" },
     { name = "numba", marker = "python_full_version >= '3.11' and extra == 'full'" },
     { name = "numexpr", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=2.10.1" },
-    { name = "pfb-model-spec", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.1.1rc1,<0.2" },
+    { name = "pfb-model-spec", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/landmanbester/pfb-model-spec?branch=feat%2Fmds-weighting" },
     { name = "pillow", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=12.2.0" },
     { name = "psutil", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=5.9.8" },
     { name = "pywavelets", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=1.7.0" },
@@ -4520,13 +4520,9 @@ test = [
 [[package]]
 name = "pfb-model-spec"
 version = "0.1.1rc1"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/landmanbester/pfb-model-spec?branch=feat%2Fmds-weighting#66af1e6b406149047106809ebb448129da7981ab" }
 dependencies = [
     { name = "hip-cargo", marker = "python_full_version >= '3.11'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/29/ec/8d8f1a248436429ee0cd29a622263efa23febe2e88ff3fea50be73859f9b/pfb_model_spec-0.1.1rc1.tar.gz", hash = "sha256:bb8e2a0ed108491fa7733fc274b8e76a209a685429a04ee6f9922c7c07a8a163", size = 35345, upload-time = "2026-11-30T20:48:33.766Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/41/4f7556b7f1d6d7bba65ad367ef4930e4b43169d30268ec52f3f26f39b782/pfb_model_spec-0.1.1rc1-py3-none-any.whl", hash = "sha256:4c0605dcf89c5dadf4ecdc3f67d8877d0505e887f434106f6b3b78d35f379991", size = 42692, upload-time = "2026-11-30T20:48:32.678Z" },
 ]
 
 [package.optional-dependencies]

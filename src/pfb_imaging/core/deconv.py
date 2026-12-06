@@ -101,6 +101,29 @@ def _grad_with_prior(residual, bresidual, model, hess):
 
 
 @pfb_logging.log_exceptions
+def fit_weighting(band_attrs: dict) -> dict:
+    """The imaging weighting a ``.dt``'s model is fitted with, as ``.mds`` attrs (D72).
+
+    The imager records ``robustness`` on every band under robust weighting and
+    nothing under natural weighting. A ``.dt`` from before #436 records no
+    ``weight_density``: its Briggs density was the weight sums.
+
+    Args:
+        band_attrs: One band node's attrs (every band shares the weighting).
+
+    Returns:
+        ``model_to_ds``'s ``weighting``/``robustness``/``weight_density`` keywords.
+    """
+    robustness = band_attrs.get("robustness")
+    if robustness is None:
+        return {"weighting": "natural"}
+    return {
+        "weighting": "briggs",
+        "robustness": float(robustness),
+        "weight_density": band_attrs.get("weight_density", "weights"),
+    }
+
+
 def deconv(
     output_filename: str,
     suffix: str = "main",
@@ -318,7 +341,7 @@ def deconv(
     wsum = wsums.sum()
 
     # sampling bounds for the .mds (#327); absent on a .dt from an older imager,
-    # in which case the .mds simply omits them (they are optional in spec 0.1)
+    # in which case the .mds simply omits them (they are optional since spec 0.1)
     if all("freq_bounds" in a and "time_bounds" in a for a in band_attrs):
         freq_bounds = np.array([a["freq_bounds"] for a in band_attrs], dtype=np.float64)
         tb = np.array([a["time_bounds"] for a in band_attrs], dtype=np.float64)
@@ -537,6 +560,8 @@ def deconv(
                     freq_bounds=freq_bounds,
                     time_bounds=time_bounds,
                     flux_scale="intrinsic",  # MODEL is intrinsic flux (D22/D23)
+                    # what L2 reweighting against this model must undo (D72)
+                    **fit_weighting(band_attrs[0]),
                 )
             except Exception as e:
                 # Not fatal: the deconvolution itself is unaffected and the band

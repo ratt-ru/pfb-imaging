@@ -2819,7 +2819,9 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - `w_fit = w_nat · D_min / D` is the weight the model was fitted with. `D` is the Briggs
     divisor of the sample's uv cell, rebuilt on this run's counts grid with the robustness
     and density type the `.mds` records (`weighting`, `robustness`, `weight_density`;
-    landmanbester/pfb-model-spec#57). `D_min` is the smallest divisor over the occupied cells
+    landmanbester/pfb-model-spec#57). `deconv` writes them from the `.dt`'s band attrs
+    (`core/deconv.fit_weighting`): no `robustness` is natural weighting, and a robust `.dt`
+    without `weight_density` predates #436, so its density was the weight sums. `D_min` is the smallest divisor over the occupied cells
     (`weighting.briggs_floor`), so the sparsest cells keep their natural weight and the
     correction is the fit's taper relative to them. Below robustness 0, `D` itself is well
     above 1 even on a cell with one sample (about 28 at robustness -1 in the tests), and
@@ -2890,7 +2892,8 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - `hip-cargo>=0.5.0`, so the lock has one hip-cargo for every Python.
   - `hci`'s own `--l2-reweight-dof` is unchanged and inconsistent with this (a TODO).
 - **Source:** #432, #304, #438; landmanbester/pfb-model-spec#57;
-  `src/pfb_imaging/utils/l2reweight.py`, `src/pfb_imaging/utils/weighting.py`
+  `src/pfb_imaging/utils/l2reweight.py`, `src/pfb_imaging/core/deconv.py` (`fit_weighting`),
+  `src/pfb_imaging/utils/weighting.py`
   (`briggs_floor`, `write_group_counts`), `src/pfb_imaging/operators/gridder.py`
   (`grid_partition`), `src/pfb_imaging/core/imager.py` (`_grid_image_body`, the `l2fit`
   groups); `tests/test_l2reweight.py`,
@@ -2898,7 +2901,8 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `::test_l2_reweighted_residual_matches_the_image_space_residual`,
   `::test_l2_reweights_each_stokes_and_the_psf_sees_it`,
   `tests/test_imager_transfer.py::test_l2_reweighting_suppresses_corrupted_visibilities`,
-  `::test_l2_reads_the_fit_weighting_before_ray`, `::test_l2_refusals_before_ray`.
+  `::test_l2_reads_the_fit_weighting_before_ray`, `::test_l2_refusals_before_ray`,
+  `tests/test_deconv.py::test_fit_weighting_reads_the_band_attrs`.
 
 ## Known debt
 
