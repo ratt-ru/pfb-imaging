@@ -33,16 +33,28 @@ def mad_rms(c: np.ndarray) -> float:
     return float(MAD_TO_SIGMA * np.median(d, overwrite_input=True))
 
 
-def _positive_or_unit(scale: float, what: str) -> float:
-    """``scale`` if it is positive, else 1.0 with a warning.
-
-    A zero (or NaN) ``rms_comps`` makes ``l1reweight_func`` return 0/0 = NaN
-    weights, which would poison the prox.
-    """
-    if scale > 0:
-        return scale
-    log.warning(f"{what} is {scale}; using rms_comps = 1.0")
+def _coefficient_rms(values: np.ndarray, robust: bool, label: str) -> float:
+    """Estimate the scale on nonzero entries, with finite fallbacks per group."""
+    nonzero = values[values != 0]
+    if nonzero.size:
+        if robust:
+            scale = mad_rms(nonzero)
+            if np.isfinite(scale) and scale > 0:
+                return scale
+            log.warning(f"MAD of {label} is {scale}; using its std")
+        scale = np.std(nonzero)
+        if np.isfinite(scale) and scale > 0:
+            return float(scale)
+    log.warning(f"No positive finite scale for {label}; using rms_comps = 1.0")
     return 1.0
+
+
+def _group_weights(csum, scales, rmsfactor, alpha):
+    """Apply each scalar scale to its slice. Padding has zero model coefficient."""
+    weights = np.full(csum.shape, 1.0 + rmsfactor)
+    for index, scale in scales:
+        weights[index] = l1reweight_func(csum[index], rmsfactor, scale, alpha)
+    return weights
 
 
 class L21:
@@ -57,10 +69,10 @@ class L21:
             ``nbasis`` for a concatenation of orthonormal bases).
         rmsfactor: Threshold factor in the reweighting formula.
         alpha: Exponent in the reweighting formula.
-        robust_rms: Estimate ``rms_comps`` with ``1.4826 * MAD`` of the
-            band-summed update's nonzero pixels instead of their standard
-            deviation (#434). Either way one value serves every basis, which
-            assumes orthonormal bases (coefficient and pixel scales agree).
+        robust_rms: Use the Gaussian-consistent MAD for each scale estimate.
+        coefficient_rms_per: "basis" shares the image scale across bases.
+            "level" measures each wavelet level and orientation separately.
+        debug: Report the per-group coefficient rms each time it is estimated.
     """
 
     def __init__(
@@ -71,6 +83,8 @@ class L21:
         rmsfactor: float = 1.0,
         alpha: float = 2.0,
         robust_rms: bool = False,
+        coefficient_rms_per: str = "basis",
+        debug: bool = False,
     ):
         require_protocol(psi, PsiOperator, "psi")
         self.psi = psi
@@ -78,6 +92,10 @@ class L21:
         self.bases = tuple(bases)
         self.rmsfactor = rmsfactor
         self.alpha = alpha
+        if coefficient_rms_per not in ("basis", "level"):
+            raise ValueError("coefficient_rms_per must be basis or level")
+        self.coefficient_rms_per = coefficient_rms_per
+        self.debug = debug
         self.robust_rms = robust_rms
         self.l1weight = np.ones((psi.nbasis, psi.nymax, psi.nxmax))
         self._reweighter = None
@@ -151,43 +169,27 @@ class L21:
         return np.sum(out, axis=0)
 
     def init_reweighting(self, update):
-        """Estimate the coefficient rms from the band-summed update and arm reweighting.
-
-        One value, from the image (the ``self`` basis's coefficients), serves
-        every basis. The bases are orthonormal, so a basis's coefficients carry
-        the image's energy, and their std equals the image's except for the
-        boundary padding (~1%) and the image mean: approximation coefficients
-        keep the mean, so the per-basis std included it while the image's
-        subtracts it. Updates have little mean: the per-basis stds logged on
-        8748^2 runs matched the image std to 0.1%. A per-basis MAD would be
-        wrong: the finest wavelet level holds most of a basis's coefficients
-        but little of the PSF-correlated noise, so its median reads the noise
-        several times low. Per-level values are a separate proposal (#440).
-        """
-        usum = np.sum(update, axis=0)
-        nonzero = usum[usum != 0]
-        del usum
-        if nonzero.size == 0:
-            # np.std([]) is NaN and would poison the weights via l1reweight_func
-            log.warning("No nonzero pixels in the update; using rms_comps = 1.0")
-            scale, how = 1.0, "fallback"
-        elif self.robust_rms:
-            scale, how = mad_rms(nonzero), "1.4826 x MAD"
-            if not scale > 0:
-                # over half the pixels equal: fall back to the std
-                log.warning("MAD of the update is zero; using its std")
-                scale, how = np.std(nonzero), "std"
+        """Arm the next solve with scales estimated from this major-cycle update."""
+        how = "1.4826 x MAD" if self.robust_rms else "std"
+        if self.coefficient_rms_per == "level":
+            coeffs = self._coeff_sum(update)
+            scales = []
+            for index, group in self.psi.coefficient_groups():
+                label = f"{self.bases[index[0]]} {group}"
+                scale = _coefficient_rms(coeffs[index], self.robust_rms, label)
+                scales.append((index, scale))
+                if self.debug:
+                    log.info(f"rms_comps {label}: {scale:.3e}")
+            # dot_sum returns scratch that the next analysis overwrites.
+            # Retain just the slices and scalars (1 + 3*nlevels per wavelet).
+            self._reweighter = partial(_group_weights, scales=scales, rmsfactor=self.rmsfactor, alpha=self.alpha)
+            log.info(f"Estimated {len(scales)} coefficient rms values ({how} per group)")
         else:
-            scale, how = np.std(nonzero), "std"
-        if not scale > 0:
-            scale, how = _positive_or_unit(scale, f"{how} of the update"), "fallback"
-        log.info(f"rms_comps for every base is {scale:.3e} ({how} of the band-summed update)")
-        self._reweighter = partial(
-            l1reweight_func,
-            rmsfactor=self.rmsfactor,
-            rms_comps=np.full(self.psi.nbasis, scale),
-            alpha=self.alpha,
-        )
+            scale = _coefficient_rms(np.sum(update, axis=0), self.robust_rms, "the band-summed update")
+            log.info(f"rms_comps for every base is {scale:.3e} ({how} of the band-summed update)")
+            self._reweighter = partial(
+                l1reweight_func, rmsfactor=self.rmsfactor, rms_comps=np.full(self.psi.nbasis, scale), alpha=self.alpha
+            )
 
     def update_weights(self, x):
         """Recompute l1 weights from the current model/iterate."""

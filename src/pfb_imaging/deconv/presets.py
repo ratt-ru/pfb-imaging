@@ -139,6 +139,8 @@ def make_sara(partitions_per_band, geometry, model, update, opts, workers=None, 
         log.warning(f"opt_backend='{opts['opt_backend']}' holds no l21 dual; single_precision_dual is ignored.")
     if opts.get("robust_rms", False) and opts["l1_reweight_from"] < 0:
         log.warning("l1 reweighting is disabled (l1_reweight_from < 0); robust_rms is ignored.")
+    if opts.get("coefficient_rms_per") == "level" and opts["l1_reweight_from"] < 0:
+        log.warning("l1 reweighting is disabled; coefficient_rms_per is ignored.")
     bases = tuple(opts["bases"]) if not isinstance(opts["bases"], str) else tuple(opts["bases"].split(","))
     psi = PsiNocopytRay(
         nband,
@@ -161,6 +163,8 @@ def make_sara(partitions_per_band, geometry, model, update, opts, workers=None, 
         rmsfactor=opts["rmsfactor"],
         alpha=opts["alpha"],
         robust_rms=opts.get("robust_rms", False),
+        coefficient_rms_per=opts.get("coefficient_rms_per", "basis"),
+        debug=opts.get("debug", False),
     )
     hess = _build_hess(partitions_per_band, geometry, opts, workers=workers, wsums=wsums)
     fwd = PCG(
@@ -177,6 +181,8 @@ def make_ista(partitions_per_band, geometry, model, update, opts, workers=None, 
         log.warning("ista holds no l21 dual; single_precision_dual is ignored.")
     if opts.get("robust_rms", False):
         log.warning("ista does no l1 reweighting; robust_rms is ignored.")
+    if opts.get("coefficient_rms_per") == "level":
+        log.warning("ista does no l1 reweighting; coefficient_rms_per is ignored.")
     if partitions_per_band is None and workers is None:
         raise ValueError("partitions_per_band=None requires a workers pool with loaded bands")
     nband = workers.nband if partitions_per_band is None else len(partitions_per_band)

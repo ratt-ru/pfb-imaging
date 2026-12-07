@@ -131,12 +131,21 @@ cabs:
       robust-rms:
         info:
           Estimate the coefficient rms (rms_comps) of the l1 reweighting robustly.
-          The coefficient rms is one value for every basis, from the band-summed update.
-          By default it is the standard deviation of the update.
-          With this set it is 1.4826 times the median absolute deviation instead.
-          Unsubtracted bright structure inflates the standard deviation, which over-penalises faint emission.
+          Use 1.4826 times the median absolute deviation in place of the standard deviation.
         dtype: bool
         default: false
+        metadata:
+          rich_help_panel: PFB
+      coefficient-rms-per:
+        info:
+          Choose the scale used for l1 reweighting of the band-summed update.
+          Basis shares one image estimate across bases.
+          Level estimates each wavelet detail orientation and the final approximation separately.
+          Use --debug to log each estimate.
+        choices:
+        - basis
+        - level
+        default: basis
         metadata:
           rich_help_panel: PFB
       eta:

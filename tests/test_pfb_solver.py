@@ -482,6 +482,22 @@ def test_make_sara_passes_robust_rms(robust_rms):
     model = np.zeros((1, 16, 16))
     solver = make_sara(_delta_partitions(1, 16, 16), _SMALL_GEOMETRY, model.copy(), model.copy(), opts)
     assert solver.reg.robust_rms is bool(robust_rms)
+    assert solver.reg.coefficient_rms_per == "basis"
+
+
+def test_sara_level_scales_use_the_driver_dictionary(monkeypatch):
+    from pfb_imaging.deconv.presets import make_sara
+    from pfb_imaging.prox import l21
+
+    opts = _small_opts(bases=["self", "db2"], nlevels=2, coefficient_rms_per="level", debug=True)
+    model = np.random.default_rng(440).normal(size=(1, 16, 16))
+    solver = make_sara(_delta_partitions(1, 16, 16), _SMALL_GEOMETRY, model.copy(), model.copy(), opts)
+    messages = []
+    monkeypatch.setattr(l21.log, "info", messages.append)
+    solver.reg.init_reweighting(model)
+    solver.reg.update_weights(model * 0.25)
+    assert sum(message.startswith("rms_comps ") for message in messages) == 8
+    assert np.isfinite(solver.reg.l1weight).all()
 
 
 @pytest.mark.parametrize(

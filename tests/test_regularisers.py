@@ -234,3 +234,68 @@ def test_l21_zero_scale_falls_back_to_unit_rms_comps(robust_rms, monkeypatch):
     assert any("using rms_comps = 1.0" in w for w in warnings)
     reg.update_weights(update)
     assert np.isfinite(reg.l1weight).all()
+
+
+@pytest.mark.parametrize("robust", [False, True])
+@pytest.mark.parametrize("transposed", [False, True])
+def test_level_rms_weights_match_independent_wavelet_groups(robust, transposed):
+    """Compare every packed weight to an independent PyWavelets decomposition."""
+    import pywt
+    from scipy.ndimage import gaussian_filter
+
+    from pfb_imaging.operators.psi import Psi, PsiNocopyt
+    from pfb_imaging.prox.l21 import L21, mad_rms
+
+    rng = np.random.default_rng(440)
+    bases = ("db2", "self", "db1")
+    shape = (2, 32, 44)
+    update = gaussian_filter(rng.normal(size=shape), sigma=(0, 2, 0.8))
+    model = rng.normal(size=shape)
+    psi = (Psi if transposed else PsiNocopyt)(*shape, bases, 2, 1)
+    reg = L21(psi, bases, alpha=4, robust_rms=robust, coefficient_rms_per="level")
+    reg.init_reweighting(update)
+    reg.update_weights(model)
+
+    def reference_groups(image):
+        result = {}
+        for i, basis in enumerate(bases):
+            if basis == "self":
+                result[i, "image"] = image
+                continue
+            approx, *levels = pywt.wavedec2(image, basis, mode="zero", level=2)
+            result[i, "L2 approximation"] = approx
+            for k, details in enumerate(reversed(levels), 1):
+                for orientation, values in zip(("horizontal", "vertical", "diagonal"), details, strict=True):
+                    result[i, f"L{k} {orientation}"] = values
+        return result
+
+    updates = reference_groups(update.sum(axis=0))
+    models = reference_groups(model.sum(axis=0))
+    covered = np.zeros_like(reg.l1weight, dtype=bool)
+    for idx, label in psi.coefficient_groups():
+        key = (idx[0], label)
+        c = updates.pop(key)
+        scale = (mad_rms if robust else np.std)(c[c != 0])
+        expected = 2.0 / (1 + (np.abs(models[key]) / scale) ** 4)
+        assert_allclose(reg.l1weight[idx], expected.T if transposed else expected, atol=1e-12)
+        assert not covered[idx].any()
+        covered[idx] = True
+    assert not updates
+    assert_allclose(reg.l1weight[~covered], 2.0)
+
+
+def test_level_rms_zero_groups_and_refresh():
+    from pfb_imaging.operators.psi import PsiNocopyt
+    from pfb_imaging.prox.l21 import L21
+
+    psi = PsiNocopyt(1, 16, 24, ("db1",), 2, 1)
+    reg = L21(psi, ("db1",), coefficient_rms_per="level", robust_rms=True)
+    model = np.random.default_rng(440).normal(size=(1, 16, 24))
+    reg.init_reweighting(np.zeros_like(model))
+    reg.update_weights(model)
+    coeffs = reg._coeff_sum(model)
+    assert_allclose(reg.l1weight, 2 / (1 + coeffs**2))
+    reg.init_reweighting(model)
+    reg.update_weights(model)
+    assert np.all(np.isfinite(reg.l1weight))
+    assert not np.allclose(reg.l1weight, 2 / (1 + coeffs**2))

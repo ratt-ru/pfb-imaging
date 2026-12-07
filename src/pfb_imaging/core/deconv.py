@@ -142,7 +142,6 @@ def deconv(
     alpha: float = 2.0,
     hess_norm: float | None = None,
     rmsfactor: float = 1.0,
-    robust_rms: bool = False,
     eta: float = 0.001,
     eta_mode: str | None = None,
     eta_cap: float = 100.0,
@@ -184,6 +183,8 @@ def deconv(
     cg_maxit: int = 150,
     cg_verbose: int = 1,
     cg_report_freq: int = 10,
+    robust_rms: bool = False,
+    coefficient_rms_per: str = "basis",
 ):
     """
     General preconditioned forward-backward deconvolution of the imager DataTree.
@@ -192,6 +193,8 @@ def deconv(
     a PFBSolver; any object satisfying the DeconvSolver Protocol can drive the loop.
     """
     opts_dict = locals().copy()
+    if coefficient_rms_per not in ("basis", "level"):
+        raise ValueError("coefficient_rms_per must be basis or level")
     if eta_mode is not None and eta_mode not in ETA_MODES:
         # validated before Ray starts; the profile itself is built in the workers
         log.error_and_raise(f"eta_mode must be one of {ETA_MODES} or None, got '{eta_mode}'", ValueError)

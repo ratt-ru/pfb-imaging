@@ -138,6 +138,31 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
     }
 
 
+def _coefficient_groups(band, *, transposed=False):
+    """Yield (basis/row/column index, group name) from the analysis buffer layout.
+
+    The low-pass quadrant feeds the next level. Only its final approximation
+    survives. Longer filters offset the detail blocks and leave padding.
+    """
+    for i in range(band.nbasis):
+        if band.is_self[i]:
+            shape = (band.ny, band.nx) if transposed else (band.nx, band.ny)
+            yield (i, slice(0, shape[0]), slice(0, shape[1])), "image"
+            continue
+        w = band.wavelet_map[i]
+        for k in range(band.nlevel):
+            xm, xe = band.ix[w, k]
+            ym, ye = band.iy[w, k]
+            xl, xh = slice(xm - band.sx[w, k], xm), slice(xm, xe)
+            yl, yh = slice(ym - band.sy[w, k], ym), slice(ym, ye)
+            groups = [("horizontal", xh, yl), ("vertical", xl, yh), ("diagonal", xh, yh)]
+            if k == band.nlevel - 1:
+                groups.append(("approximation", xl, yl))
+            for name, x, y in groups:
+                index = (i, y, x) if transposed else (i, x, y)
+                yield index, f"L{k + 1} {name}"
+
+
 # ══════════════════════════════════════════════════════════════════════
 # Old (copyt) PsiBand
 # ══════════════════════════════════════════════════════════════════════
@@ -628,6 +653,10 @@ class Psi(object):
         else:
             self._executor = None
 
+    def coefficient_groups(self):
+        """Packed slices for coefficient rms estimation."""
+        return _coefficient_groups(self.psib[0], transposed=True)
+
     def dot(self, x, alphao):
         """
         image to coeffs
@@ -686,6 +715,10 @@ class PsiNocopyt(object):
             self._executor = cf.ThreadPoolExecutor(max_workers=nband)
         else:
             self._executor = None
+
+    def coefficient_groups(self):
+        """Packed slices for coefficient rms estimation."""
+        return _coefficient_groups(self.psib[0])
 
     def dot(self, x, alphao):
         """
@@ -762,6 +795,11 @@ class PsiNocopytRay:
         self._psib_sum = None
         # float32 halves the worker-held dual (L21.dual_step); its update stays float64
         self.dual_dtype = np.dtype(dual_dtype)
+
+    def coefficient_groups(self):
+        """Packed slices for coefficient rms estimation."""
+        self._init_sum()
+        return _coefficient_groups(self._psib_sum)
 
     def dot(self, x, alphao):
         """
