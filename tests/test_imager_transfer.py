@@ -510,6 +510,7 @@ def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, wr
     """
     import arcae
     import xarray as xr
+    from arcae.lib.arrow_tables import ms_descriptor
 
     rng = np.random.default_rng(11)
     with arcae.table(writable_ms, readonly=False) as tab:
@@ -520,9 +521,11 @@ def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, wr
         bad = rng.random(data.shape[:2]) < 0.005
         data = data + noise + 100 * bad[:, :, None] * noise
         tab.putcol("DATA", data.astype(data.dtype))
-        # calibrated: 1 / the variance of each part of a visibility
-        weight = np.asarray(tab.getcol("WEIGHT"))
-        tab.putcol("WEIGHT", np.full_like(weight, 1 / sigma**2))
+        # ESO137 input convention: each hand has complex noise power 2 * sigma**2.
+        column = "WEIGHT_SPECTRUM"
+        if column not in tab.columns():
+            tab.addcols({column: ms_descriptor("MAIN", complete=True)[column]}, None)
+        tab.putcol(column, np.full(data.shape, 1 / (2 * sigma**2), dtype=np.float32))
     unflagged = ~flag.all(axis=-1)
     nbad = float((bad & unflagged).sum()) / float(unflagged.sum())
 
@@ -534,7 +537,8 @@ def test_l2_reweighting_suppresses_corrupted_visibilities(sky_truth, ms_meta, wr
         ny=sky_truth.ny,
         cell_size=sky_truth.cell_size,
         robustness=0.0,
-        weight_column="WEIGHT",
+        weight_column="WEIGHT",  # MSv4 name for MSv2 WEIGHT_SPECTRUM
+        wgt_mode="minvar",
         psf=False,
         fits_mfs=False,
         fits_cubes=False,

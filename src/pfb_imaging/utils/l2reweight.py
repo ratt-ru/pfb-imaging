@@ -13,9 +13,11 @@ holds unmodelled sky; measuring it against the fit's own weights keeps that sky.
 The cost is that true outliers on those scales are cut more slowly. A model fitted
 with natural weights, or whose weighting is unknown, uses ``w_fit = w_nat``.
 
-There is no estimated noise scale: the natural weights are taken to be calibrated
-(``1 / w_nat`` the variance of each of the real and imaginary parts), so that
-``|r|^2 w_nat`` is a chi-square with two degrees of freedom under noise.
+The noise calibration applies to the averaged Stokes visibility. For independent,
+equal-noise parallel hands with unit gains, inverse complex noise power in the MS
+and minvar Stokes I weighting give ``1 / w_nat`` equal to the variance of each
+component of Stokes I. Other imaging weights need their own calibration for
+``|r|^2 w_nat`` to follow a chi-square distribution with two degrees of freedom under noise.
 ``g(dof)`` is tau's mean over that noise, so clean data average 1 and the weights
 keep their absolute scale. The density of robust weighting never sees ``tau``.
 """

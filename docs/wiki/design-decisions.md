@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-06T18:00:00Z
-last_verified_commit: 0283531
+timestamp: 2026-12-07T12:36:55Z
+last_verified_commit: 6e71a3a
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2840,8 +2840,12 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     therefore runs the counts reduction it otherwise skips. Every other setting of the
     density (grid size, `--filter-counts-level`, `--npix-super`, grouping) is this run's,
     on the assumption that it matches the run that fitted the model, as in a self-cal loop.
-  - There is no estimated noise scale: the natural weights are taken to be calibrated, `1/w`
-    the variance of each of the real and imaginary parts, so `|r|² w_nat ~ χ²₂` under noise.
+  - The Gaussian calibration applies to the Stokes visibility after averaging. In the
+    transfer test, each MS correlation has independent real and imaginary noise of variance
+    σ² and `WEIGHT_SPECTRUM = 1/(2σ²)`, as measured on ESO137. For equal parallel-hand
+    weights and unit gains, `minvar` gives Stokes I weight `4/(2σ²)`. Each component of
+    `I = (XX+YY)/2` has variance σ²/2, so `|r|² w_nat ~ χ²₂` before the fit taper.
+    With unequal hand weights, the Stokes imaging weight alone need not give that calibration.
     `g_ν = E[(ν + 2) / (ν + y)]`, `y ~ χ²₂`, is `τ`'s Gaussian mean
     (`l2reweight.gauss_mean_tau`; 1.062 at ν = 5), so `τ` averages 1 over clean data and
     reaches at most `(ν + 2) / (ν g_ν)` (1.32 at ν = 5). Without `--weight-column` or

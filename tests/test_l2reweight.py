@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from pfb_imaging.utils.l2reweight import L2_DOWN, L2Config, apply_l2, gauss_mean_tau, l2_config
+from pfb_imaging.utils.stokes import stokes_expr_funcs
 from pfb_imaging.utils.weighting import briggs_denominator, briggs_floor
 
 pmp = pytest.mark.parametrize
@@ -11,7 +12,7 @@ DOF = 5.0
 
 
 def _data(nrow=4000, nchan=8, seed=0, outliers=0.0, wrange=(0.1, 10.0)):
-    """Calibrated complex Gaussian residuals: each part has variance ``1 / w_nat``.
+    """Pass-2 Stokes residuals: each part has variance ``1 / w_nat``.
 
     ``outliers`` of the samples are 30x larger.
     """
@@ -32,8 +33,17 @@ def _tau(mask, wfit, r, wfit_scale=1.0, dof=DOF, wimg=None):
 
 def test_gaussian_residuals_average_one():
     """Calibrated noise has |r|^2 w_nat chi-square(2), so tau over its Gaussian mean averages 1."""
-    mask, wnat, r, _ = _data(nrow=40000)
-    tau, down = _tau(mask, wnat, r)
+    rng = np.random.default_rng(42)
+    # MS correlation weights are inverse complex noise power. Independent
+    # equal-noise hands with unit gains reproduce the ESO137 minvar path.
+    hand_weight = 0.5
+    shape = (2, 40000, 8)
+    xx, yy = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) / np.sqrt(2 * hand_weight)
+    (stokes_i,), (minvar_weight,) = stokes_expr_funcs("I", "linear", "2", "minvar", 5)
+    residual = stokes_i(xx, 0, 0, yy, 1, 1, 1, 1)
+    weight = np.full(residual.shape, minvar_weight(hand_weight, 0, 0, hand_weight, 1, 1, 1, 1))
+    assert np.mean(np.abs(residual) ** 2 * weight) == pytest.approx(2.0, abs=0.02)
+    tau, down = _tau(np.ones(weight.shape, np.uint8), weight, residual)
     assert tau.mean() == pytest.approx(1.0, abs=0.005)
     # the Student-t's own Gaussian tail: tau < 0.5 where x > 8.2 at dof 5
     assert down == pytest.approx(np.exp(-(2 * (DOF + 2) / gauss_mean_tau(DOF) - DOF) / 2), rel=0.1)

@@ -1447,8 +1447,8 @@ def imager(
             )
         if weight_column is None and sigma_column is None:
             log.warning(
-                "L2 reweighting takes the natural weights to be calibrated (1 / variance of each part of a "
-                "visibility), but without --weight-column or --sigma-column they are all 1."
+                "L2 reweighting needs calibrated Stokes weights after averaging. Without --weight-column or "
+                "--sigma-column the input correlation weights are all 1."
             )
         fit = f"robustness {l2.fit_robustness} ({l2.fit_density})" if l2.fit_robustness is not None else "natural"
         log.info(f"L2 reweighting at dof {l2.dof}, against the model's {l2.fit_weighting} fit weighting: {fit}")
