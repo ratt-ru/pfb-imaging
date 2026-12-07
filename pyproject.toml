@@ -250,8 +250,8 @@ test = [
 [tool.uv]
 prerelease="allow"
 
-# Until africanus releases the averagers' counts output (ratt-ru/codex-africanus#367) and
+# Until africanus releases the averagers' counts output (ratt-ru/codex-africanus#367, merged) and
 # pfb-model-spec the .mds fit weighting (landmanbester/pfb-model-spec#58)
 [tool.uv.sources]
-codex-africanus = { git = "https://github.com/ratt-ru/codex-africanus", branch = "feat/averaging-counts" }
+codex-africanus = { git = "https://github.com/ratt-ru/codex-africanus", branch = "master" }
 pfb-model-spec = { git = "https://github.com/landmanbester/pfb-model-spec", branch = "feat/mds-weighting" }
