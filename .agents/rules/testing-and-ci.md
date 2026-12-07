@@ -248,5 +248,5 @@ This generates a changelog (git-cliff), updates version strings and `_container_
 
 Leave `CONTAINER_IMAGE` in `src/pfb_imaging/_container_image.py` at `latest`. Setting it to the
 branch name is opt-in, done by hand by the maintainer only when a branch needs its own container
-image before merge (`.claude/rules/architecture.md` §4); the `update-cabs` workflow resets it to
+image before merge (`.agents/rules/architecture.md` §4); the `update-cabs` workflow resets it to
 `latest` on merge to `main`.

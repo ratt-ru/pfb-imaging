@@ -12,7 +12,7 @@ last_verified_commit: e10ee8e
 `pfb imager` subsumes `init`+`grid` for MSv4 data: two Ray-distributed passes producing a
 single unified `xarray.DataTree` (`<out>_<PRODUCT>.dt`) plus a `.scratch` cache, replacing
 the legacy `.xds`+`.dds` split. The quick operational summary lives in
-`.claude/rules/architecture.md §8`; this page holds the *why* and the semantics that are
+`.agents/rules/architecture.md §8`; this page holds the *why* and the semantics that are
 expensive to re-derive. Memory discipline for both passes:
 [memory-and-ray.md](memory-and-ray.md). Deferred work: `docs/look-ahead.md`.
 

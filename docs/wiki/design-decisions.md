@@ -213,7 +213,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   deferred every `africanus`/`daskms`/`casacore` import into functions.
 - **Superseded by** the coexistence fix (ska-sa/arcae#211, #212). Those imports are now at module
   scope and in-function imports need one of the documented reasons in
-  `.claude/rules/architecture.md` §3. No import-placement restriction remains on this path.
+  `.agents/rules/architecture.md` §3. No import-placement restriction remains on this path.
 - **Still live — the version constraint is "contains #211/#212", NOT "arcae >= 0.5.2".** arcae
   ships a parallel `0.4.0-alpha.*` write-support line cut from *later* commits than 0.5.x, so a
   dependency on write support pins **down** into the 0.4.0 range rather than up. See the
@@ -1406,7 +1406,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   casacore-free entry points. `[casacore]` still exists: rephasing and `--target`, in `imager`
   and `hci`, need python-casacore's measures.
 - **Current option contract** (names not integer ids; `_per_chunk`; `--ray-address`):
-  `.claude/rules/architecture.md` §6.
+  `.agents/rules/architecture.md` §6.
 - **Source:** issues #278, #330.
 
 ### D44 — Shared session fixtures are load-bearing, not an optimisation
@@ -1445,7 +1445,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   activated only by making `sky_truth` session-scoped. A forgotten writer passes in the fast loop
   and the slow loop *separately*, and fails only under `-m ""`.
 - **Measured (#336):** the fast loop fell 31% and the slow set 25%. Current absolute figures
-  live in `.claude/rules/testing-and-ci.md` §1 and nowhere else, so they cannot drift apart.
+  live in `.agents/rules/testing-and-ci.md` §1 and nowhere else, so they cannot drift apart.
 - **Source:** PR #336; `tests/conftest.py`; `tests/test_band_pool.py` (pins the reuse
   equivalence); `src/pfb_imaging/operators/band_worker.py` (`BandWorkerPool.shutdown`).
 
@@ -1467,7 +1467,7 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Consequences:** a test may sit in the fast loop although one parametrisation is slow. That is
   intended. `--durations=10` is in `addopts` so a genuinely newly-slow test surfaces in the fast
   loop's own output rather than rotting there.
-- **Source:** PR #336; `.claude/rules/testing-and-ci.md` §1.
+- **Source:** PR #336; `.agents/rules/testing-and-ci.md` §1.
 
 ### D46 — the cross-group beam is stored as `Re(B)`
 

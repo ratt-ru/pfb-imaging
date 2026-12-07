@@ -1,10 +1,10 @@
-# CLAUDE.md - Project Context for Claude Code
+# AGENTS.md - Project Context for AI Coding Agents
 
 ## Project Overview
 
 **pfb-imaging** is a radio interferometric imaging suite based on the preconditioned forward-backward algorithm. It follows the [hip-cargo](https://github.com/landmanbester/hip-cargo) package format: lightweight CLI installation with auto-generated [stimela](https://github.com/caracal-pipeline/stimela) cab definitions and containerised execution. The project prioritizes **simplicity and minimalism** over feature completeness. When in doubt, consult [The Twelve Factor App](https://12factor.net/) for guidance.
 
-*Note: Detailed domain logic, Python standards, and CI/CD rules have been modularized into the `.claude/rules/` directory for progressive disclosure.*
+*Note: Detailed domain logic, Python standards, and CI/CD rules have been modularized into the `.agents/rules/` directory for progressive disclosure.*
 
 ## LLM wiki (`docs/wiki/`)
 
@@ -31,8 +31,8 @@ reasoning about. The rules say what you must do; the wiki says why.
 
 | working on | read |
 |---|---|
-| `src/**/*.py` | `.claude/rules/python-standards.md`, `.claude/rules/architecture.md` |
-| `tests/**`, `.github/workflows/**` | `.claude/rules/testing-and-ci.md` |
+| `src/**/*.py` | `.agents/rules/python-standards.md`, `.agents/rules/architecture.md` |
+| `tests/**`, `.github/workflows/**` | `.agents/rules/testing-and-ci.md` |
 | `deconv/`, `opt/`, `prox/` | `docs/wiki/deconv-primer.md`, then `docs/wiki/design-decisions.md` |
 | the imager or degrid pipeline | `docs/wiki/imager-pipeline.md` |
 | memory or Ray behaviour | `docs/wiki/memory-and-ray.md` |
@@ -42,12 +42,12 @@ reasoning about. The rules say what you must do; the wiki says why.
 
 **The front-ends.** `pfb imager` (MSv4 -> `.dt`), `pfb deconv` (`.dt` -> model),
 `pfb restore` (`.dt` -> restored FITS) and `pfb degrid` (`.mds` -> MSv4), plus `pfb hci`
-(MSv4 -> high-cadence zarr cube). `.claude/rules/architecture.md` §6 enumerates the pipeline and §8 the
+(MSv4 -> high-cadence zarr cube). `.agents/rules/architecture.md` §6 enumerates the pipeline and §8 the
 imager's invariants; `docs/wiki/imager-pipeline.md` has the tree layout.
 
 **Two things that bite hardest, so they are stated here as well as there:** never
 blanket-`.load()` an MSv4 node (it reads every correlated-data column), and `gc.collect()` at
-every Ray-task boundary. Both are in `.claude/rules/architecture.md` §8 with the rest of the
+every Ray-task boundary. Both are in `.agents/rules/architecture.md` §8 with the rest of the
 memory discipline, and `docs/wiki/memory-and-ray.md` has the measured story.
 
 ## Core Dependencies
@@ -59,7 +59,7 @@ memory discipline, and `docs/wiki/memory-and-ray.md` has the measured story.
   `test`. Local work and tests want **`uv sync --all-extras --group test`** (what CI installs on
   x86_64); `--group dev` alone is lint/cab tooling only. **Never put `pfb-imaging[full]` into
   `dev`** —
-  `.claude/rules/testing-and-ci.md` §1 says why.
+  `.agents/rules/testing-and-ci.md` §1 says why.
 
 ## Mandatory Development Workflow
 
@@ -79,7 +79,7 @@ uv run pytest tests/
 on every PR push across three legs (plus a lightweight 3.10 install check), which is broader coverage than one local run can give, and the
 slow set runs in `acceptance.yml`, opt-in only: comment `/test-acceptance` once, just before
 merging a big PR. The single exception is a change to `conftest.py`'s session fixtures. Counts,
-timings, the marking rule and the CI split: `.claude/rules/testing-and-ci.md` §1.
+timings, the marking rule and the CI split: `.agents/rules/testing-and-ci.md` §1.
 
 ## Working Effectively (notes for agents)
 
@@ -114,7 +114,7 @@ rediscovery:
   cluster-run bisection possible when a change must be re-litigated.
 * **Never write `/test-acceptance` in a GitHub comment unless you mean to start a run.** Any
   comment containing the string starts the slow set (~25 min), even inside backticks. Say "the
-  acceptance command" instead. `.claude/rules/testing-and-ci.md` §1 has the details and how to
+  acceptance command" instead. `.agents/rules/testing-and-ci.md` §1 has the details and how to
   test a branch that changes the install.
 * **`gh issue view` and `gh pr edit` are permanently broken on this machine — use `gh api`.**
   The distro `gh` (2.46.0) asks GraphQL for the sunset Projects-classic `projectCards` field;

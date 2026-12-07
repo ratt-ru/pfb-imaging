@@ -9,8 +9,8 @@ Primary reader: an LLM agent working in this repo; humans are a secondary audien
 Pages follow the Open Knowledge Format v0.1 (YAML frontmatter; the custom
 `last_verified_commit` field pins the commit each page's claims were checked against).
 
-**Where a fact belongs.** `CLAUDE.md` routes — what the project is and which file to read
-when. `.claude/rules/` holds what you must and must not *do* while editing a given kind of
+**Where a fact belongs.** `AGENTS.md` routes — what the project is and which file to read
+when. `.agents/rules/` holds what you must and must not *do* while editing a given kind of
 file; every entry there should be checkable by a reviewer. This wiki holds *why*. So a rule
 states the imperative and cites the decision, and the decision carries the argument. When you
 learn something durable, that test decides where it goes.
@@ -21,7 +21,7 @@ against that commit, so never restamp a page you did not actually read.
 
 `uv run python scripts/check_docs.py` gates this: every cited `D<n>` must resolve to a heading
 in the ledger, every cited `docs/wiki/*.md` path must exist, the volatile test figures must
-live only in `.claude/rules/testing-and-ci.md`, and every page must carry its frontmatter.
+live only in `.agents/rules/testing-and-ci.md`, and every page must carry its frontmatter.
 **Decisions are never renumbered** — a retired one becomes a tombstone that keeps its number.
 
 **Specs and plans are ephemeral.** `docs/superpowers/` (specs/plans written during

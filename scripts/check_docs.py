@@ -25,8 +25,8 @@ SEARCH_GLOBS = (
     "tests/**/*.py",
     "scripts/**/*.py",
     "docs/**/*.md",
-    ".claude/**/*.md",
-    "CLAUDE.md",
+    ".agents/**/*.md",
+    "AGENTS.md",
 )
 
 # Timings that must appear in exactly one file. Regexes, because the same figure
@@ -42,12 +42,12 @@ VOLATILE = (
     r"~?465\s*s\b",
     r"9\.6\s*min",
 )
-VOLATILE_HOME = ".claude/rules/testing-and-ci.md"
+VOLATILE_HOME = ".agents/rules/testing-and-ci.md"
 # Searched repo-wide, not over a fixed list: a figure reintroduced into a wiki page, a
-# workflow or a docstring drifts just as silently as one left in CLAUDE.md.
+# workflow or a docstring drifts just as silently as one left in AGENTS.md.
 VOLATILE_GLOBS = (
-    "CLAUDE.md",
-    ".claude/**/*.md",
+    "AGENTS.md",
+    ".agents/**/*.md",
     "docs/**/*.md",
     "pyproject.toml",
     ".github/workflows/*.yml",
