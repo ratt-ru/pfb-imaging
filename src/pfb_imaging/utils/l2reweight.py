@@ -97,7 +97,30 @@ def gauss_mean_tau(dof: float) -> float:
 
 
 @njit(nogil=True, cache=True)
-def _apply_tau(mask, noise_sigma, rvis, dof, norm, wimg, fit_taper):
+def _apply_tau(
+    mask: np.ndarray,
+    noise_sigma: np.ndarray,
+    rvis: np.ndarray,
+    dof: float,
+    norm: float,
+    wimg: np.ndarray,
+    fit_taper: np.ndarray | None,
+) -> float:
+    """Apply the normalized Student-t factor to eligible imaging weights in place.
+
+    Args:
+        mask: Non-zero for unflagged samples.
+        noise_sigma: Per-component thermal standard deviation of each visibility.
+        rvis: Complex residuals with the same shape as the mask.
+        dof: Student-t degrees of freedom.
+        norm: Reciprocal of the Gaussian mean of the unnormalized factor.
+        wimg: Imaging weights to update.
+        fit_taper: Relative Briggs taper per sample, or None for unit taper.
+
+    Returns:
+        Fraction of reweighted samples whose factor is below L2_DOWN, or zero
+        when no sample was reweighted.
+    """
     nsamp = 0
     ndown = 0
     for r in range(mask.shape[0]):
@@ -137,5 +160,9 @@ def apply_l2(
         dof: Student-t degrees of freedom.
         wimg: Imaging weights updated in place.
         fit_taper: Relative Briggs taper of the fitted model. Omit for a natural fit.
+
+    Returns:
+        Fraction of reweighted samples whose factor is below L2_DOWN, or zero
+        when no sample was reweighted.
     """
     return _apply_tau(mask, noise_sigma, rvis, float(dof), 1.0 / gauss_mean_tau(dof), wimg, fit_taper)
