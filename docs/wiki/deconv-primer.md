@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-06T12:00:00Z
-last_verified_commit: c268d24
+timestamp: 2026-12-07T21:15:00Z
+last_verified_commit: e4b0614
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -156,7 +156,7 @@ iterates as the driver-held path to rounding
 `L21` owns all reweighting state. `PFBSolver.last()` — once `_iter ≥ l1_reweight_from`
 — calls `init_reweighting(update)` then `update_weights(model)` (`l1reweight_func`,
 `w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). `init_reweighting` re-estimates the
-coefficient rms (`rms_comps`) **every major iteration**, matching legacy sara, as **one
+coefficient rms (`rms_comps`) **every major iteration**, matching legacy sara. The default `--coefficient-rms-per basis` uses **one
 value for every basis**: the std of the band-summed update's nonzero pixels, or
 `1.4826·MAD` of them under `--robust-rms` (`prox/l21.mad_rms`). A zero value falls back
 to 1.0. It used to be the std of each basis's coefficients, which needed an analysis of
@@ -174,7 +174,17 @@ update (3.6× at iteration 3 on a MeerKAT field, #434; 1.2× by the end of a run
 for the whole image is itself an approximation. Measured per wavelet level and orientation,
 the noise in a late update spans 13× within one basis (approximation to finest level) and
 16× across one level's orientations, which a coefficient rms per basis, level and
-orientation would follow (#440).
+orientation can follow (#440).
+
+With `--coefficient-rms-per level`, the driver analyses the band-summed update and
+uses the dictionary’s packed slices to estimate one rms for each of the three detail
+orientations at each level, one for the final approximation and one for `self`.
+A two-level dictionary with `self,db1,db2,db3` has 22 estimates. Both modes use the
+nonzero entries and select std or Gaussian-consistent MAD with `--robust-rms`. An
+unusable MAD falls back to the group's std, then to unity if needed. `--debug`
+logs the group values on each estimate. Only the slices and scalars persist after
+analysis. The global λ schedule and the imager's visibility-domain L2 weights are
+independent of this option.
 
 `update_weights` reads only the band sum of the coefficients,
 `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`, so `L21` asks `psi.dot_sum` for one analysis of the band-summed

@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-07T15:37:58Z
-last_verified_commit: 91a9335
+timestamp: 2026-12-07T21:15:00Z
+last_verified_commit: e4b0614
 ---
 
 # Domain glossary
@@ -70,7 +70,8 @@ _Avoid_: low band, smooth
 **Coefficient rms**:
 The value the l1 reweighting compares a coefficient's magnitude with, estimated from the
 update. Coefficients well above it are penalised less than the unweighted threshold, and those
-below it up to `1 + rmsfactor` times the unweighted threshold.
+below it up to `1 + rmsfactor` times the unweighted threshold. The default shares the image
+estimate across bases. Level mode measures each approximation and detail orientation separately.
 _Avoid_: noise scale (that is L2's), sigma, rms_comps in prose
 
 ## Weighting
