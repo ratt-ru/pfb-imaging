@@ -395,7 +395,7 @@ cabs:
           Degrees of freedom of the Student-t reweighting of the imaging weights by their residuals.
           None (the default) -> no reweighting.
           Needs transfer-model-from, whose model forms the residual visibilities.
-          The residuals are measured against the weights that model was fitted with, as its mds records them.
+          Residual power uses the propagated Stokes noise variance and the fit taper from the model's mds.
           Smaller values reweight more aggressively.
         dtype: Optional[float]
         metadata:

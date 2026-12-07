@@ -245,7 +245,10 @@ def test_concat_pieces_weighted_beam_and_freq():
     a = _synth_piece(1.0e9, 3.0, 1.0, nrow=10, seed=1)
     b = _synth_piece(1.4e9, 1.0, 5.0, nrow=6, seed=2)
 
+    a["NOISE_SIGMA"] = a.WEIGHT * 2
+    b["NOISE_SIGMA"] = b.WEIGHT * 3
     out = _concat_pieces([a, b])
+    np.testing.assert_array_equal(out.NOISE_SIGMA.values.ravel(), [2] * 10 + [3] * 6)
 
     assert out.sizes["row"] == 16
     np.testing.assert_allclose(out.attrs["freq_out"], (3.0 * 1.0e9 + 1.0 * 1.4e9) / 4.0)
@@ -317,13 +320,16 @@ def test_loaded_piece_does_not_pin_data_on_the_scratch_tree(tmp_path):
     xr.Dataset(
         {
             "VIS": (("corr", "row", "chan"), np.ones((1, nrow, 2), dtype=np.complex128)),
+            "NOISE_SIGMA": (("corr", "row", "chan"), np.ones((1, nrow, 2), dtype=np.float32)),
             **sparse_counts(np.ones((8, 8), dtype=np.int64), np.ones((1, 8, 8))),
         }
     ).to_zarr(store, group="band0000_time0000/p0", consolidated=False)
     dt = xr.open_datatree(store, engine="zarr", chunks=None, cache=False, consolidated=False)
 
+    assert "NOISE_SIGMA" in _load_piece(dt["band0000_time0000/p0"], with_noise_sigma=True)
     tracemalloc.start()
     ds = _load_piece(dt["band0000_time0000/p0"])
+    assert "NOISE_SIGMA" not in ds
     assert not set(SPARSE_COUNTS_VARS) & set(ds.variables)
     loaded = ds.VIS.nbytes
     del ds
@@ -557,6 +563,7 @@ def _l2_partition(seed=3):
         {
             "VIS": (("corr", "row", "chan"), vis),
             "WEIGHT": (("corr", "row", "chan"), wgt),
+            "NOISE_SIGMA": (("corr", "row", "chan"), 1 / np.sqrt(wgt)),
             "MASK": (("row", "chan"), mask),
             "UVW": (("row", "three"), uvw),
             "FREQ": (("chan",), freq),
@@ -629,12 +636,10 @@ def test_l2_reweighted_residual_matches_the_image_space_residual(robustness):
 
 @pytest.mark.parametrize("robustness", [None, 0.0, -1.0])
 def test_l2_measures_the_residuals_against_the_fit_weights(robustness):
-    """tau comes from the weights the model was fitted with, rebuilt on the counts grid (D72).
+    """Use the fit's Briggs taper and the propagated precision in every run (D72).
 
-    The model was fitted at robustness 0. Its weights rebuilt from a density
-    grid, or taken from this run's imaging weights before tau when the run uses
-    the same weighting, give the same tau: the formula with
-    ``w_fit = w_nat * floor / D_fit``. Under natural weighting the grid is required.
+    The fit used robustness 0. Sharing the current density lookup and rebuilding
+    a separate fit grid must give the same effective precision, floor / (D_fit * sigma²).
     """
     from pfb_imaging.operators.gridder import _ducc_geom, degrid_apparent
     from pfb_imaging.utils.l2reweight import gauss_mean_tau, l2_config
@@ -642,6 +647,8 @@ def test_l2_measures_the_residuals_against_the_fit_weights(robustness):
 
     part, model, counts, kw, _ = _l2_partition(seed=7)
     kw = dict(robustness=robustness, **kw)
+    # Imaging and thermal precision differ for unequal-noise hands.
+    part["NOISE_SIGMA"] *= 1.5
     fit_robustness = 0.0
     l2 = l2_config(5.0, {"weighting": "briggs", "robustness": fit_robustness, "weight_density": "counts"})
     floor = briggs_floor(counts, fit_robustness)
@@ -656,7 +663,7 @@ def test_l2_measures_the_residuals_against_the_fit_weights(robustness):
     )
     geom = _ducc_geom(cell, False, True, False, 0.0, 0.0, 1e-10, True, 1)
     rvis = part.VIS.values[0] - degrid_apparent(uvw, freq, mask, part.BEAM.values[0], model[0], geom)
-    x = np.abs(rvis) ** 2 * wfit[0] * floor[0]
+    x = np.abs(rvis) ** 2 / part.NOISE_SIGMA.values[0] ** 2 * np.minimum(1.0, (wfit[0] / wnat[0]) * floor[0])
     tau = np.where(mask, (5.0 + 2) / (5.0 + x) / gauss_mean_tau(5.0), 1.0)
     # the fit's taper is real: its weights span more than a decade relative to natural
     ratio = (wfit[0] / wnat[0])[mask.astype(bool)]
@@ -698,6 +705,7 @@ def test_l2_reweights_each_stokes_and_the_psf_sees_it(dtype):
         {
             "VIS": (("corr", "row", "chan"), vis),
             "WEIGHT": (("corr", "row", "chan"), wgt),
+            "NOISE_SIGMA": (("corr", "row", "chan"), 1 / np.sqrt(wgt)),
             "MASK": (("row", "chan"), mask),
             "UVW": (("row", "three"), uvw),
             "FREQ": (("chan",), freq),

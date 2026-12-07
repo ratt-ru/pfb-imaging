@@ -192,7 +192,9 @@ Two Ray-distributed passes over MSv4 data into a single `xarray.DataTree` (`.dt`
   Stokes' imaging weights by the L2 factor before anything is gridded, from each residual
   measured against the weights the transferred model was fitted with (rebuilt from the
   robustness its `.mds` records); the counts never see it (D71). There is no estimated noise
-  scale: the natural weights must be calibrated. Never make it cumulative across runs (always
+  scale. Propagate the independent hand noise through the Stokes transform and the actual
+  weighted averages as a component standard deviation in scratch NOISE_SIGMA. The fit's relative Briggs taper scales this
+  precision. Never make reweighting cumulative across runs (always
   from the scratch's natural weights), and keep the D65 checks on the weights before the factor.
 * **Deconvolution operators.** `HessianTree` is PSF-convolution only;
   `gridder.residual_from_partitions` owns deconv's exact degrid/grid path and **never recomputes

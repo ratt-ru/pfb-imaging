@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-06T18:00:00Z
-last_verified_commit: 7c3d344
+timestamp: 2026-12-07T15:37:58Z
+last_verified_commit: 91a9335
 ---
 
 # Domain glossary
@@ -61,7 +61,7 @@ _Avoid_: counts grid (that is the uv grid the density lives on), weight grid
 **Fit weights**:
 The weights a transferred model was fitted with: each visibility's natural weight tapered as
 that fit's robust weighting tapered it, relative to its least-tapered uv cell. L2 reweighting
-judges each residual against them, so sky the fit tapered away is not taken for an outlier.
+applies this relative taper to each Stokes visibility's propagated thermal precision.
 _Avoid_: imaging weights (those are this run's), model weights
 
 **L2 factor**:

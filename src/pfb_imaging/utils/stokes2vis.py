@@ -195,6 +195,35 @@ def partition_beam(
     return (beam / nlm[None, :, :]).astype(dtype)
 
 
+def _stokes_weighted_variance(
+    hand_weight: np.ndarray, imaging_weight: np.ndarray, corr: list[str], poltype: str
+) -> np.ndarray:
+    """Return imaging weight times unit-Jones Stokes component variance, in averaging order.
+
+    A half-sum or half-difference of independent hands has component variance
+    (1/w1 + 1/w2)/8. A missing hand gives infinite variance if the visibility
+    contributes. With zero imaging weight the companion is zero. Averaging it
+    alongside the visibility gives sum(w**2 * variance)/sum(w), the summed
+    imaging weight times the new component variance for the next stage.
+    """
+    parallel = "IQ" if poltype == "linear" else "IV"
+    companion = np.empty(imaging_weight.shape, dtype=np.float64)
+    for i, stokes in enumerate(corr):
+        first, second = (0, -1) if stokes in parallel else (1, 2)
+        ne.evaluate(
+            "where(w == 0, 0.0, where((w > 0) & (w < inf) & (a > 0) & (a < inf) & (b > 0) & (b < inf),"
+            "(0.125*w)/a + (0.125*w)/b, inf))",
+            local_dict={
+                "a": hand_weight[..., first],
+                "b": hand_weight[..., second],
+                "w": imaging_weight[..., i],
+                "inf": np.inf,
+            },
+            out=companion[..., i],
+        )
+    return companion
+
+
 def stokes_vis(
     dc1=None,
     dc2=None,
@@ -473,8 +502,11 @@ def stokes_vis(
     # averaging routines; the row selection below makes the contiguous copy
     ns = vis4.shape[0]
     data = np.moveaxis(vis4.reshape(ns, nrow, nchan), 0, -1)
+    hand_weight = weight
     weight = np.moveaxis(wgt4.reshape(ns, nrow, nchan), 0, -1)
-    del vis4, wgt4
+    corr = sorted(set(product))
+    companion = _stokes_weighted_variance(hand_weight, weight, corr, poltype)
+    del hand_weight, vis4, wgt4
 
     # TODO - check if wsum for any of the correlations is zero
     # This happens e.g. if selecting out diagonal correlations
@@ -504,15 +536,12 @@ def stokes_vis(
     uvw = uvw[mrow]
     flag = flag[mrow]
     weight = weight[mrow]
+    companion = companion[mrow]
 
     # number of output correlations will be set by required Stokes products
     ncorr = data.shape[-1]
     # we need this for averaging
     flag = np.tile(flag.any(axis=-1, keepdims=True), (1, 1, ncorr))
-
-    # set corr coords (removing duplicates and sorting)
-    corr = list("".join(dict.fromkeys(sorted(product))))
-    ncorr = len(corr)
 
     # raw samples behind each visibility, which the averagers below return and
     # chain (#432, ratt-ru/codex-africanus#367); without averaging each is one
@@ -534,11 +563,11 @@ def stokes_vis(
             ant2,
             flag=flag,
             weight_spectrum=weight,
-            visibilities=data,
+            visibilities=(data, companion),
             **avg_kw,
         )
 
-        data = res.visibilities
+        data, companion = res.visibilities
         weight = res.weight_spectrum
         nraw = res.counts
         flag = res.flag
@@ -563,7 +592,7 @@ def stokes_vis(
             ant2,
             flag=flag,
             weight_spectrum=weight,
-            visibilities=data,
+            visibilities=(data, companion),
             counts=nraw,
             **avg_kw,
         )
@@ -571,7 +600,7 @@ def stokes_vis(
         offsets = res.offsets
         uvw = res.uvw[offsets[:-1], :]
         weight = res.weight_spectrum.reshape(-1, nchan, ncorr)
-        data = res.visibilities.reshape(-1, nchan, ncorr)
+        data, companion = (v.reshape(-1, nchan, ncorr) for v in res.visibilities)
         flag = res.flag.reshape(-1, nchan, ncorr)
         nraw = res.counts.reshape(-1, nchan, ncorr)
 
@@ -730,6 +759,14 @@ def stokes_vis(
     data_vars = {}
     data_vars["VIS"] = (("corr", "row", "chan"), vis_cf)
     data_vars["WEIGHT"] = (("corr", "row", "chan"), wgt_cf)
+    noise_sigma = np.empty_like(weight)
+    ne.evaluate(
+        "where((w > 0) & (w < inf) & (av > 0), sqrt(av/w), inf)",
+        local_dict={"w": weight, "av": companion, "inf": np.inf},
+        out=noise_sigma,
+        casting="same_kind",
+    )
+    data_vars["NOISE_SIGMA"] = (("corr", "row", "chan"), noise_sigma.transpose(2, 0, 1))
     data_vars["MASK"] = (("row", "chan"), mask)
     data_vars["UVW"] = (("row", "three"), uvw)
     data_vars["FREQ"] = (("chan",), freq)

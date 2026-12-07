@@ -244,7 +244,27 @@ def briggs_floor(density, robust):
 
 
 @njit(**JIT_OPTIONS)
-def counts_to_weights(counts, uvw, freq, weight, mask, nx, ny, cell_size_x, cell_size_y, robust, usign=1.0, vsign=-1.0):
+def counts_to_weights(
+    counts,
+    uvw,
+    freq,
+    weight,
+    mask,
+    nx,
+    ny,
+    cell_size_x,
+    cell_size_y,
+    robust,
+    usign=1.0,
+    vsign=-1.0,
+    fit_taper=None,
+    fit_floor=None,
+):
+    """Apply Briggs weights and optionally record the fit taper on the same cell lookup.
+
+    Pass weight=None for a fit-only lookup. fit_taper starts at one, including
+    samples outside the density grid. fit_floor has one divisor per grid plane.
+    """
     # an all-zero grid (nothing gridded) leaves the natural weights
     if not counts.any():
         return weight
@@ -257,14 +277,18 @@ def counts_to_weights(counts, uvw, freq, weight, mask, nx, ny, cell_size_x, cell
     v_cell = 1 / (ny * cell_size_y)
     vmax = np.abs(1 / cell_size_y / 2)
 
-    ncorr, nrow, nchan = weight.shape
+    if fit_taper is not None:
+        ncorr, nrow, nchan = fit_taper.shape
+    elif weight is not None:
+        ncorr, nrow, nchan = weight.shape
+    else:
+        raise ValueError("An imaging weight or fit taper array is required")
     nplane = counts.shape[0]
 
     counts = briggs_denominator(counts, robust)
 
     for r in prange(nrow):
         uvw_row = uvw[r]
-        wgt_row = weight[:, r]
         mask_row = mask[r]
         for f in range(nchan):
             if mask_row[f] == 0:
@@ -294,7 +318,10 @@ def counts_to_weights(counts, uvw, freq, weight, mask, nx, ny, cell_size_x, cell
             for c in range(ncorr):
                 cc = c if nplane > 1 else 0
                 if counts[cc, u_idx, v_idx] > 0:
-                    wgt_row[c, f] /= counts[cc, u_idx, v_idx]
+                    if weight is not None:
+                        weight[c, r, f] /= counts[cc, u_idx, v_idx]
+                    if fit_taper is not None:
+                        fit_taper[c, r, f] = min(1.0, fit_floor[cc] / counts[cc, u_idx, v_idx])
 
     return weight
 

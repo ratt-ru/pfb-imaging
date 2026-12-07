@@ -175,13 +175,12 @@ def grid_partition(
             small residual, so ducc's relative ``epsilon`` applies to it.
         l2: Optional ``l2reweight.L2Config`` (needs ``model``). Each Stokes'
             imaging weights are multiplied by the Student-t factor of its
-            residual visibilities, measured against the weights the model was
-            fitted with, before anything is gridded, so DIRTY, PSF and RESIDUAL
-            all see the reweighted weights (#432, D72).
+            residual visibilities, using the scratch NOISE_SIGMA and the relative fit taper.
+            DIRTY, PSF and RESIDUAL all see the reweighted weights (#432, D72).
         l2_density: Under ``l2`` with ``l2.fit_robustness`` set, the applied
             density grid the model's fit weighting is rebuilt from, on the
             ``counts`` grid's geometry. ``None`` means the model was fitted with
-            this run's own weighting, so the imaging weights before tau are used.
+            this run's own weighting, so both tapers use the same cell lookup.
         l2_floor: Under ``l2`` with ``l2.fit_robustness`` set, the fit's smallest
             Briggs divisor per density plane (``weighting.briggs_floor``).
 
@@ -210,58 +209,49 @@ def grid_partition(
     uvw = part.UVW.values
     vis = part.VIS.values
     wgt = part.WEIGHT.values
-    # the reweighting reads the natural weights after the imaging weights are formed
-    wnat = wgt if l2 is not None else None
     if l2 is not None or not (overwrite_weight and wgt.flags.writeable):
         wgt = wgt.copy()
     mask = part.MASK.values
     freq = part.FREQ.values
     ncorr = part.corr.size
 
-    # imaging weights from the reduced density grid (counts_to_weights mutates
-    # both weight and density in place, so pass a copy of the shared grid)
+    # When the fit used this run's Briggs grid, sample its taper in the same
+    # cell lookup that sets the imaging weights. Off-grid samples keep taper 1.
+    fit_taper = None
+    if l2 is not None and l2.fit_robustness is not None:
+        fit_taper = np.ones(wgt.shape, dtype=np.float64)
+    counts_geom = dict(
+        nx=counts_nx,
+        ny=counts_ny,
+        cell_size_x=cell_rad if counts_cell is None else counts_cell,
+        cell_size_y=cell_rad if counts_cell is None else counts_cell,
+        usign=1.0 if flip_u else -1.0,
+        vsign=1.0 if flip_v else -1.0,
+    )
     if robustness is not None:
-        wgt = counts_to_weights(
+        counts_to_weights(
             counts.copy(),
             uvw,
             freq,
             wgt,
             mask,
-            counts_nx,
-            counts_ny,
-            cell_rad if counts_cell is None else counts_cell,
-            cell_rad if counts_cell is None else counts_cell,
-            robustness,
-            usign=1.0 if flip_u else -1.0,
-            vsign=1.0 if flip_v else -1.0,
+            robust=robustness,
+            **counts_geom,
+            fit_taper=fit_taper if l2_density is None else None,
+            fit_floor=l2_floor,
         )
-
-    # the weights the transferred model was fitted with, which the residuals are
-    # measured against (D72): the natural ones, this run's imaging weights before
-    # tau, or those rebuilt from the fit's own density grid
-    wfit, wfit_floor = None, None
-    if l2 is not None:
-        if l2.fit_robustness is None:
-            wfit, wfit_floor = wnat, np.ones(1)
-        else:
-            wfit_floor = np.asarray(l2_floor, dtype=np.float64)
-            if l2_density is None:
-                wfit = wgt
-            else:
-                wfit = counts_to_weights(
-                    l2_density.copy(),
-                    uvw,
-                    freq,
-                    wnat.copy(),
-                    mask,
-                    counts_nx,
-                    counts_ny,
-                    cell_rad if counts_cell is None else counts_cell,
-                    cell_rad if counts_cell is None else counts_cell,
-                    l2.fit_robustness,
-                    usign=1.0 if flip_u else -1.0,
-                    vsign=1.0 if flip_v else -1.0,
-                )
+    if fit_taper is not None and l2_density is not None:
+        counts_to_weights(
+            l2_density.copy(),
+            uvw,
+            freq,
+            None,
+            mask,
+            robust=l2.fit_robustness,
+            **counts_geom,
+            fit_taper=fit_taper,
+            fit_floor=l2_floor,
+        )
 
     # the partition BEAM is already on the output image grid: core.imager
     # reduces the pieces' field-centred beams (_concat_pieces, wsum_img-weighted
@@ -292,9 +282,14 @@ def grid_partition(
         for c in range(ncorr):
             rvis = residual_vis(uvw, freq, mask, vis[c], beam[c], model[c], geom)
             if l2 is not None:
-                # one density plane serves every Stokes, or one each
-                floor = wfit_floor[c if wfit_floor.size > 1 else 0]
-                l2_down[c] = apply_l2(mask, wfit[c], rvis, floor, l2.dof, wgt[c])
+                l2_down[c] = apply_l2(
+                    mask,
+                    part.NOISE_SIGMA.values[c],
+                    rvis,
+                    l2.dof,
+                    wgt[c],
+                    fit_taper=fit_taper[c] if fit_taper is not None else None,
+                )
             vis2dirty(
                 uvw=uvw,
                 freq=freq,
@@ -311,7 +306,6 @@ def grid_partition(
             del rvis
 
     if l2 is not None:
-        del wfit
         # tau's own move of the channel-weighted frequency; the frequency it moves
         # is D28's (natural weights within each piece), which the caller holds
         wchan_post = _channel_wsum(wgt, mask)

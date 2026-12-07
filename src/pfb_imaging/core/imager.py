@@ -162,7 +162,7 @@ def effective_robustness(robustness: float | None) -> float | None:
     return robustness
 
 
-def _load_piece(node):
+def _load_piece(node, *, with_noise_sigma: bool = False):
     """Load one scratch piece into memory, minus its sparse COUNTS.
 
     COUNTS is only consumed by the driver's weight reduction, which has
@@ -173,11 +173,13 @@ def _load_piece(node):
 
     Args:
         node: the piece's node in the scratch DataTree.
+        with_noise_sigma: Load propagated Stokes noise sigma for L2 reweighting.
 
     Returns:
         The piece as an in-memory Dataset.
     """
-    return load_detached(node.ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore"))
+    omit = SPARSE_COUNTS_VARS if with_noise_sigma else (*SPARSE_COUNTS_VARS, "NOISE_SIGMA")
+    return load_detached(node.ds.drop_vars(omit, errors="ignore"))
 
 
 def _load_transfer_model(path: str) -> xr.Dataset:
@@ -388,6 +390,8 @@ def _concat_pieces(plist):
             beam = plist[0].BEAM_SMALL.values
 
     rowvars = ["VIS", "WEIGHT", "MASK", "UVW"]
+    if "NOISE_SIGMA" in plist[0]:
+        rowvars.append("NOISE_SIGMA")
     cat = xr.concat([p[rowvars] for p in plist], dim="row", coords="minimal", compat="override")
     part = plist[0].drop_vars(rowvars)
     for v in rowvars:
@@ -571,7 +575,7 @@ def _grid_image_body(
     for pid, key in enumerate(list(sorted(groups))):
         plist = []
         for path in groups.pop(key):
-            piece = _load_piece(dt[path])
+            piece = _load_piece(dt[path], with_noise_sigma=l2 is not None)
             piece.attrs["wsum_img"] = meta["wsum_img"][path]
             plist.append(piece)
         # for a one-piece partition _concat_pieces returns the piece itself
@@ -1017,7 +1021,8 @@ def check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad):
 
 # Bump when what pass 1 writes changes, so older scratches are refused (#354).
 # 2: the counts beside the weight sums, on a cell-only sparse index (#432).
-SCRATCH_SCHEMA = 2
+# Schemas 3 and 4 were used by earlier L2 prototypes.
+SCRATCH_SCHEMA = 5  # per-Stokes NOISE_SIGMA after averaging
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
@@ -1034,20 +1039,25 @@ def read_scratch_record(scratch_url: str) -> dict | None:
         return None
 
 
-def record_diffs(record: dict | None, inputs: dict, counts: dict | None = None) -> list[str]:
+def record_diffs(
+    record: dict | None, inputs: dict, counts: dict | None = None, *, need_noise_sigma: bool = False
+) -> list[str]:
     """Why a scratch cannot serve this run: one line per differing field.
 
     Args:
         record: :func:`read_scratch_record`'s result.
         inputs: This run's pass-1 inputs (:func:`pass1_inputs`).
         counts: This run's counts grid, compared once the inputs match.
+        need_noise_sigma: L2 requires the propagated sigma introduced in schema 5.
 
     Returns:
         Empty when the scratch can be reused.
     """
     if record is None:
         return ["it has no validity record (written by an older pfb-imaging, or pass 1 did not finish)"]
-    if record.get("schema") != SCRATCH_SCHEMA:
+    if record.get("schema") == 2 and need_noise_sigma:
+        return ["its schema 2 has no propagated Stokes NOISE_SIGMA for L2 reweighting"]
+    if record.get("schema") not in (2, SCRATCH_SCHEMA):
         return [f"its schema is {record.get('schema')}, this pfb-imaging writes {SCRATCH_SCHEMA}"]
     old = record["inputs"]
     diffs = [f"{k}: {old.get(k)!r} -> {v!r}" for k, v in inputs.items() if old.get(k) != v]
@@ -1447,8 +1457,8 @@ def imager(
             )
         if weight_column is None and sigma_column is None:
             log.warning(
-                "L2 reweighting needs calibrated Stokes weights after averaging. Without --weight-column or "
-                "--sigma-column the input correlation weights are all 1."
+                "L2 reweighting assumes calibrated inverse complex noise variance per input correlation. "
+                "Without --weight-column or --sigma-column the input correlation weights are all 1."
             )
         fit = f"robustness {l2.fit_robustness} ({l2.fit_density})" if l2.fit_robustness is not None else "natural"
         log.info(f"L2 reweighting at dof {l2.dof}, against the model's {l2.fit_weighting} fit weighting: {fit}")
@@ -1529,11 +1539,11 @@ def imager(
     record = None
     if scratch_fs.exists(scratch_url):
         record = read_scratch_record(scratch_url)
-        diffs = record_diffs(record, inputs)
+        diffs = record_diffs(record, inputs, need_noise_sigma=l2 is not None)
         if not diffs:
             d = record["derived"]
             counts = image_geometry(d["max_blength"], d["max_uvw"], d["max_freq"], **geom_kw)["counts"]
-            diffs = record_diffs(record, inputs, counts)
+            diffs = record_diffs(record, inputs, counts, need_noise_sigma=l2 is not None)
         why = "".join(f"\n  {d}" for d in diffs)
         if rebuild_scratch:
             # removed only once every set-up refusal has passed, just before pass 1
@@ -2087,6 +2097,7 @@ def imager(
     piece_info = {}
     piece_mem = {}
     node_pieces = {}
+    skipped_vars = SPARSE_COUNTS_VARS if l2 is not None else (*SPARSE_COUNTS_VARS, "NOISE_SIGMA")
     for name in scratch_dt.children:
         if not name.startswith("band"):
             continue
@@ -2105,7 +2116,8 @@ def imager(
             # partition and in-memory size (as _load_piece loads it), for pass 2's estimate
             piece_mem[f"{name}/{c}"] = (
                 (a["msid"], a["field_name"], a["spw_name"], a["baseline_group"]),
-                int(ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore").nbytes),
+                int(ds.drop_vars(skipped_vars, errors="ignore").nbytes)
+                + (8 * ds.WEIGHT.size if l2_rebuilds_fit else 0),
             )
             node_pieces.setdefault(name, []).append(f"{name}/{c}")
         node_info[name] = {

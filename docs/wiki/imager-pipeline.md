@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-06T18:00:00Z
-last_verified_commit: e10ee8e
+timestamp: 2026-12-07T15:37:58Z
+last_verified_commit: 91a9335
 ---
 
 # MSv4 DataTree imager pipeline
@@ -256,9 +256,11 @@ without it.
 
    **L2 reweighting** (`--l2-reweight-dof`, needs `--transfer-model-from`; D72) happens inside
    `grid_partition`, per Stokes: once the Briggs weights are formed it degrids the model and
-   measures each residual against the model's fit weights, rebuilt from the robustness the
-   `.mds` records (`utils/l2reweight.apply_l2`). They are this run's imaging weights when
-   the robustness and density type match, else rebuilt from this run's density grid or, for
+   scales residual power by the averaged Stokes thermal precision (`1 / NOISE_SIGMA²` in
+   scratch) and by the relative Briggs taper of the fit (`utils/l2reweight.apply_l2`).
+   Pass 1 propagates the independent correlation variances through the same weighted
+   averages as VIS. The fit taper uses the same cell lookup as this run's imaging weights when
+   the robustness and density type match. Otherwise it is rebuilt from this run's density grid or, for
    another density type or a naturally weighted run, from a grid the driver reduces into the
    scratch's `l2fit/` groups. It then multiplies that Stokes' imaging weights by the L2
    factor and grids its residual; DIRTY and the PSF are gridded afterwards with the final

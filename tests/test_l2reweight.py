@@ -5,7 +5,8 @@ import pytest
 
 from pfb_imaging.utils.l2reweight import L2_DOWN, L2Config, apply_l2, gauss_mean_tau, l2_config
 from pfb_imaging.utils.stokes import stokes_expr_funcs
-from pfb_imaging.utils.weighting import briggs_denominator, briggs_floor
+from pfb_imaging.utils.stokes2vis import _stokes_weighted_variance
+from pfb_imaging.utils.weighting import briggs_denominator, briggs_floor, counts_to_weights
 
 pmp = pytest.mark.parametrize
 DOF = 5.0
@@ -24,29 +25,36 @@ def _data(nrow=4000, nchan=8, seed=0, outliers=0.0, wrange=(0.1, 10.0)):
     return np.ones(wnat.shape, np.uint8), wnat, r, bad
 
 
-def _tau(mask, wfit, r, wfit_scale=1.0, dof=DOF, wimg=None):
+def _tau(mask, wfit, r, dof=DOF, wimg=None, **fit):
     wimg = np.ones(r.shape) if wimg is None else wimg
     w0 = wimg.copy()
-    down = apply_l2(mask, wfit, r, wfit_scale, dof, wimg)
+    sigma = np.divide(1, np.sqrt(wfit), out=np.full_like(wfit, np.inf), where=wfit > 0)
+    down = apply_l2(mask, sigma, r, dof, wimg, **fit)
     return wimg / w0, down
 
 
 def test_gaussian_residuals_average_one():
     """Calibrated noise has |r|^2 w_nat chi-square(2), so tau over its Gaussian mean averages 1."""
     rng = np.random.default_rng(42)
-    # MS correlation weights are inverse complex noise power. Independent
-    # equal-noise hands with unit gains reproduce the ESO137 minvar path.
-    hand_weight = 0.5
-    shape = (2, 40000, 8)
-    xx, yy = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) / np.sqrt(2 * hand_weight)
-    (stokes_i,), (minvar_weight,) = stokes_expr_funcs("I", "linear", "2", "minvar", 5)
-    residual = stokes_i(xx, 0, 0, yy, 1, 1, 1, 1)
-    weight = np.full(residual.shape, minvar_weight(hand_weight, 0, 0, hand_weight, 1, 1, 1, 1))
-    assert np.mean(np.abs(residual) ** 2 * weight) == pytest.approx(2.0, abs=0.02)
-    tau, down = _tau(np.ones(weight.shape, np.uint8), weight, residual)
-    assert tau.mean() == pytest.approx(1.0, abs=0.005)
-    # the Student-t's own Gaussian tail: tau < 0.5 where x > 8.2 at dof 5
-    assert down == pytest.approx(np.exp(-(2 * (DOF + 2) / gauss_mean_tau(DOF) - DOF) / 2), rel=0.1)
+    # Test the measured ESO137 convention with strongly unequal hand sensitivities.
+    hand_weights = np.array([1.0, 25.0])
+    shape = (40000, 8, 2)
+    hands = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)) / np.sqrt(2 * hand_weights)
+    for mode, expected_imaging_weight in [("l2", 26.0), ("minvar", 4.0)]:
+        (stokes_i,), (stokes_weight,) = stokes_expr_funcs("I", "linear", "2", mode, 5)
+        residual = stokes_i(hands[..., 0], 0, 0, hands[..., 1], 1, 1, 1, 1)
+        imaging_weight = stokes_weight(hand_weights[0], 0, 0, hand_weights[1], 1, 1, 1, 1)
+        assert imaging_weight == expected_imaging_weight
+        weighted_variance = _stokes_weighted_variance(
+            hand_weights[None, None], np.array([[[imaging_weight]]]), ["I"], "linear"
+        )
+        precision = np.full(residual.shape, imaging_weight / weighted_variance.item())
+        assert np.mean(np.abs(residual) ** 2 * precision) == pytest.approx(2.0, abs=0.02)
+        tau, down = _tau(
+            np.ones(residual.shape, np.uint8), precision, residual, wimg=np.full(residual.shape, imaging_weight)
+        )
+        assert tau.mean() == pytest.approx(1.0, abs=0.005)
+        assert down == pytest.approx(np.exp(-(2 * (DOF + 2) / gauss_mean_tau(DOF) - DOF) / 2), rel=0.1)
 
 
 def test_outliers_get_the_irls_weight():
@@ -87,22 +95,22 @@ def test_the_fit_taper_keeps_the_sky_it_tapered():
     assert 0.1 < np.median(out_tau) < 0.5
 
 
-def test_wfit_scale_multiplies_the_fit_weights():
-    mask, wnat, r, _ = _data(outliers=0.01)
-    tau_scaled, down_scaled = _tau(mask, wnat / 7.0, r, wfit_scale=7.0)
-    tau, down = _tau(mask, wnat, r)
-    np.testing.assert_allclose(tau_scaled, tau, rtol=1e-12)
-    assert down_scaled == down
+def test_fit_taper_scales_the_standardized_residual_power():
+    mask, precision, residual, _ = _data(outliers=0.01)
+    taper = np.full_like(precision, 0.1)
+    actual, down = _tau(mask, precision, residual, fit_taper=taper)
+    expected, expected_down = _tau(mask, precision * taper, residual)
+    np.testing.assert_allclose(actual, expected, rtol=1e-12)
+    assert down == expected_down
 
 
-def test_the_fit_weights_may_be_the_imaging_weights_themselves():
-    """``wfit is wimg`` (the fit used this run's weighting): each sample is read before it is written."""
-    mask, wnat, r, _ = _data(outliers=0.01)
-    wimg = wnat.copy()
-    apply_l2(mask, wimg, r, 1.0, DOF, wimg)
-    ref = wnat.copy()
-    apply_l2(mask, wnat.copy(), r, 1.0, DOF, ref)
-    np.testing.assert_array_equal(wimg, ref)
+def test_large_single_precision_residual_is_downweighted():
+    wimg = np.ones((1, 1), np.float32)
+    r = np.full((1, 1), 1e20, np.complex64)
+    sigma = np.full((1, 1), 1e19, np.float32)
+    down = apply_l2(np.ones((1, 1), np.uint8), sigma, r, DOF, wimg)
+    assert down == 1.0
+    assert wimg.item() == pytest.approx(7 / 105 / gauss_mean_tau(DOF))
 
 
 def test_samples_that_take_no_part_keep_their_weights():
@@ -186,3 +194,25 @@ def test_briggs_floor_is_the_least_tapered_cells_divisor(robust):
     assert (floor[0] / divisor[0][occupied]).max() == 1.0
     if -2 < robust <= -1:  # uniform (-2) divides by the density itself
         assert floor[0] > 5
+
+    # An off-grid visibility keeps unit taper even when the uniform-weight floor is < 1.
+    grid = np.zeros((1, 4, 4))
+    grid[0, 0, 0], grid[0, 2, 2] = 0.1, 1.0
+    floor = briggs_floor(grid, robust)
+    taper = np.ones((1, 2, 1))
+    uvw = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]])
+    counts_to_weights(
+        grid.copy(),
+        uvw,
+        np.array([3e8]),
+        None,
+        np.ones((2, 1), np.uint8),
+        4,
+        4,
+        1.0,
+        1.0,
+        robust,
+        fit_taper=taper,
+        fit_floor=floor,
+    )
+    np.testing.assert_allclose(taper.ravel(), [floor[0] / briggs_denominator(grid, robust)[0, 2, 2], 1.0])

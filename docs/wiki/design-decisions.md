@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-07T12:36:55Z
-last_verified_commit: 6e71a3a
+timestamp: 2026-12-07T15:37:58Z
+last_verified_commit: 91a9335
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2816,7 +2816,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   PSF, RESIDUAL, WSUM and the stored WEIGHT all carry it and deconv needs no change.
   - `r` is the residual against the transferred model, from the scratch's natural weights
     and data, never a previous run's: the factor is not cumulative.
-  - `w_fit = w_nat · D_min / D` is the weight the model was fitted with. `D` is the Briggs
+  - `w_fit = D_min / (D · NOISE_SIGMA²)` scales the propagated precision by the fit taper. `D` is the Briggs
     divisor of the sample's uv cell, rebuilt on this run's counts grid with the robustness
     and density type the `.mds` records (`weighting`, `robustness`, `weight_density`;
     landmanbester/pfb-model-spec#57). `deconv` writes them from the `.dt`'s band attrs
@@ -2829,23 +2829,27 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - Missing fields follow the legacy rules: a recorded robustness with no `weighting` is
     Briggs, and Briggs with no `weight_density` summed the weights, as every imager before
     #436 did.
-  - A model fitted with natural weights (or robustness > 2) uses `w_fit = w_nat`. A `.mds`
+  - A model fitted with natural weights (or robustness > 2) uses `w_fit = 1 / NOISE_SIGMA²`. A `.mds`
     that does not record its weighting (an older one, or `model2comps`' WSClean model) does
     the same, with a warning; it is not refused. An unknown `weighting` value is refused.
-  - Where the fit's weights come from: this run's imaging weights before τ when the run uses
-    the fit's robustness and density type; this run's density grid with the fit's robustness
+  - Where the fit taper comes from: the same Briggs divisor lookup as this run's imaging
+    weights when the run uses the fit's robustness and density type; this run's density grid with the fit's robustness
     when only the density type matches; otherwise a second density grid, reduced by the
     driver from the same pass-1 counts into the scratch's `l2fit/` groups
     (`write_group_counts(prefix="l2fit")`). A naturally weighted run against a robust fit
     therefore runs the counts reduction it otherwise skips. Every other setting of the
     density (grid size, `--filter-counts-level`, `--npix-super`, grouping) is this run's,
     on the assumption that it matches the run that fitted the model, as in a self-cal loop.
-  - The Gaussian calibration applies to the Stokes visibility after averaging. In the
-    transfer test, each MS correlation has independent real and imaginary noise of variance
-    σ² and `WEIGHT_SPECTRUM = 1/(2σ²)`, as measured on ESO137. For equal parallel-hand
-    weights and unit gains, `minvar` gives Stokes I weight `4/(2σ²)`. Each component of
-    `I = (XX+YY)/2` has variance σ²/2, so `|r|² w_nat ~ χ²₂` before the fit taper.
-    With unequal hand weights, the Stokes imaging weight alone need not give that calibration.
+  - `NOISE_SIGMA` is the per-component thermal standard deviation of the averaged Stokes
+    sample. The MS weights are inverse complex noise powers. With unit gains and independent
+    circular noise in XX and YY, each component of Stokes I has variance
+    `v = (1/w_xx + 1/w_yy)/8`. The same propagation applies to each sum or difference
+    of two correlations. For an average with the imager's actual weights `a_i`, propagate
+    `sum(a_i² v_i) / sum(a_i)²` through channel averaging and BDA by averaging the companion
+    `a_i v_i` alongside each visibility with the same weights. Neither the chosen Stokes imaging weights nor the Briggs density
+    changes. Before tapering, `|r|² / NOISE_SIGMA² ~ χ²₂` for a pure thermal residual.
+    New scratches store the standard deviation even for a plain run so they can serve later L2 runs.
+    A schema-2 scratch remains usable for plain imaging and requires rebuilding for L2.
     `g_ν = E[(ν + 2) / (ν + y)]`, `y ~ χ²₂`, is `τ`'s Gaussian mean
     (`l2reweight.gauss_mean_tau`; 1.062 at ν = 5), so `τ` averages 1 over clean data and
     reaches at most `(ν + 2) / (ν g_ν)` (1.32 at ν = 5). Without `--weight-column` or

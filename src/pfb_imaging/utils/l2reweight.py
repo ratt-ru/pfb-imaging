@@ -4,22 +4,15 @@ Each visibility's imaging weight is multiplied by a Student-t factor
 
     tau = (dof + 2) / (dof + |r|^2 w_fit) / g(dof)
 
-where ``r`` is its residual against a transferred model and ``w_fit`` the weight
-the model was fitted with: ``w_nat * D_min / D``, with ``D`` the Briggs divisor of
-its uv cell rebuilt with the robustness the model was fitted at, and ``D_min``
-the smallest divisor over the occupied cells. A deconvolution under robust
-weighting under-fits the over-sampled scales it tapered, so the residual there
-holds unmodelled sky; measuring it against the fit's own weights keeps that sky.
-The cost is that true outliers on those scales are cut more slowly. A model fitted
-with natural weights, or whose weighting is unknown, uses ``w_fit = w_nat``.
+where ``r`` is the residual against a transferred model. Its precision
+``w_fit = noise_weight * D_min / D`` uses the propagated inverse variance of
+one real component of the averaged Stokes visibility. The fit's relative
+Briggs taper protects emission on scales down-weighted during deconvolution.
+For a natural or unknown fit the taper is one.
 
-The noise calibration applies to the averaged Stokes visibility. For independent,
-equal-noise parallel hands with unit gains, inverse complex noise power in the MS
-and minvar Stokes I weighting give ``1 / w_nat`` equal to the variance of each
-component of Stokes I. Other imaging weights need their own calibration for
-``|r|^2 w_nat`` to follow a chi-square distribution with two degrees of freedom under noise.
-``g(dof)`` is tau's mean over that noise, so clean data average 1 and the weights
-keep their absolute scale. The density of robust weighting never sees ``tau``.
+For independent circular Gaussian hand noise, the untapered statistic
+``|r|^2 * noise_weight`` follows a chi-square distribution with two degrees of
+freedom. Dividing by ``g(dof)`` makes tau average one in that case.
 """
 
 from typing import Any, NamedTuple
@@ -104,23 +97,18 @@ def gauss_mean_tau(dof: float) -> float:
 
 
 @njit(nogil=True, cache=True)
-def _apply_tau(mask, wfit, rvis, wfit_scale, dof, norm, wimg):
-    """Multiply ``wimg`` by tau in place; return the samples reweighted and those with tau below ``L2_DOWN``.
-
-    ``wfit`` may be ``wimg`` itself: each sample's ``wfit`` is read before its
-    ``wimg`` is written.
-    """
+def _apply_tau(mask, noise_sigma, rvis, dof, norm, wimg, fit_taper):
     nsamp = 0
     ndown = 0
-    nrow, nchan = mask.shape
-    for r in range(nrow):
-        for f in range(nchan):
-            w = wfit[r, f]
-            if not mask[r, f] or not w > 0:
+    for r in range(mask.shape[0]):
+        for f in range(mask.shape[1]):
+            sigma = np.float64(noise_sigma[r, f])
+            if not mask[r, f] or not sigma > 0 or not wimg[r, f] > 0:
                 continue
             v = rvis[r, f]
-            x = (v.real * v.real + v.imag * v.imag) * w * wfit_scale
-            # an exact zero is not noise (nothing was subtracted from nothing)
+            x = (np.float64(v.real) / sigma) ** 2 + (np.float64(v.imag) / sigma) ** 2
+            if fit_taper is not None:
+                x *= fit_taper[r, f]
             if not (np.isfinite(x) and x > 0):
                 continue
             tau = norm * (dof + 2) / (dof + x)
@@ -128,29 +116,26 @@ def _apply_tau(mask, wfit, rvis, wfit_scale, dof, norm, wimg):
             nsamp += 1
             if tau < L2_DOWN:
                 ndown += 1
-    return nsamp, ndown
+    return ndown / nsamp if nsamp else 0.0
 
 
 def apply_l2(
-    mask: np.ndarray, wfit: np.ndarray, rvis: np.ndarray, wfit_scale: float, dof: float, wimg: np.ndarray
+    mask: np.ndarray,
+    noise_sigma: np.ndarray,
+    rvis: np.ndarray,
+    dof: float,
+    wimg: np.ndarray,
+    *,
+    fit_taper: np.ndarray | None = None,
 ) -> float:
-    """Multiply one Stokes' imaging weights ``wimg`` by tau in place.
-
-    Masked samples, non-positive ``wfit`` and zero or non-finite residuals keep
-    their weights.
+    """Multiply one Stokes' imaging weights by tau and return the fraction below L2_DOWN.
 
     Args:
-        mask: ``(row, chan)``, non-zero where unflagged.
-        wfit: ``(row, chan)`` weights the model was fitted with, up to ``wfit_scale``;
-            may be ``wimg`` itself.
-        rvis: ``(row, chan)`` residual visibilities.
-        wfit_scale: Multiplies ``wfit``: the fit's smallest Briggs divisor ``D_min``
-            when ``wfit = w_nat / D``, else 1.
+        mask: Non-zero for unflagged samples.
+        noise_sigma: Per-component thermal standard deviation after Stokes conversion and averaging.
+        rvis: Complex residual visibility per sample.
         dof: Student-t degrees of freedom.
-        wimg: ``(row, chan)`` imaging weights, updated in place.
-
-    Returns:
-        The fraction of the reweighted samples down-weighted below ``L2_DOWN``.
+        wimg: Imaging weights updated in place.
+        fit_taper: Relative Briggs taper of the fitted model. Omit for a natural fit.
     """
-    nsamp, ndown = _apply_tau(mask, wfit, rvis, float(wfit_scale), float(dof), 1.0 / gauss_mean_tau(dof), wimg)
-    return ndown / nsamp if nsamp else 0.0
+    return _apply_tau(mask, noise_sigma, rvis, float(dof), 1.0 / gauss_mean_tau(dof), wimg, fit_taper)
