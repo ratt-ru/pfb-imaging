@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-06T12:00:00Z
-last_verified_commit: c268d24
+timestamp: 2026-12-07T15:37:58Z
+last_verified_commit: 91a9335
 ---
 
 # Domain glossary
@@ -93,20 +93,15 @@ What robust and uniform weighting divide by in each uv cell: the counts or the w
 whichever the run chooses.
 _Avoid_: counts grid (that is the uv grid the density lives on), weight grid
 
-**Baseline-length bin**:
-An interval of |uv|, in wavelengths, inside which L2 reweighting measures one noise scale. A
-fit's bins hold about equal numbers of visibilities.
-_Avoid_: uv bin (a uv cell is two-dimensional), annulus
-
-**Noise scale**:
-The typical size of the weighted residuals in one baseline-length bin, measured by their median
-so that outliers on fewer than half its visibilities cannot set it, against which L2
-reweighting judges each visibility an outlier or not.
-_Avoid_: sigma, variance (the weights carry those), noise level
+**Fit weights**:
+The weights a transferred model was fitted with: each visibility's natural weight tapered as
+that fit's robust weighting tapered it, relative to its least-tapered uv cell. L2 reweighting
+applies this relative taper to each Stokes visibility's propagated thermal precision.
+_Avoid_: imaging weights (those are this run's), model weights
 
 **L2 factor**:
 The multiplier L2 reweighting applies to one visibility's weight: well below 1 for an outlier,
-somewhat above 1 for a small residual, and 1 on average over a bin of pure noise.
+somewhat above 1 for a small residual, and 1 on average over pure noise.
 _Avoid_: tau in prose, robust weight (that is the Briggs weighting), reweighting factor
 
 ## Parallelism

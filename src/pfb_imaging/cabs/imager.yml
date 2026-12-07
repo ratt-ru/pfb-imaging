@@ -392,37 +392,12 @@ cabs:
           rich_help_panel: Weighting
       l2-reweight-dof:
         info:
-          Degrees of freedom of the Student-t reweighting of the natural weights by their residuals.
+          Degrees of freedom of the Student-t reweighting of the imaging weights by their residuals.
           None (the default) -> no reweighting.
           Needs transfer-model-from, whose model forms the residual visibilities.
+          Residual power uses the propagated Stokes noise variance and the fit taper from the model's mds.
           Smaller values reweight more aggressively.
         dtype: Optional[float]
-        metadata:
-          rich_help_panel: L2 Reweight
-      l2-nbins:
-        info:
-          Most baseline-length bins, each with its own residual noise scale.
-          The bins hold equal numbers of visibilities, at least 1000 each, so a small partition gets fewer.
-        dtype: int
-        default: 32
-        metadata:
-          rich_help_panel: L2 Reweight
-      l2-scale-per:
-        info:
-          What one noise-scale fit pools.
-          partition -> each data partition on its own.
-          image -> every partition of an output image, at the cost of a second read of its data.
-        choices:
-        - partition
-        - image
-        default: partition
-        metadata:
-          rich_help_panel: L2 Reweight
-      l2-piece-stride:
-        info:
-          Under l2-scale-per image, fit the noise scales to every k-th piece of each partition.
-        dtype: int
-        default: 1
         metadata:
           rich_help_panel: L2 Reweight
       epsilon:

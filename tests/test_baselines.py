@@ -1,7 +1,7 @@
 """Unit tests for antenna classification and baseline-group masks.
 
 Inputs are built in memory rather than read from an MS, so these run on every
-CI leg including the casacore-free ones (see .claude/rules/testing-and-ci.md §1).
+CI leg including the casacore-free ones (see .agents/rules/testing-and-ci.md §1).
 """
 
 import numpy as np

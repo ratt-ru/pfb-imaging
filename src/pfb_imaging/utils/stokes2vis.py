@@ -17,7 +17,6 @@ from scipy.constants import c as lightspeed
 from pfb_imaging import pfb_version, set_numba_threads
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid, beam_on_image_grid
-from pfb_imaging.utils.l2reweight import uvlen_hist
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
@@ -196,29 +195,33 @@ def partition_beam(
     return (beam / nlm[None, :, :]).astype(dtype)
 
 
-def averaged_sample_counts(average, nraw, flag, *args, **kwargs):
-    """Unflagged raw samples behind each visibility an africanus averager returns.
+def _stokes_weighted_variance(
+    hand_weight: np.ndarray, imaging_weight: np.ndarray, corr: list[str], poltype: str
+) -> np.ndarray:
+    """Return imaging weight times unit-Jones Stokes component variance, in averaging order.
 
-    Workaround until africanus returns the count itself
-    (ratt-ru/codex-africanus#364): the averagers sum ``weight_spectrum`` over
-    the unflagged inputs of each output bin, so averaging the per-sample
-    counts as a weight returns their sum -- exactly, whether the inputs were
-    raw (all ones) or already averaged. The flags are shared by every
-    correlation (pass 1 tiles them), so one correlation's carries the binning.
-    A fully flagged output bin sums all its inputs; the caller zeroes it.
-
-    Args:
-        average: ``africanus.averaging.time_and_channel`` or ``bda``.
-        nraw: ``(row, chan, 1)`` float64 samples behind each input visibility.
-        flag: ``(row, chan, corr)`` input flags, as passed to the data's own call.
-        *args, **kwargs: the remaining arguments of the data's own call
-            (time, interval, antennas, uvw, frequencies and binning).
-
-    Returns:
-        The averager's ``weight_spectrum`` of ``nraw``: ``(row_out, chan_out, 1)``
-        for ``time_and_channel``, flattened for ``bda``.
+    A half-sum or half-difference of independent hands has component variance
+    (1/w1 + 1/w2)/8. A missing hand gives infinite variance if the visibility
+    contributes. With zero imaging weight the companion is zero. Averaging it
+    alongside the visibility gives sum(w**2 * variance)/sum(w), the summed
+    imaging weight times the new component variance for the next stage.
     """
-    return average(*args, flag=flag[..., :1], weight_spectrum=nraw, **kwargs).weight_spectrum
+    parallel = "IQ" if poltype == "linear" else "IV"
+    companion = np.empty(imaging_weight.shape, dtype=np.float64)
+    for i, stokes in enumerate(corr):
+        first, second = (0, -1) if stokes in parallel else (1, 2)
+        ne.evaluate(
+            "where(w == 0, 0.0, where((w > 0) & (w < inf) & (a > 0) & (a < inf) & (b > 0) & (b < inf),"
+            "(0.125*w)/a + (0.125*w)/b, inf))",
+            local_dict={
+                "a": hand_weight[..., first],
+                "b": hand_weight[..., second],
+                "w": imaging_weight[..., i],
+                "inf": np.inf,
+            },
+            out=companion[..., i],
+        )
+    return companion
 
 
 def stokes_vis(
@@ -499,8 +502,11 @@ def stokes_vis(
     # averaging routines; the row selection below makes the contiguous copy
     ns = vis4.shape[0]
     data = np.moveaxis(vis4.reshape(ns, nrow, nchan), 0, -1)
+    hand_weight = weight
     weight = np.moveaxis(wgt4.reshape(ns, nrow, nchan), 0, -1)
-    del vis4, wgt4
+    corr = sorted(set(product))
+    companion = _stokes_weighted_variance(hand_weight, weight, corr, poltype)
+    del hand_weight, vis4, wgt4
 
     # TODO - check if wsum for any of the correlations is zero
     # This happens e.g. if selecting out diagonal correlations
@@ -530,18 +536,15 @@ def stokes_vis(
     uvw = uvw[mrow]
     flag = flag[mrow]
     weight = weight[mrow]
+    companion = companion[mrow]
 
     # number of output correlations will be set by required Stokes products
     ncorr = data.shape[-1]
     # we need this for averaging
     flag = np.tile(flag.any(axis=-1, keepdims=True), (1, 1, ncorr))
 
-    # set corr coords (removing duplicates and sorting)
-    corr = list("".join(dict.fromkeys(sorted(product))))
-    ncorr = len(corr)
-
-    # unflagged raw samples behind each visibility, carried through the
-    # averaging below for the counts (#432); without averaging each is one
+    # raw samples behind each visibility, which the averagers below return and
+    # chain (#432, ratt-ru/codex-africanus#367); without averaging each is one
     nraw = None
 
     # simple average over channels
@@ -553,8 +556,6 @@ def stokes_vis(
             "time_bin_secs": 1e-15,
             "chan_bin_size": chan_average,
         }
-        nraw = np.ones((*flag.shape[:2], 1), dtype=np.float64)
-        nraw = averaged_sample_counts(time_and_channel, nraw, flag, time, interval, ant1, ant2, **avg_kw)
         res = time_and_channel(
             time,
             interval,
@@ -562,12 +563,13 @@ def stokes_vis(
             ant2,
             flag=flag,
             weight_spectrum=weight,
-            visibilities=data,
+            visibilities=(data, companion),
             **avg_kw,
         )
 
-        data = res.visibilities
+        data, companion = res.visibilities
         weight = res.weight_spectrum
+        nraw = res.counts
         flag = res.flag
         freq = res.chan_freq
         chan_width = res.chan_width
@@ -583,9 +585,6 @@ def stokes_vis(
             "min_nchan": freq.size,
             "max_fov": max_field_of_view,
         }
-        if nraw is None:
-            nraw = np.ones((*flag.shape[:2], 1), dtype=np.float64)
-        nraw = averaged_sample_counts(bda, nraw, flag, time, interval, ant1, ant2, **avg_kw).reshape(-1, nchan, 1)
         res = bda(
             time,
             interval,
@@ -593,23 +592,26 @@ def stokes_vis(
             ant2,
             flag=flag,
             weight_spectrum=weight,
-            visibilities=data,
+            visibilities=(data, companion),
+            counts=nraw,
             **avg_kw,
         )
 
         offsets = res.offsets
         uvw = res.uvw[offsets[:-1], :]
         weight = res.weight_spectrum.reshape(-1, nchan, ncorr)
-        data = res.visibilities.reshape(-1, nchan, ncorr)
+        data, companion = (v.reshape(-1, nchan, ncorr) for v in res.visibilities)
         flag = res.flag.reshape(-1, nchan, ncorr)
+        nraw = res.counts.reshape(-1, nchan, ncorr)
 
     flag = flag.any(axis=-1)
     mask = (~flag).astype(np.uint8)
     if nraw is None:
         nsamp = mask.astype(np.int64)
     else:
-        # a fully flagged output bin sums all its inputs: it holds no unflagged sample
-        nsamp = np.where(mask, np.rint(nraw[..., 0]), 0).astype(np.int64)
+        # a fully flagged output bin counts all its inputs: it holds no unflagged sample.
+        # The flags are shared by every correlation, so the counts are too
+        nsamp = np.where(mask, nraw[..., 0], 0).astype(np.int64)
         del nraw
 
     # Effective frequency of this piece: the weight-weighted mean over the
@@ -757,6 +759,14 @@ def stokes_vis(
     data_vars = {}
     data_vars["VIS"] = (("corr", "row", "chan"), vis_cf)
     data_vars["WEIGHT"] = (("corr", "row", "chan"), wgt_cf)
+    noise_sigma = np.empty_like(weight)
+    ne.evaluate(
+        "where((w > 0) & (w < inf) & (av > 0), sqrt(av/w), inf)",
+        local_dict={"w": weight, "av": companion, "inf": np.inf},
+        out=noise_sigma,
+        casting="same_kind",
+    )
+    data_vars["NOISE_SIGMA"] = (("corr", "row", "chan"), noise_sigma.transpose(2, 0, 1))
     data_vars["MASK"] = (("row", "chan"), mask)
     data_vars["UVW"] = (("row", "three"), uvw)
     data_vars["FREQ"] = (("chan",), freq)
@@ -764,9 +774,6 @@ def stokes_vis(
         data_vars["BEAM_SMALL"] = (("corr", "m_beam", "l_beam"), beam_small.astype(real_type))
     data_vars.update(counts_vars)
     del counts_vars
-    # visibilities the L2 fit will use (unflagged, some weight) over a fixed
-    # log-|uv| grid: the driver places the equal-count bins from these (#432, D72)
-    data_vars["UVLEN_HIST"] = (("uvlen_bin",), uvlen_hist(uvw, freq, mask * (wgt_cf > 0).any(axis=0)))
 
     coords = {
         "chan": (("chan",), freq),

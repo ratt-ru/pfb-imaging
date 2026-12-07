@@ -204,7 +204,7 @@ addopts = [
     # `acceptance.yml` (`-m slow`, opt-in via `/test-acceptance`) and
     # `publish.yml` (`-m ""`, so a release is gated on the whole suite); a
     # command-line -m wins over this one. Do not run the slow set locally --
-    # see .claude/rules/testing-and-ci.md section 1.
+    # see .agents/rules/testing-and-ci.md section 1.
     "-m",
     "not slow",
     # Drift guard: surfaces a newly-slow test in the fast loop's own output
@@ -249,3 +249,9 @@ test = [
 
 [tool.uv]
 prerelease="allow"
+
+# Until africanus releases the averagers' counts output (ratt-ru/codex-africanus#367) and
+# pfb-model-spec the .mds fit weighting (landmanbester/pfb-model-spec#58)
+[tool.uv.sources]
+codex-africanus = { git = "https://github.com/ratt-ru/codex-africanus", branch = "feat/averaging-counts" }
+pfb-model-spec = { git = "https://github.com/landmanbester/pfb-model-spec", branch = "feat/mds-weighting" }

@@ -33,7 +33,7 @@ line-by-line, so `help=` strings must match hip-cargo's canonical formatting exa
   regenerate the cabs.
 
 ## 3. Imports: Top-Level by Default
-Always place imports at the top of the file when possible. An in-function (lazy) import is acceptable only for the reasons listed in `.claude/rules/architecture.md` §3 — CLI-module lightweightness, optional heavy runtimes (`ray`, `dask`/`distributed`), import-cycle breakers, serialisation constraints, or heavy imports on rarely-taken paths — and **must be accompanied by a short inline comment documenting why it cannot be top-level**.
+Always place imports at the top of the file when possible. An in-function (lazy) import is acceptable only for the reasons listed in `.agents/rules/architecture.md` §3 — CLI-module lightweightness, optional heavy runtimes (`ray`, `dask`/`distributed`), import-cycle breakers, serialisation constraints, or heavy imports on rarely-taken paths — and **must be accompanied by a short inline comment documenting why it cannot be top-level**.
 
 `africanus`/`casacore` imports are ordinary top-level imports — arcae >= 0.5.2 lets arcae and python-casacore coexist in one process, so the historical casacore-free discipline no longer applies (D14, retired).
 

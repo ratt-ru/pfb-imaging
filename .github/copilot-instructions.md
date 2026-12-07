@@ -68,7 +68,7 @@ class MyOperator:
 output image, `part####` children per data partition) plus a `.scratch` cache — replacing the
 legacy `init`+`grid` `.xds`/`.dds` split for this path (`init`/`grid` remain live). Use the native
 DataTree API (`xr.open_datatree`, `ds.to_zarr(group=…)`, `dt.children`); do not add
-`xds_from_url`/`xds_from_list`-style wrappers for the `.dt`. Detail: `.claude/rules/architecture.md` §8.
+`xds_from_url`/`xds_from_list`-style wrappers for the `.dt`. Detail: `.agents/rules/architecture.md` §8.
 
 **arcae + python-casacore (arcae 0.5.2+):** arcae and python-casacore now coexist in one process.
 The imaging path is still kept casacore-free *by choice* (lightweight install / fast startup), so
@@ -129,4 +129,4 @@ uv run ruff check . --fix
 4. Will this add dependencies?
 5. Is this simple enough for the maintainer's taste?
 
-When in doubt, consult `CLAUDE.md` for extended guidance and [The Twelve-Factor App](https://12factor.net/) for architectural decisions.
+When in doubt, consult `AGENTS.md` for extended guidance and [The Twelve-Factor App](https://12factor.net/) for architectural decisions.
