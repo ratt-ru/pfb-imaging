@@ -31,6 +31,7 @@ from pfb_imaging.utils.baselines import (
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
+from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
     P1_THREADS,
@@ -59,7 +60,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, write_group_counts
+from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
 
@@ -161,7 +162,7 @@ def effective_robustness(robustness: float | None) -> float | None:
     return robustness
 
 
-def _load_piece(node):
+def _load_piece(node, *, with_noise_sigma: bool = False):
     """Load one scratch piece into memory, minus its sparse COUNTS.
 
     COUNTS is only consumed by the driver's weight reduction, which has
@@ -172,11 +173,13 @@ def _load_piece(node):
 
     Args:
         node: the piece's node in the scratch DataTree.
+        with_noise_sigma: Load propagated Stokes noise sigma for L2 reweighting.
 
     Returns:
         The piece as an in-memory Dataset.
     """
-    return load_detached(node.ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore"))
+    omit = SPARSE_COUNTS_VARS if with_noise_sigma else (*SPARSE_COUNTS_VARS, "NOISE_SIGMA")
+    return load_detached(node.ds.drop_vars(omit, errors="ignore"))
 
 
 def _load_transfer_model(path: str) -> xr.Dataset:
@@ -387,6 +390,8 @@ def _concat_pieces(plist):
             beam = plist[0].BEAM_SMALL.values
 
     rowvars = ["VIS", "WEIGHT", "MASK", "UVW"]
+    if "NOISE_SIGMA" in plist[0]:
+        rowvars.append("NOISE_SIGMA")
     cat = xr.concat([p[rowvars] for p in plist], dim="row", coords="minimal", compat="override")
     part = plist[0].drop_vars(rowvars)
     for v in rowvars:
@@ -456,6 +461,8 @@ def _grid_image_body(
     part_fits_beam=True,
     transfer_model=None,
     transfer_path=None,
+    l2=None,
+    l2_group=None,
 ):
     """Pass-2 worker for one output image.
 
@@ -470,6 +477,14 @@ def _grid_image_body(
     ``transfer_model`` is a ``Multiton`` over ``_load_transfer_model``, or ``None``;
     ``transfer_path`` is its path, recorded on the band node. With a model, the
     band node also gets ``MODEL``/``RESIDUAL``/``BRESIDUAL`` (#309).
+
+    ``l2`` (an ``l2reweight.L2Config``, needs ``transfer_model``) reweights the
+    imaging weights by their residuals, measured against the weights the model
+    was fitted with (#432, D72). ``l2_group`` is the scratch node of the density
+    grid that fit weighting is rebuilt from, or ``None`` when it is this run's own
+    grid (or the fit was natural). The predicted imaging wsum and frequency are
+    checked on the weights before tau, and the stored ``freq_out`` is the one the
+    reweighted data were gridded at.
     """
     resize_thread_pool(nthreads)
     # cache=False: otherwise the counts read below is memoised on the tree,
@@ -542,11 +557,25 @@ def _grid_image_body(
     # float64 regardless of --precision: the tree may be single-precision
     # (wiki D27) and float32 resolves 1e9 Hz only to ~64 Hz
     freq_sum = np.zeros(ncorr, dtype=np.float64)
+    # the same reduction over the weights before tau, which the driver predicted (D72)
+    freq_pre = np.zeros(ncorr, dtype=np.float64)
+    wsum_pre_check = np.zeros(ncorr, dtype=np.float64)
+
+    # the model's fit weighting, rebuilt on this run's counts grid (D72): from its
+    # own density grid, or this run's when it summed the same thing. Only when the
+    # robustness matches too are the fit's weights this run's imaging weights
+    l2_density, l2_floor = None, None
+    if l2 is not None and l2.fit_robustness is not None:
+        if l2_group is not None:
+            l2_density = dt[l2_group].ds.DENSITY.values
+        elif l2.fit_robustness != robustness:
+            l2_density = counts
+        l2_floor = briggs_floor(counts if l2_density is None else l2_density, l2.fit_robustness)
 
     for pid, key in enumerate(list(sorted(groups))):
         plist = []
         for path in groups.pop(key):
-            piece = _load_piece(dt[path])
+            piece = _load_piece(dt[path], with_noise_sigma=l2 is not None)
             piece.attrs["wsum_img"] = meta["wsum_img"][path]
             plist.append(piece)
         # for a one-piece partition _concat_pieces returns the piece itself
@@ -595,9 +624,16 @@ def _grid_image_body(
             # imaging weights are stored: reuse its WEIGHT buffer (#339)
             overwrite_weight=True,
             model=model,
+            l2=l2,
+            l2_density=l2_density,
+            l2_floor=l2_floor,
         )
+        # the weights before tau are still what the driver predicted (D65); under L2
+        # tau then moves them, and the partition's frequency by its own shift (D72)
+        wsum_pre = prod["WSUM_PRE"] if l2 is not None else prod["WSUM"]
         # before anything is written, so a failed prediction leaves no partial node
-        _check_prediction("imaging wsum", key, float(prod["WSUM"].astype(np.float64).sum()), wsum_pred[key], 1e-4)
+        _check_prediction("imaging wsum", key, float(wsum_pre.astype(np.float64).sum()), wsum_pred[key], 1e-4)
+        part_freq = float(part.attrs["freq_out"]) + (prod["FREQ_SHIFT"] if l2 is not None else 0.0)
 
         part_vars = {
             "VIS": (("corr", "row", "chan"), part.VIS.values),
@@ -608,6 +644,8 @@ def _grid_image_body(
             "BEAM": (("corr", "y", "x"), prod["BEAM"]),
         }
         part_coords = {"corr": corr}
+        # what the reweighting did: the share of each Stokes' samples it suppressed
+        part_l2_attrs = {"l2_down": prod["L2_DOWN"].tolist()} if l2 is not None else {}
         if do_psf:
             part_vars["PSF"] = (("corr", "y_psf", "x_psf"), prod["PSF"])
             part_vars["PSFHAT"] = (("corr", "y_psf", "xo2"), prod["PSFHAT"])
@@ -621,7 +659,7 @@ def _grid_image_body(
                 "field_name": key[1],
                 "spw_name": key[2],
                 "baseline_group": key[3],
-                "freq_out": float(part.attrs["freq_out"]),
+                "freq_out": part_freq,
                 "ra": meta["ra"],
                 "dec": meta["dec"],
                 "ra0": float(part.attrs.get("ra0", meta["ra"])),
@@ -634,6 +672,7 @@ def _grid_image_body(
                 # MPM cross group, where the stored BEAM is Re(B) (wiki D46)
                 "beam_imre_ratio": float(part.attrs.get("beam_imre_ratio", 0.0)),
                 "wsum": prod["WSUM"].tolist(),
+                **part_l2_attrs,
             },
         )
         _write_partition(part_out, dt_store, f"{out_name}/part{pid:04d}")
@@ -648,7 +687,7 @@ def _grid_image_body(
                 key[3],
                 prod,
                 meta,
-                float(part.attrs["freq_out"]),
+                part_freq,
                 cell_rad,
                 do_psf=do_psf,
                 do_beam=part_fits_beam,
@@ -668,7 +707,9 @@ def _grid_image_body(
             psf_sum += prod["PSF"]
         wsum_sum += prod["WSUM"]
         wsum_check += prod["WSUM"]
-        freq_sum += prod["WSUM"].astype(np.float64) * float(part.attrs["freq_out"])
+        freq_sum += prod["WSUM"].astype(np.float64) * part_freq
+        freq_pre += wsum_pre.astype(np.float64) * float(part.attrs["freq_out"])
+        wsum_pre_check += wsum_pre.astype(np.float64)
         # Release this partition before the next one loads, and the last one before
         # the band products are assembled (#339). part_vars and part_out hold the
         # same VIS/WEIGHT/MASK/UVW buffers as part; prod holds its image products,
@@ -689,7 +730,21 @@ def _grid_image_body(
     # the driver's value is the one the model was rendered at; this pins that it
     # is the same reduction (to the --precision rounding of WSUM)
     freq_eff = float(meta["freq_out"])
-    _check_prediction("effective frequency", out_name, freq_gridded, freq_eff, 1e-6)
+    wsum_pre_tot = float(wsum_pre_check.sum())
+    freq_pre_eff = float(freq_pre.sum() / wsum_pre_tot) if wsum_pre_tot > 0 else float(freq_nominal)
+    _check_prediction("effective frequency", out_name, freq_pre_eff, freq_eff, 1e-6)
+    l2_attrs = {}
+    if l2 is not None:
+        # the model was rendered at the prediction, before tau existed; the band
+        # reports the frequency it was actually gridded at (D72)
+        l2_attrs = {
+            "model_freq": freq_eff,
+            "l2_reweight_dof": l2.dof,
+            "l2_fit_weighting": l2.fit_weighting,
+            "l2_fit_robustness": l2.fit_robustness,
+            "l2_fit_density": l2.fit_density if l2.fit_robustness is not None else None,
+        }
+        freq_eff = freq_gridded
     band_attrs = {
         "bandid": meta["bandid"],
         "timeid": meta["timeid"],
@@ -707,6 +762,7 @@ def _grid_image_body(
         # what the Briggs density summed (#432); only meaningful when robust
         "weight_density": weight_density if robustness is not None else None,
         "niters": 0,
+        **l2_attrs,
     }
     band_attrs = {k: v for k, v in band_attrs.items() if v is not None}
     # band-level BEAM: wsum-weighted mean of the partition beams -- the
@@ -965,7 +1021,8 @@ def check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad):
 
 # Bump when what pass 1 writes changes, so older scratches are refused (#354).
 # 2: the counts beside the weight sums, on a cell-only sparse index (#432).
-SCRATCH_SCHEMA = 2
+# Schemas 3 and 4 were used by earlier L2 prototypes.
+SCRATCH_SCHEMA = 5  # per-Stokes NOISE_SIGMA after averaging
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
@@ -982,20 +1039,25 @@ def read_scratch_record(scratch_url: str) -> dict | None:
         return None
 
 
-def record_diffs(record: dict | None, inputs: dict, counts: dict | None = None) -> list[str]:
+def record_diffs(
+    record: dict | None, inputs: dict, counts: dict | None = None, *, need_noise_sigma: bool = False
+) -> list[str]:
     """Why a scratch cannot serve this run: one line per differing field.
 
     Args:
         record: :func:`read_scratch_record`'s result.
         inputs: This run's pass-1 inputs (:func:`pass1_inputs`).
         counts: This run's counts grid, compared once the inputs match.
+        need_noise_sigma: L2 requires the propagated sigma introduced in schema 5.
 
     Returns:
         Empty when the scratch can be reused.
     """
     if record is None:
         return ["it has no validity record (written by an older pfb-imaging, or pass 1 did not finish)"]
-    if record.get("schema") != SCRATCH_SCHEMA:
+    if record.get("schema") == 2 and need_noise_sigma:
+        return ["its schema 2 has no propagated Stokes NOISE_SIGMA for L2 reweighting"]
+    if record.get("schema") not in (2, SCRATCH_SCHEMA):
         return [f"its schema is {record.get('schema')}, this pfb-imaging writes {SCRATCH_SCHEMA}"]
     old = record["inputs"]
     diffs = [f"{k}: {old.get(k)!r} -> {v!r}" for k, v in inputs.items() if old.get(k) != v]
@@ -1225,6 +1287,7 @@ def imager(
     weight_on_image_grid: bool = True,
     filter_counts_level: float = 5.0,
     npix_super: int = 0,
+    l2_reweight_dof: float | None = None,
     epsilon: float = 1e-5,
     do_wgridding: bool = True,
     double_accum: bool = True,
@@ -1346,6 +1409,18 @@ def imager(
             NotImplementedError,
         )
 
+    if l2_reweight_dof is not None:
+        if transfer_model_from is None:
+            log.error_and_raise(
+                "--l2-reweight-dof needs --transfer-model-from: the reweighting is driven by the "
+                "residual visibilities against that model.",
+                ValueError,
+            )
+        try:
+            l2_config(l2_reweight_dof)
+        except ValueError as e:
+            log.error_and_raise(str(e), ValueError)
+
     transfer_ds = None
     model_bytes = 0
     if transfer_model_from is not None:
@@ -1367,6 +1442,26 @@ def imager(
                 "intrinsic-flux model, because pass 2 applies the primary beam to it.",
                 ValueError,
             )
+
+    l2 = None
+    if l2_reweight_dof is not None:
+        # the residuals are measured against the weights the model was fitted with (D72)
+        try:
+            l2 = l2_config(l2_reweight_dof, transfer_ds.attrs)
+        except ValueError as e:
+            log.error_and_raise(str(e), ValueError)
+        if l2.fit_weighting == "unknown":
+            log.warning(
+                f"{transfer_model_from} does not record the weighting its model was fitted with: L2 reweighting "
+                "measures the residuals against the natural weights, so sky the fit tapered is down-weighted too."
+            )
+        if weight_column is None and sigma_column is None:
+            log.warning(
+                "L2 reweighting assumes calibrated inverse complex noise variance per input correlation. "
+                "Without --weight-column or --sigma-column the input correlation weights are all 1."
+            )
+        fit = f"robustness {l2.fit_robustness} ({l2.fit_density})" if l2.fit_robustness is not None else "natural"
+        log.info(f"L2 reweighting at dof {l2.dof}, against the model's {l2.fit_weighting} fit weighting: {fit}")
 
     log.log_options_dict(opts_dict, title="IMAGER options")
 
@@ -1444,11 +1539,11 @@ def imager(
     record = None
     if scratch_fs.exists(scratch_url):
         record = read_scratch_record(scratch_url)
-        diffs = record_diffs(record, inputs)
+        diffs = record_diffs(record, inputs, need_noise_sigma=l2 is not None)
         if not diffs:
             d = record["derived"]
             counts = image_geometry(d["max_blength"], d["max_uvw"], d["max_freq"], **geom_kw)["counts"]
-            diffs = record_diffs(record, inputs, counts)
+            diffs = record_diffs(record, inputs, counts, need_noise_sigma=l2 is not None)
         why = "".join(f"\n  {d}" for d in diffs)
         if rebuild_scratch:
             # removed only once every set-up refusal has passed, just before pass 1
@@ -1989,6 +2084,8 @@ def imager(
             return (tid,)
         return ()  # mfs
 
+    # L2 against a robust fit rebuilds that fit's weights from the counts (D72)
+    l2_rebuilds_fit = l2 is not None and l2.fit_robustness is not None
     scratch_dt = xr.open_datatree(scratch_url, engine="zarr", chunks=None)
     # per-scratch-node summary: (bandid, timeid, ra, dec, time_out)
     node_info = {}
@@ -2000,6 +2097,7 @@ def imager(
     piece_info = {}
     piece_mem = {}
     node_pieces = {}
+    skipped_vars = SPARSE_COUNTS_VARS if l2 is not None else (*SPARSE_COUNTS_VARS, "NOISE_SIGMA")
     for name in scratch_dt.children:
         if not name.startswith("band"):
             continue
@@ -2009,8 +2107,8 @@ def imager(
             continue
         bandid = int(pieces[0].attrs["bandid"])
         timeid = int(pieces[0].attrs["timeid"])
-        # natural weighting (robustness None) never touches counts
-        if robustness is not None:
+        # natural weighting never touches counts, unless L2 rebuilds a robust fit's
+        if robustness is not None or l2_rebuilds_fit:
             counts_sources.setdefault(counts_key(bandid, timeid), []).extend(f"{name}/{c}" for c in children)
         for c, ds in zip(children, pieces):
             a = ds.attrs
@@ -2018,7 +2116,8 @@ def imager(
             # partition and in-memory size (as _load_piece loads it), for pass 2's estimate
             piece_mem[f"{name}/{c}"] = (
                 (a["msid"], a["field_name"], a["spw_name"], a["baseline_group"]),
-                int(ds.drop_vars(SPARSE_COUNTS_VARS, errors="ignore").nbytes),
+                int(ds.drop_vars(skipped_vars, errors="ignore").nbytes)
+                + (8 * ds.WEIGHT.size if l2_rebuilds_fit else 0),
             )
             node_pieces.setdefault(name, []).append(f"{name}/{c}")
         node_info[name] = {
@@ -2093,6 +2192,20 @@ def imager(
         zarr.consolidate_metadata(scratch_url)
     if robustness is not None:
         log.info(f"Applied uv {weight_density} grouping '{grouping_eff}' over {len(counts_groups)} group(s)")
+    # the density grid the model's robust fit is rebuilt from, unless it is this run's own (D72)
+    l2_groups = {}
+    if l2_rebuilds_fit and not (robustness is not None and l2.fit_density == weight_density):
+        l2_groups, _ = write_group_counts(
+            scratch_url,
+            counts_sources,
+            l2.fit_robustness,
+            density=l2.fit_density,
+            filter_level=filter_counts_level,
+            npix_super=npix_super,
+            prefix="l2fit",
+        )
+        zarr.consolidate_metadata(scratch_url)
+        log.info(f"L2: the model's fit {l2.fit_density} grid over {len(l2_groups)} group(s)")
 
     # every image's effective frequency, before pass 2 (wiki D28): the model is
     # rendered at it, so pass 2 can form residuals while the vis are in memory
@@ -2199,6 +2312,8 @@ def imager(
             part_fits_beam=beam,
             transfer_model=transfer,
             transfer_path=transfer_model_from,
+            l2=l2,
+            l2_group=l2_groups.get(counts_key(meta["bandid"], meta["timeid"])),
         )
         tasks.append(fut)
 

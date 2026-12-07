@@ -449,6 +449,17 @@ def imager(
             rich_help_panel="Weighting",
         ),
     ] = 0,
+    l2_reweight_dof: Annotated[
+        float | None,
+        typer.Option(
+            help="Degrees of freedom of the Student-t reweighting of the imaging weights by their residuals. "
+            "None (the default) -> no reweighting. "
+            "Needs transfer-model-from, whose model forms the residual visibilities. "
+            "Residual power uses the propagated Stokes noise variance and the fit taper from the model's mds. "
+            "Smaller values reweight more aggressively.",
+            rich_help_panel="L2 Reweight",
+        ),
+    ] = None,
     epsilon: Annotated[
         float,
         typer.Option(
@@ -617,6 +628,7 @@ def imager(
         weight_on_image_grid=weight_on_image_grid,
         filter_counts_level=filter_counts_level,
         npix_super=npix_super,
+        l2_reweight_dof=l2_reweight_dof,
         epsilon=epsilon,
         do_wgridding=do_wgridding,
         double_accum=double_accum,

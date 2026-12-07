@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-03T12:00:00Z
-last_verified_commit: a499b1b
+timestamp: 2026-12-07T15:37:58Z
+last_verified_commit: 91a9335
 ---
 
 # Domain glossary
@@ -57,6 +57,17 @@ _Avoid_: counts
 What robust and uniform weighting divide by in each uv cell: the counts or the weight sum,
 whichever the run chooses.
 _Avoid_: counts grid (that is the uv grid the density lives on), weight grid
+
+**Fit weights**:
+The weights a transferred model was fitted with: each visibility's natural weight tapered as
+that fit's robust weighting tapered it, relative to its least-tapered uv cell. L2 reweighting
+applies this relative taper to each Stokes visibility's propagated thermal precision.
+_Avoid_: imaging weights (those are this run's), model weights
+
+**L2 factor**:
+The multiplier L2 reweighting applies to one visibility's weight: well below 1 for an outlier,
+somewhat above 1 for a small residual, and 1 on average over pure noise.
+_Avoid_: tau in prose, robust weight (that is the Briggs weighting), reweighting factor
 
 ## Parallelism
 

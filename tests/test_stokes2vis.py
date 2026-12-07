@@ -2,13 +2,14 @@
 
 import numpy as np
 import pytest
+import xarray as xr
 from africanus.averaging import bda, time_and_channel
 from numpy.testing import assert_allclose
 from pfb_model_spec.utils.degrid import pixel_lm
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import beam_on_image_grid
-from pfb_imaging.utils.stokes2vis import averaged_sample_counts, integration_edges, real_beam_maps
+from pfb_imaging.utils.stokes2vis import _stokes_weighted_variance, integration_edges, real_beam_maps, stokes_vis
 
 
 def test_real_maps_pass_through_with_zero_ratio():
@@ -113,35 +114,156 @@ def _tracks(nant=6, ntime=24, nchan=8, ncorr=2, seed=0):
     )
 
 
-def test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers():
-    """Channel averaging then BDA, as pass 1 chains them (#432, ratt-ru/codex-africanus#364).
+def test_averager_counts_conserve_the_raw_samples_through_both_averagers():
+    """Channel averaging then BDA, chaining africanus' counts as pass 1 does (#432, ratt-ru/codex-africanus#367).
 
     Every unflagged raw sample is counted exactly once, a fully flagged output
-    bin holds none, and BDA combines already-averaged channels in time.
+    bin holds none once masked, and BDA combines already-averaged channels in time.
     """
     t = _tracks()
-    flag, nrow, nchan = t["flag"], *t["flag"].shape[:2]
+    flag, nrow = t["flag"], t["flag"].shape[0]
     rows = (t["time"], t["interval"], t["ant1"], t["ant2"])
-    nraw = np.ones((nrow, nchan, 1))
+    data = np.ones(flag.shape, np.complex128)
 
     kw = dict(uvw=t["uvw"], chan_freq=t["freq"], chan_width=t["chan_width"], time_bin_secs=1e-15, chan_bin_size=4)
-    nraw = averaged_sample_counts(time_and_channel, nraw, flag, *rows, **kw)
-    res = time_and_channel(*rows, flag=flag, weight_spectrum=np.ones(flag.shape), **kw)
-    assert nraw.shape == (*res.flag.shape[:2], 1)
+    res = time_and_channel(*rows, flag=flag, weight_spectrum=np.ones(flag.shape), visibilities=data, **kw)
+    assert res.counts.shape == res.flag.shape
 
     kw = dict(uvw=res.uvw, chan_freq=res.chan_freq, chan_width=res.chan_width, decorrelation=0.98, max_fov=3.0)
     kw["min_nchan"] = res.chan_freq.size
-    nraw = averaged_sample_counts(bda, nraw, res.flag, *rows, **kw).reshape(-1, res.chan_freq.size, 1)
-    out = bda(*rows, flag=res.flag, weight_spectrum=res.weight_spectrum, **kw)
+    out = bda(
+        *rows,
+        flag=res.flag,
+        weight_spectrum=res.weight_spectrum,
+        visibilities=res.visibilities,
+        counts=res.counts,
+        **kw,
+    )
     out_flag = out.flag.reshape(-1, res.chan_freq.size, flag.shape[-1])
+    counts = out.counts.reshape(out_flag.shape)
     assert out.offsets.size - 1 < nrow, "BDA averaged nothing in time; the chaining is untested"
+    # the flags are shared by every correlation, so the counts are too
+    assert (counts == counts[..., :1]).all()
 
     # stokes_vis' own masking of the result
     mask = ~out_flag.any(axis=-1)
-    nsamp = np.where(mask, np.rint(nraw[..., 0]), 0).astype(np.int64)
-    assert_allclose(nraw[..., 0], np.rint(nraw[..., 0]))
+    nsamp = np.where(mask, counts[..., 0], 0).astype(np.int64)
     assert nsamp.sum() == (~flag[..., 0]).sum()
     assert nsamp.max() > 4, "no output bin combined averaged channels in time"
     assert (~mask).any() and (nsamp[~mask] == 0).all()
     # an unflagged output visibility always stands for at least one raw sample
     assert (nsamp[mask] >= 1).all()
+
+
+@pytest.mark.parametrize("poltype, parallel", [("linear", "IQ"), ("circular", "IV")])
+@pytest.mark.parametrize("nhands", [2, 4])
+def test_stokes_weighted_variance_selects_the_independent_hand_pair(poltype, parallel, nhands):
+    hands = np.array([2.0, 3.0, 5.0, 7.0])
+    corr = list(parallel if nhands == 2 else "IQUV")
+    weights = hands[[0, 3]] if nhands == 2 else hands
+    w = np.arange(1, len(corr) + 1)[None, None, :]
+    companion = _stokes_weighted_variance(weights[None, None], w, corr, poltype)
+    for i, stokes in enumerate(corr):
+        a, b = hands[[0, 3]] if stokes in parallel else hands[[1, 2]]
+        assert_allclose(companion[0, 0, i], w[0, 0, i] * (1 / a + 1 / b) / 8)
+
+
+@pytest.mark.parametrize("bad", [0, -1, np.nan, np.inf])
+def test_invalid_hand_variance_depends_on_whether_the_visibility_contributes(bad):
+    hands = np.array([[[bad, 1.0], [bad, 1.0]]])
+    companion = _stokes_weighted_variance(hands, np.array([[[0.0], [1.0]]]), ["I"], "linear")
+    assert companion[0, 0, 0] == 0
+    assert np.isposinf(companion[0, 1, 0])
+
+
+@pytest.mark.parametrize(
+    "chan_average, bda_decorr, mode",
+    [(1, 1.0, "l2"), (2, 1.0, "l2"), (1, 0.98, "l2"), (2, 0.98, "l2"), (2, 0.98, "minvar")],
+)
+def test_scratch_noise_sigma_follows_visibility_average(tmp_path, chan_average, bda_decorr, mode):
+    # One short baseline, with all three integrations in one BDA bin.
+    # The middle integration contributes no weight. In the last channel a
+    # missing hand still gives positive L2 imaging weight and infinite variance.
+    hands = np.array(
+        [
+            [[1, 3], [2, 4], [4, 2], [3, 0]],
+            [[0, 0], [0, 0], [0, 0], [0, 0]],
+            [[5, 2], [8, 1], [1, 6], [2, 0]],
+        ],
+        dtype=np.float32,
+    )
+    xx, yy = hands[..., 0], hands[..., 1]
+    # Float32 imaging weights whose squares underflow or overflow. In the
+    # first cross-hand output bin the two-stage precision also exceeds float32.
+    cross = xx * np.array([2.5e36, 2.5e36, 1e35, 1e35], dtype=np.float32)
+    hands = np.stack([xx * 1e-26, 2 * cross, 3 * cross, yy * 1e-26], axis=-1)
+    dims = ("time", "baseline", "frequency", "polarization")
+    freq = 1e9 + np.arange(4) * 1e5
+    node = xr.DataTree(
+        xr.Dataset(
+            data_vars={
+                "DATA": (dims, np.ones((3, 1, 4, 4), dtype=np.complex64)),
+                "W": (dims, hands[:, None]),
+                "FLAG": (dims, np.zeros((3, 1, 4, 4), dtype=bool)),
+                "UVW": (("time", "baseline", "uvw"), np.tile([5.0, 0.0, 0.0], (3, 1, 1))),
+            },
+            coords={
+                "field_name": "field",
+                "scan_name": "scan",
+                "polarization": ["XX", "XY", "YX", "YY"],
+                "time": ("time", np.arange(3) * 8.0, {"integration_time": {"data": 8.0}}),
+                "frequency": ("frequency", freq, {"spectral_window_name": "spw", "channel_width": {"data": 1e5}}),
+                "baseline_antenna1_name": ("baseline", ["A"]),
+                "baseline_antenna2_name": ("baseline", ["B"]),
+            },
+            attrs={"data_groups": {"base": {"field_and_source": "field_info"}}},
+        )
+    )
+    node["antenna_xds"] = xr.Dataset(
+        {"ANTENNA_POSITION": (("antenna_name", "xyz"), np.zeros((2, 3)))}, coords={"antenna_name": ["A", "B"]}
+    )
+    node["field_info"] = xr.Dataset(
+        {"FIELD_PHASE_CENTER_DIRECTION": (("field_name", "radec"), [[0.0, 0.0]])}, coords={"field_name": ["field"]}
+    )
+    store = tmp_path / "piece.zarr"
+    _, _, name = stokes_vis(
+        dc1="DATA",
+        node_dt=node,
+        scratch_store=store,
+        bandid=0,
+        timeid=0,
+        msid=0,
+        weight_column="W",
+        precision="single",
+        wgt_mode=mode,
+        product="VUIQ",
+        freq_nominal=freq.mean(),
+        chan_average=chan_average,
+        bda_decorr=bda_decorr,
+        max_blength=5,
+        max_freq=freq.max(),
+        counts_nx=16,
+        counts_ny=16,
+        counts_cell=1e-5,
+    )
+    # Sum the independent raw contributions directly over the final output bin.
+    # This checks that BDA inherits both the channel sigma and the imaging weight.
+    nt = 3 if bda_decorr < 1 else 1
+    bins = (3 // nt, nt, 4 // chan_average, chan_average)
+    with xr.open_zarr(store, group=f"band0000_time0000/{name}", consolidated=False) as ds:
+        assert list(ds.corr.values) == list("IQUV")
+        assert ds.NOISE_SIGMA.dims == ds.WEIGHT.dims
+        assert ds.NOISE_SIGMA.dtype == ds.WEIGHT.dtype == np.float32
+        for i, stokes in enumerate("IQUV"):
+            first, second = (0, 3) if stokes in "IQ" else (1, 2)
+            a, b = hands[..., first].astype(float), hands[..., second].astype(float)
+            w = a + b if mode == "l2" else 4 * np.minimum(a, b)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                numerator = np.where(w > 0, w**2 * (1 / a + 1 / b) / 8, 0)
+            wsum = w.reshape(bins).sum(axis=(1, 3))
+            varsum = numerator.reshape(bins).sum(axis=(1, 3))
+            expected = np.sqrt(np.divide(varsum, wsum**2, out=np.full_like(wsum, np.inf), where=wsum > 0))
+            if stokes == "U" and chan_average == 2 and nt == 3:
+                assert 1 / expected[0, 0] ** 2 > np.finfo(np.float32).max
+            assert_allclose(ds.WEIGHT.values[i], wsum, rtol=2e-7)
+            assert_allclose(ds.NOISE_SIGMA.values[i], expected, rtol=2e-7)

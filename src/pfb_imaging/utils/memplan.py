@@ -169,7 +169,9 @@ def pass1_task_bytes(
     land, but a task covering much of the uv plane touches most of them. The
     per-visibility raw-sample counts carried through the averaging (a float64
     and an int64 array, #432) are counted from ``nvis`` (code-derived, not
-    measured).
+    measured). Thermal-noise propagation adds a float64 variance companion per Stokes and,
+    during averaging, its output accumulator and normalisation buffers.
+    The output bin count is bounded by the input sample count.
 
     Args:
         loaded_bytes: bytes of the MS variables ``stokes_vis`` loads (the lazy
@@ -185,7 +187,8 @@ def pass1_task_bytes(
     """
     products = (ncorr - 1) * 3 * itemsize * nvis + 16 * nvis
     counts = (ncorr * accum_itemsize + 4 + 1) * counts_cells
-    peak = P1_PER_LOADED_BYTE * loaded_bytes + products + counts + P1_WORKER_BASELINE
+    sigma_buffers = 3 * 8 * ncorr * nvis
+    peak = P1_PER_LOADED_BYTE * loaded_bytes + products + counts + sigma_buffers + P1_WORKER_BASELINE
     return int(MARGIN * peak)
 
 

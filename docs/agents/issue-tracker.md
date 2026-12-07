@@ -3,7 +3,7 @@
 Issues and specs for this repo live as GitHub issues on `ratt-ru/pfb-imaging`.
 
 **`gh issue view` and `gh issue edit` are broken on this machine** (the distro `gh` 2.46.0 asks
-GraphQL for the sunset `projectCards` field; see `CLAUDE.md`). Use `gh api` for every read and
+GraphQL for the sunset `projectCards` field; see `AGENTS.md`). Use `gh api` for every read and
 every edit. `gh issue create`, `gh issue comment` and `gh issue close` are unaffected.
 
 ## Conventions

@@ -8,7 +8,7 @@ How the engineering skills should consume this repo's domain documentation. Layo
 
 - **`docs/wiki/index.md`**, then the page it routes you to for the area you're working in.
 - **`docs/wiki/design-decisions.md`**: the D-numbered decision ledger (this repo's ADRs).
-  Read the entries that touch your area. `CLAUDE.md`'s "Where things are documented" table
+  Read the entries that touch your area. `AGENTS.md`'s "Where things are documented" table
   says which.
 - **the wiki glossary** (a `glossary.md` page in `docs/wiki/`), if it exists.
 

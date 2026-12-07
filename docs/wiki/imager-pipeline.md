@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-03T12:00:00Z
-last_verified_commit: a499b1b
+timestamp: 2026-12-07T15:37:58Z
+last_verified_commit: 91a9335
 ---
 
 # MSv4 DataTree imager pipeline
@@ -12,7 +12,7 @@ last_verified_commit: a499b1b
 `pfb imager` subsumes `init`+`grid` for MSv4 data: two Ray-distributed passes producing a
 single unified `xarray.DataTree` (`<out>_<PRODUCT>.dt`) plus a `.scratch` cache, replacing
 the legacy `.xds`+`.dds` split. The quick operational summary lives in
-`.claude/rules/architecture.md §8`; this page holds the *why* and the semantics that are
+`.agents/rules/architecture.md §8`; this page holds the *why* and the semantics that are
 expensive to re-derive. Memory discipline for both passes:
 [memory-and-ray.md](memory-and-ray.md). Deferred work: `docs/look-ahead.md`.
 
@@ -159,7 +159,7 @@ without it.
    which are gridded whatever the weighting so one scratch serves natural and robust imaging
    with either density (#354, D66, D71). One scatter at the averaged uv positions fills both:
    each averaged visibility adds the raw samples behind it, which pass 1 carries through
-   channel averaging and BDA (`stokes2vis.averaged_sample_counts`, D71). They go on the padded
+   channel averaging and BDA as the averagers' own `counts` (D71). They go on the padded
    image grid by default (`--weight-on-image-grid`);
    `--no-weight-on-image-grid` puts them on `core/imager.counts_grid`, whose uv cell is the
    padded cell of the largest square image within `--max-field-of-view` and which reaches the
@@ -253,6 +253,20 @@ without it.
    the partition before the next loads (memory-and-ray.md, "Pass 2 holds one partition at a
    time"). Each `(band, part)` is an independent zarr group path,
    so workers write concurrently without contention.
+
+   **L2 reweighting** (`--l2-reweight-dof`, needs `--transfer-model-from`; D72) happens inside
+   `grid_partition`, per Stokes: once the Briggs weights are formed it degrids the model and
+   scales residual power by the averaged Stokes thermal precision (`1 / NOISE_SIGMA²` in
+   scratch) and by the relative Briggs taper of the fit (`utils/l2reweight.apply_l2`).
+   Pass 1 propagates the independent correlation variances through the same weighted
+   averages as VIS. The fit taper uses the same cell lookup as this run's imaging weights when
+   the robustness and density type match. Otherwise it is rebuilt from this run's density grid or, for
+   another density type or a naturally weighted run, from a grid the driver reduces into the
+   scratch's `l2fit/` groups. It then multiplies that Stokes' imaging weights by the L2
+   factor and grids its residual; DIRTY and the PSF are gridded afterwards with the final
+   weights. The D65 checks compare the weights before the factor; the band records the
+   model's render frequency as `model_freq`, the fit weighting as `l2_fit_*`, and its
+   `freq_out` adds the factor's shift. Partitions store the attr `l2_down`.
 
 **How many tasks run at once** is decided per pass from `--ncpu` and `--mem-limit` (D68). Pass
 1 runs 2 threads per task and `ncpu // 2` tasks. Pass 2 runs as many images at once as the

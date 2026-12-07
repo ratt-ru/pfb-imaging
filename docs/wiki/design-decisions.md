@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-03T12:00:00Z
-last_verified_commit: 0283531
+timestamp: 2026-12-07T15:37:58Z
+last_verified_commit: 91a9335
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -213,7 +213,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   deferred every `africanus`/`daskms`/`casacore` import into functions.
 - **Superseded by** the coexistence fix (ska-sa/arcae#211, #212). Those imports are now at module
   scope and in-function imports need one of the documented reasons in
-  `.claude/rules/architecture.md` §3. No import-placement restriction remains on this path.
+  `.agents/rules/architecture.md` §3. No import-placement restriction remains on this path.
 - **Still live — the version constraint is "contains #211/#212", NOT "arcae >= 0.5.2".** arcae
   ships a parallel `0.4.0-alpha.*` write-support line cut from *later* commits than 0.5.x, so a
   dependency on write support pins **down** into the 0.4.0 range rather than up. See the
@@ -771,6 +771,10 @@ update it (and this page's `last_verified_commit`) in the same session.
   **Still open (#302):** FITS cubes keep a linear `CRVAL3`/`CDELT3` and so cannot represent
   a non-uniform frequency axis; per-plane `FREQ%04d` cards (or `--fits-split-bands`) are a
   separate follow-up.
+  **Amended by D72:** under L2 reweighting a partition's `freq_out` adds the shift tau
+  causes to this frequency, and a partition's `BEAM` stays on the pieces' weights before
+  tau, because it is placed before the degrid that tau depends on. The band's `BEAM` and
+  `freq_out` are reduced with the reweighted partition wsums, as before.
 - **Source:** issue #296; `src/pfb_imaging/utils/stokes2vis.py` (`stokes_vis`);
   `src/pfb_imaging/core/imager.py` (`_concat_pieces`, `_grid_image`, `band_centres`);
   `src/pfb_imaging/utils/fits.py` (`dt2fits` sort key); commits 44bfbab, 090711e, 39cfb6c,
@@ -1402,7 +1406,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   casacore-free entry points. `[casacore]` still exists: rephasing and `--target`, in `imager`
   and `hci`, need python-casacore's measures.
 - **Current option contract** (names not integer ids; `_per_chunk`; `--ray-address`):
-  `.claude/rules/architecture.md` §6.
+  `.agents/rules/architecture.md` §6.
 - **Source:** issues #278, #330.
 
 ### D44 — Shared session fixtures are load-bearing, not an optimisation
@@ -1441,7 +1445,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   activated only by making `sky_truth` session-scoped. A forgotten writer passes in the fast loop
   and the slow loop *separately*, and fails only under `-m ""`.
 - **Measured (#336):** the fast loop fell 31% and the slow set 25%. Current absolute figures
-  live in `.claude/rules/testing-and-ci.md` §1 and nowhere else, so they cannot drift apart.
+  live in `.agents/rules/testing-and-ci.md` §1 and nowhere else, so they cannot drift apart.
 - **Source:** PR #336; `tests/conftest.py`; `tests/test_band_pool.py` (pins the reuse
   equivalence); `src/pfb_imaging/operators/band_worker.py` (`BandWorkerPool.shutdown`).
 
@@ -1463,7 +1467,7 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Consequences:** a test may sit in the fast loop although one parametrisation is slow. That is
   intended. `--durations=10` is in `addopts` so a genuinely newly-slow test surfaces in the fast
   loop's own output rather than rotting there.
-- **Source:** PR #336; `.claude/rules/testing-and-ci.md` §1.
+- **Source:** PR #336; `.agents/rules/testing-and-ci.md` §1.
 
 ### D46 — the cross-group beam is stored as `Re(B)`
 
@@ -2372,6 +2376,9 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `freq_out` and `BEAM` follow the imaging basis (D28), so they
   differ slightly from earlier `.dt`s wherever a partition's pieces differ in flagging or
   beam.
+  **Amended by D72:** under L2 reweighting the checks compare the weights before tau, which
+  the prediction still describes exactly; the model is rendered at the prediction and the
+  band records it as `model_freq`.
 - **Source:** #365; `src/pfb_imaging/utils/weighting.py` (`briggs_denominator`,
   `piece_imaging_wsum`, `write_group_counts`); `src/pfb_imaging/core/imager.py`
   (`effective_frequency`, `_check_prediction`, `_grid_image`);
@@ -2731,9 +2738,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `WSUM_VALUE` `(corr, counts_cell)`. `--weight-density {counts,weights}` (default `counts`)
   picks the **density** in the counts reduction, which writes `DENSITY (plane, u, v)`: one plane
   for the counts, shared by every correlation, and one per correlation for the weight sums.
-  africanus' averagers do not return the count yet (ratt-ru/codex-africanus#364). Until they
-  do, `stokes2vis.averaged_sample_counts` averages an all-ones `weight_spectrum` with the same
-  flags: the averagers sum it over the unflagged inputs of each bin.
+  africanus' averagers return the count as `counts` and take it back in, so channel
+  averaging chains into BDA (ratt-ru/codex-africanus#364, ratt-ru/codex-africanus#367). A
+  fully flagged output bin counts all its inputs, as the other outputs do, and pass 1 zeroes
+  it with the mask. This replaced `averaged_sample_counts`, which averaged an all-ones
+  `weight_spectrum` with the same flags in a second averager call.
 - **Rationale:**
   - Counts taken before averaging are unchanged by channel averaging and BDA, which fixes the
     problem the weight sums were introduced for.
@@ -2786,12 +2795,122 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     density sums the weights.
 - **Source:** #432, ratt-ru/codex-africanus#364; `src/pfb_imaging/utils/weighting.py`
   (`_accumulate_counts`, `compute_sparse_counts`, `write_group_counts`, `counts_to_weights`),
-  `src/pfb_imaging/utils/stokes2vis.py` (`averaged_sample_counts`),
+  `src/pfb_imaging/utils/stokes2vis.py` (`stokes_vis`),
   `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/utils/memplan.py`;
   `tests/test_weighting.py::test_counts_and_weight_sums_agree_at_constant_weight`,
   `::test_compute_sparse_counts_equals_the_dense_grid_made_sparse`,
   `::test_predicted_imaging_wsum_matches_the_applied_weights`,
-  `tests/test_stokes2vis.py::test_averaged_sample_counts_conserve_the_raw_samples_through_both_averagers`.
+  `tests/test_stokes2vis.py::test_averager_counts_conserve_the_raw_samples_through_both_averagers`.
+
+### D72 — L2 reweighting: a Student-t factor per visibility, against the weights the model was fitted with
+
+- **Context:** the robust (L2) reweighting the retired `grid` worker did was lost with it
+  (#304, #432). Pass 2 already forms each partition's residual visibilities under
+  `--transfer-model-from` (D65), and since D71 the density of robust weighting does not
+  depend on the weights, so a reweighting can happen inside pass 2 with no extra pass and no
+  change to the counts. A deconvolution under robust weighting tapers the over-sampled short
+  spacings and so under-fits them: the residual there holds sky the model does not have.
+- **Decision:** `--l2-reweight-dof ν` (requires `--transfer-model-from`, refused before Ray
+  otherwise) multiplies each visibility's imaging weight by
+  `τ = (ν + 2) / (ν + |r|² w_fit) / g_ν`, per Stokes, before anything is gridded, so DIRTY,
+  PSF, RESIDUAL, WSUM and the stored WEIGHT all carry it and deconv needs no change.
+  - `r` is the residual against the transferred model, from the scratch's natural weights
+    and data, never a previous run's: the factor is not cumulative.
+  - `w_fit = D_min / (D · NOISE_SIGMA²)` scales the propagated precision by the fit taper. `D` is the Briggs
+    divisor of the sample's uv cell, rebuilt on this run's counts grid with the robustness
+    and density type the `.mds` records (`weighting`, `robustness`, `weight_density`;
+    landmanbester/pfb-model-spec#57). `deconv` writes them from the `.dt`'s band attrs
+    (`core/deconv.fit_weighting`): no `robustness` is natural weighting, and a robust `.dt`
+    without `weight_density` predates #436, so its density was the weight sums. `D_min` is the smallest divisor over the occupied cells
+    (`weighting.briggs_floor`), so the sparsest cells keep their natural weight and the
+    correction is the fit's taper relative to them. Below robustness 0, `D` itself is well
+    above 1 even on a cell with one sample (about 28 at robustness -1 in the tests), and
+    unnormalised it would switch off outlier detection on the long baselines.
+  - Missing fields follow the legacy rules: a recorded robustness with no `weighting` is
+    Briggs, and Briggs with no `weight_density` summed the weights, as every imager before
+    #436 did.
+  - A model fitted with natural weights (or robustness > 2) uses `w_fit = 1 / NOISE_SIGMA²`. A `.mds`
+    that does not record its weighting (an older one, or `model2comps`' WSClean model) does
+    the same, with a warning; it is not refused. An unknown `weighting` value is refused.
+  - Where the fit taper comes from: the same Briggs divisor lookup as this run's imaging
+    weights when the run uses the fit's robustness and density type; this run's density grid with the fit's robustness
+    when only the density type matches; otherwise a second density grid, reduced by the
+    driver from the same pass-1 counts into the scratch's `l2fit/` groups
+    (`write_group_counts(prefix="l2fit")`). A naturally weighted run against a robust fit
+    therefore runs the counts reduction it otherwise skips. Every other setting of the
+    density (grid size, `--filter-counts-level`, `--npix-super`, grouping) is this run's,
+    on the assumption that it matches the run that fitted the model, as in a self-cal loop.
+  - `NOISE_SIGMA` is the per-component thermal standard deviation of the averaged Stokes
+    sample. The MS weights are inverse complex noise powers. With unit gains and independent
+    circular noise in XX and YY, each component of Stokes I has variance
+    `v = (1/w_xx + 1/w_yy)/8`. The same propagation applies to each sum or difference
+    of two correlations. For an average with the imager's actual weights `a_i`, propagate
+    `sum(a_i² v_i) / sum(a_i)²` through channel averaging and BDA by averaging the companion
+    `a_i v_i` alongside each visibility with the same weights. Neither the chosen Stokes imaging weights nor the Briggs density
+    changes. Before tapering, `|r|² / NOISE_SIGMA² ~ χ²₂` for a pure thermal residual.
+    New scratches store the standard deviation even for a plain run so they can serve later L2 runs.
+    A schema-2 scratch remains usable for plain imaging and requires rebuilding for L2.
+    `g_ν = E[(ν + 2) / (ν + y)]`, `y ~ χ²₂`, is `τ`'s Gaussian mean
+    (`l2reweight.gauss_mean_tau`; 1.062 at ν = 5), so `τ` averages 1 over clean data and
+    reaches at most `(ν + 2) / (ν g_ν)` (1.32 at ν = 5). Without `--weight-column` or
+    `--sigma-column` the natural weights are all 1, and the imager warns.
+  - Masked samples, zero fit weights, and exact-zero or non-finite residuals keep their
+    weights.
+- **Rationale:**
+  - **Only the fit's taper is protected.** L2 should not down-weight flux the model lacks
+    because the imaging weights tapered it away. Measuring each residual against the weight
+    it was fitted with does exactly that, and nothing more: flux the model lacks because the
+    deconvolution was incomplete is still down-weighted, and so is anything else the model
+    cannot explain. True outliers on the tapered scales are down-weighted more slowly (a 30×
+    outlier on a 1% taper keeps about 0.3 of its weight at ν = 5); that is accepted.
+  - **Why the median noise scale per baseline-length bin was dropped.** The first merged-for-
+    review version (#438, fd68b8f) took `s_b = median(|r|² w_nat) / (2 ln 2)` over
+    equal-count baseline-length bins, a discretised form of resolve's `α(|b|)` (Arras et al.
+    2021, arXiv:2008.11435, eq. 6), which itself replaced a Student-t EM fixed point that
+    breaks down when RFI fills `2/(ν + 2)` of a bin. On real MeerKAT data (a bright extended
+    source, robust 0, #438 review) it down-weighted about 95% of the visibilities below
+    300 λ in every band and scan: their residual was sky the deconvolution had tapered, not
+    RFI, and it rose too steeply inside the shortest bin for that bin's median to absorb it.
+    Bins and the taper correction also cancel: dividing by a bin's own median removes any
+    taper that is roughly constant across the bin. The bins, `UVLEN_HIST`, image-mode
+    pooling and their options (`--l2-nbins`, `--l2-scale-per`, `--l2-piece-stride`) went with it.
+  - **The cost of having no scale:** miscalibrated natural weights shift every `τ`, so the
+    reweighting is only as good as the weights. On pure noise, the most tapered samples have
+    `x` well below χ²₂, so their τ rises towards 1.32 at ν = 5: the reweighting gives
+    the densely sampled cells back some of the weight the robust weighting took.
+  - Per Stokes, as the old `grid` worker and `hci` did; a joint factor from the summed
+    Stokes would let noise-dominated Q/U/V dilute it.
+- **Consequences:**
+  - The counts never see τ (D71): a down-weighted sample still counts towards the density.
+  - The model is rendered at the prediction (D65), before τ exists. The band records it as
+    `model_freq`; each partition's `freq_out` is D28's plus the shift τ causes to the
+    channel-weighted frequency of its imaging weights, and the band reduces those. With
+    τ ≡ 1 everything reduces to a run without L2. The D65 checks run on the weights before τ.
+    A partition's `BEAM` stays on its pieces' weights before τ; the band's `BEAM` and
+    `freq_out` are reduced with the reweighted wsums (D28 amended).
+  - With ν = 5 and calibrated weights, about 1.7% of purely Gaussian samples fall below
+    τ = 0.5 (`x > 8.2`): the Student-t's own tails.
+  - Each partition stores the attr `l2_down`, the fraction of its reweighted samples below
+    τ = 0.5. The band attrs record `l2_reweight_dof`, `l2_fit_weighting` (`natural`,
+    `briggs` or `unknown`) and, under a Briggs fit, `l2_fit_robustness` and `l2_fit_density`.
+  - `grid_partition` grids each Stokes' residual first, then DIRTY and the PSF; without L2
+    the products are bitwise unchanged. Under L2 it keeps the natural weights beside the
+    imaging weights, and a third weight-sized array when the fit's weights are rebuilt from a
+    density grid. Memory estimates are a follow-up.
+  - `hip-cargo>=0.5.0`, so the lock has one hip-cargo for every Python.
+  - `hci`'s own `--l2-reweight-dof` is unchanged and inconsistent with this (a TODO).
+- **Source:** #432, #304, #438; landmanbester/pfb-model-spec#57;
+  `src/pfb_imaging/utils/l2reweight.py`, `src/pfb_imaging/core/deconv.py` (`fit_weighting`),
+  `src/pfb_imaging/utils/weighting.py`
+  (`briggs_floor`, `write_group_counts`), `src/pfb_imaging/operators/gridder.py`
+  (`grid_partition`), `src/pfb_imaging/core/imager.py` (`_grid_image_body`, the `l2fit`
+  groups); `tests/test_l2reweight.py`,
+  `tests/test_imager_pass2.py::test_l2_measures_the_residuals_against_the_fit_weights`,
+  `::test_l2_reweighted_residual_matches_the_image_space_residual`,
+  `::test_l2_reweights_each_stokes_and_the_psf_sees_it`,
+  `tests/test_imager_transfer.py::test_l2_reweighting_suppresses_corrupted_visibilities`,
+  `::test_l2_reads_the_fit_weighting_before_ray`, `::test_l2_refusals_before_ray`,
+  `tests/test_deconv.py::test_fit_weighting_reads_the_band_attrs`.
 
 ## Known debt
 
