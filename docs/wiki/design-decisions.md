@@ -616,6 +616,16 @@ update it (and this page's `last_verified_commit`) in the same session.
   `tests/test_hci.py::test_hci_refusals_before_ray`;
   image-and-beam-orientation.md §5, §7.
 
+- **Per-window beam selection (#359).** `--beam-model auto` resolves each selected node's
+  full spectral window on MeerKAT and MeerKAT+. This precedes frequency cuts because a cut
+  can put a UHF or L observation wholly inside their overlap. Consistent receiver labels
+  in the SPW or frequency-group name can disambiguate it. The measured products are U, L,
+  S0 and S4. Ambiguous, contradictory or unsupported metadata raises before imaging or MS
+  column creation. A mixed-band job builds one recipe per detected band and baseline group.
+  The actual frequencies checked are those used on the selected channels (D28, D59).
+  Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py` and the nominal passbands
+  published in [SARAO's MeerKAT instrument table](https://www.sarao.ac.za/wp-content/uploads/2024/04/SARAO_Anniversary_Report20_Resized.pdf#page=43).
+
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
 
 - **Context:** on a real MeerKAT mosaic (750², 4.6° field, 3 bands/3 fields, `psf_oversize=2`,
@@ -2509,7 +2519,9 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `--rebuild-scratch`. The package version is recorded but not compared, so a release does not discard
   every cache (a reuse across versions warns); `SCRATCH_SCHEMA` is bumped when what pass 1
   writes changes. A beam model
-  passed as an object (tests) cannot be compared and never matches. Under
+  passed as an object (tests) cannot be compared and never matches. Automatic beam selection
+  has a distinct, case-normalised pass-1 key (#359). As with any input edited in place,
+  changing the MS receiver metadata requires `--rebuild-scratch`. Under
   `--weight-on-image-grid` (the default, D66) the counts follow the image, so a change of cell
   or field of view rebuilds, while robustness, `--filter-counts-level`, `--npix-super`,
   `--weight-grouping`, `--concat-row`, `--transfer-model-from` and product selection reuse.

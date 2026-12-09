@@ -231,6 +231,7 @@ def degrid(
         str | None,
         typer.Option(
             help="Primary beam to apply, as a meerkat-beams band name such as L. "
+            "Use auto to select the MeerKAT receiver from each full spectral window. "
             "The model must be in intrinsic flux. "
             "katbeam is not supported here. "
             "Multi-node clusters need MBEAMS_CACHE_DIR on shared storage.",

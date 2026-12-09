@@ -12,7 +12,7 @@ from meerkat_beams.utils import BeamWizard
 
 from pfb_imaging import pfb_version
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid
+from pfb_imaging.utils.beam import BEAM_BANDS_HZ, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid, beam_wizard_options
 from pfb_imaging.utils.fits import hci_fits_header, hci_uv_header
 from pfb_imaging.utils.misc import radec_barycentre
 from pfb_imaging.utils.transients import generate_transient_spectra
@@ -20,17 +20,17 @@ from pfb_imaging.utils.transients import generate_transient_spectra
 log = pfb_logging.get_logger("HCI")
 
 # meerkat-beams band names --beam-model accepts (D25)
-MEERKAT_BEAM_BANDS = ("U", "L", "S0", "S4")
+MEERKAT_BEAM_BANDS = tuple(BEAM_BANDS_HZ)
 
 
 def hci_beam_band(beam_model: str | None) -> str | None:
     """Validate ``--beam-model`` as a meerkat-beams band name, as imager and degrid take it.
 
     Args:
-        beam_model: a band name (case-insensitive), or None for no beam correction.
+        beam_model: a band name or auto (case-insensitive), or None for no beam correction.
 
     Returns:
-        The upper-cased band, or None.
+        The upper-cased band, AUTO, or None.
 
     Raises:
         ValueError: if beam_model is not one of ``MEERKAT_BEAM_BANDS``. katbeam is refused
@@ -39,9 +39,9 @@ def hci_beam_band(beam_model: str | None) -> str | None:
     if beam_model is None:
         return None
     band = str(beam_model).upper()
-    if band not in MEERKAT_BEAM_BANDS:
+    if band != "AUTO" and band not in MEERKAT_BEAM_BANDS:
         raise ValueError(
-            f"--beam-model must be a meerkat-beams band, one of {', '.join(MEERKAT_BEAM_BANDS)}; got {beam_model!r}"
+            f"--beam-model must be a meerkat-beams band ({', '.join(MEERKAT_BEAM_BANDS)}) or auto; got {beam_model!r}"
         )
     return band
 
@@ -56,7 +56,7 @@ def hci_beam_wizard(band: str) -> BeamWizard:
     the same lambda/D frequency extrapolation as imager and degrid
     (``BEAM_FREQ_EXTRAPOLATION``), so band-edge channels do not raise.
     """
-    return BeamWizard(band=band, freq_extrapolation=BEAM_FREQ_EXTRAPOLATION)
+    return BeamWizard(**beam_wizard_options(band))
 
 
 def default_phase_dir(out_ra: np.ndarray, out_dec: np.ndarray) -> str | None:
