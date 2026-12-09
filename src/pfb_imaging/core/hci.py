@@ -21,7 +21,7 @@ from ducc0.misc import resize_thread_pool
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.fits import fits_stokes_axis, write_fits_vars
+from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
 from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
@@ -661,14 +661,16 @@ def hci(
         if weight_grid_out
         else None,
     )
-    # Only FITS images need linearly spaced Stokes codes. Scalar diagnostics
-    # and the explicit polarization coordinates in Zarr retain any subset.
+    # Any subset of IQUV is imaged, its planes in IQUV order. Say up front when
+    # a requested FITS image cannot label them on its STOKES axis (IQV, IUV).
     if fits_vars and any(
         "STOKES" in scaffold[var].dims and scaffold[var].dims[-1].startswith("X")
         for var in fits_vars
         if var in scaffold.data_vars
     ):
-        fits_stokes_axis(scaffold.STOKES.values)
+        warning = stokes_axis_warning(list(scaffold.STOKES.values))
+        if warning is not None:
+            log.warning(warning)
 
     # every refusal is behind us: only now may an existing cube go
     if fds_fs.exists(fds_url):

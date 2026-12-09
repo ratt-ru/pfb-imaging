@@ -251,8 +251,6 @@ def test_hci_overwrite_keeps_the_cube_when_validation_fails(ms_name, tmp_path):
     (out / "keep").write_text("previous cube")
     with pytest.raises(ValueError, match="NOPE"):
         hci_core([ms_name], str(out), data_column="DATA-NOPE", **COMMON)
-    with pytest.raises(ValueError, match="I,Q,V cannot be represented"):
-        hci_core([ms_name], str(out), **{**COMMON, "product": "IQV", "fits_vars": ["cube"]})
     assert (out / "keep").read_text() == "previous cube"
 
 
