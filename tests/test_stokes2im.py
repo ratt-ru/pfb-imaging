@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
 
+from pfb_imaging.core.hci import plan_images
 from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
@@ -132,6 +133,7 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
     def fake_gains(spec, scan_name, times_unix, freqs, antenna_names, field_name=None):
         seen.update(
             spec=spec,
+            times=times_unix.tolist(),
             scan=scan_name,
             field=field_name,
             ntime=times_unix.size,
@@ -143,12 +145,23 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
         flags[0, 1, 3] = True  # antenna 3, second channel of the region
         return NodeGains(np.full((1, freqs.size, nant, 1, 2), 2.0 + 0j), flags)
 
-    region = {"time": slice(0, 2), "frequency": slice(4, 7)}
+    plan = plan_images(
+        [tree.root],
+        integrations_per_image=2,
+        channels_per_image=3,
+        images_per_chunk=1,
+        quack=2,
+        freq_min=tree.frequency.values[4],
+        freq_max=tree.frequency.values[6],
+    )
+    region = plan.items[0].region
+    assert region == {"time": slice(2, 4), "frequency": slice(4, 7)}
     base = read_item(tree, region, _cfg()).flag
     monkeypatch.setattr(stokes2im, "load_node_gains", fake_gains)
     inp = read_item(tree, region, _cfg(), gain_spec="g.qc/NET")
     assert seen == {
         "spec": "g.qc/NET",
+        "times": tree.time.values[2:4].tolist(),
         "scan": sel.scan_name,
         "field": sel.field_name,
         "ntime": 2,

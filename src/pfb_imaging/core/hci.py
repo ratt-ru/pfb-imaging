@@ -134,6 +134,7 @@ def _scan_tree(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    quack: int = 0,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -147,11 +148,13 @@ def _scan_tree(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
     ):
         node = dt[sel.path]
-        tmjd = to_mjd_time(node.ds.time.values)
+        ds = node.ds.isel(time=slice(sel.time0, sel.time0 + sel.ntime)) if quack else node.ds
+        tmjd = to_mjd_time(ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
-        uvw = node.ds.UVW.values  # coordinates only; never a blanket node load
+        uvw = ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
             max_blength = max(max_blength, float(np.hypot(uvw[:, 0], uvw[:, 1]).max()))
@@ -165,7 +168,7 @@ def _scan_tree(
             str(sel.scan_name),
             str(sel.field_name),
             tuple(map(str, node["antenna_xds"].antenna_name.values)),
-            node.ds.time.values,
+            ds.time.values,
             freqs,
             frozenset(node.ds.data_vars),
             dict(node.ds.attrs["data_groups"][data_group]),
@@ -180,7 +183,7 @@ def _scan_tree(
                     (
                         ims,
                         sel.path,
-                        slice(t0, t1),
+                        slice(sel.time0 + t0, sel.time0 + t1),
                         slice(sel.chan0 + f0, sel.chan0 + f1),
                         float(np.mean(tmjd[t0:t1])),
                         float(np.mean(freqs[f0:f1])),
@@ -259,6 +262,7 @@ def plan_images(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    quack: int = 0,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -274,6 +278,7 @@ def plan_images(
         scan_names: Scan names to keep; None keeps all.
         freq_min: Lower frequency bound in Hz, inclusive.
         freq_max: Upper frequency bound in Hz, inclusive.
+        quack: Timestamps to discard at each scan edge before forming image regions.
 
     Returns:
         The HciPlan.
@@ -293,6 +298,7 @@ def plan_images(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
     )
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
@@ -402,6 +408,7 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    quack: int = 0,
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -548,6 +555,7 @@ def hci(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
     )
     phases.lap("Plan")
 

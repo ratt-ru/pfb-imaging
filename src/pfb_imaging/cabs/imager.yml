@@ -136,6 +136,13 @@ cabs:
         dtype: Optional[Directory]
         metadata:
           rich_help_panel: Input
+      quack:
+        info:
+          Discard this many timestamps from each end of every scan before forming images.
+        dtype: int
+        default: 0
+        metadata:
+          rich_help_panel: Input
       integrations-per-image:
         info:
           Number of time integrations per image.

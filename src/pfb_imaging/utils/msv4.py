@@ -8,7 +8,7 @@ barycentre, so sharing it would be a contortion, not a simplification.
 """
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -144,7 +144,8 @@ class SelectedNode:
             correct for a descending spectral window.
         nchan: Number of selected channels.
         chan_width: Absolute channel width in Hz, from the `frequency` coord's `channel_width` attr.
-        ntime: Number of times on the node (never trimmed).
+        ntime: Number of selected timestamps.
+        time0: First selected index on the full time axis.
         field_name: The node's single field name.
         spw_name: The node's spectral window name.
         scan_name: The node's single scan name.
@@ -165,6 +166,7 @@ class SelectedNode:
     field_radec: np.ndarray
     corr_types: tuple[str, ...]
     freq: np.ndarray
+    time0: int = 0
 
 
 def select_vis_nodes(
@@ -176,6 +178,7 @@ def select_vis_nodes(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    quack: int = 0,
 ) -> list[SelectedNode]:
     """Enumerate the visibility nodes of an MSv4 DataTree that pass selection.
 
@@ -191,10 +194,13 @@ def select_vis_nodes(
         scan_names: Scan names to keep; `None` keeps all.
         freq_min: Lower frequency bound in Hz, inclusive.
         freq_max: Upper frequency bound in Hz, inclusive.
+        quack: Number of distinct timestamps to discard at each end of a scan.
 
     Returns:
         One `SelectedNode` per surviving node, in tree order.
     """
+    if quack < 0:
+        raise ValueError("--quack must be non-negative")
     out: list[SelectedNode] = []
     for node in dt.subtree:
         if node.attrs.get("type") not in VISIBILITY_XDS_TYPES:
@@ -245,7 +251,32 @@ def select_vis_nodes(
                 freq=full_freqs[chan0 : int(keep[-1]) + 1],
             )
         )
-    return out
+    if not quack:
+        return out
+
+    # SPWs/fields in a scan can have different time coverage. Trim the scan's
+    # distinct integrations once, then intersect that interval with each node.
+    by_scan: dict[str, list[np.ndarray]] = {sel.scan_name: [] for sel in out}
+    for node in dt.subtree:
+        if node.attrs.get("type") in VISIBILITY_XDS_TYPES:
+            name = str(np.unique(node.ds.scan_name.values).item())
+            if name in by_scan:
+                by_scan[name].append(node.ds.time.values)
+    bounds = {}
+    for name, axes in by_scan.items():
+        times = np.unique(np.concatenate(axes))
+        if times.size > 2 * quack:
+            bounds[name] = (times[quack], times[-quack - 1])
+    trimmed = []
+    for sel in out:
+        if sel.scan_name in bounds:
+            times = dt[sel.path].time.values
+            lo, hi = bounds[sel.scan_name]
+            first = int(np.searchsorted(times, lo))
+            stop = int(np.searchsorted(times, hi, side="right"))
+            if first < stop:
+                trimmed.append(replace(sel, time0=first, ntime=stop - first))
+    return trimmed
 
 
 def load_detached(ds: xr.Dataset) -> xr.Dataset:

@@ -828,6 +828,7 @@ def scan_ms(
     freq_min,
     freq_max,
     check_telescope,
+    quack: int = 0,
     phase_dir,
     channels_per_image,
 ):
@@ -873,8 +874,11 @@ def scan_ms(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
         ):
             node = dt[sel.path]
+            if quack:
+                node = node.isel(time=slice(sel.time0, sel.time0 + sel.ntime))
             if vis_col is None:
                 vis_col = node.ds.attrs["data_groups"][data_group]["correlated_data"]
             if wgt_col is None:
@@ -1300,6 +1304,7 @@ def imager(
     fits_cubes: bool = True,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    quack: int = 0,
 ):
     """
     Initialise Stokes data products for imaging
@@ -1494,6 +1499,7 @@ def imager(
     # the counts grid, compared below once the record's data extent is known.
     inputs = pass1_inputs(
         ms=ms,
+        quack=quack or None,  # missing in older scratch records with no trimming
         # selection is by membership, so the order names are given in is irrelevant
         field_names=None if field_names is None else sorted(field_names),
         spw_names=None if spw_names is None else sorted(spw_names),
@@ -1602,6 +1608,7 @@ def imager(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,

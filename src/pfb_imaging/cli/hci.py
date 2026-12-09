@@ -230,6 +230,13 @@ def hci(
             rich_help_panel="Performance",
         ),
     ] = 128,
+    quack: Annotated[
+        int,
+        typer.Option(
+            help="Discard this many timestamps from each end of every scan before forming images.",
+            rich_help_panel="Input",
+        ),
+    ] = 0,
     integrations_per_image: Annotated[
         int,
         typer.Option(
@@ -596,6 +603,7 @@ def hci(
         max_simul_chunks=max_simul_chunks,
         images_per_chunk=images_per_chunk,
         spatial_chunk=spatial_chunk,
+        quack=quack,
         integrations_per_image=integrations_per_image,
         channels_per_image=channels_per_image,
         channels_per_bin=channels_per_bin,

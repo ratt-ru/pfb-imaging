@@ -199,6 +199,13 @@ def imager(
             rich_help_panel="Input",
         ),
     ] = None,
+    quack: Annotated[
+        int,
+        typer.Option(
+            help="Discard this many timestamps from each end of every scan before forming images.",
+            rich_help_panel="Input",
+        ),
+    ] = 0,
     integrations_per_image: Annotated[
         int,
         typer.Option(
@@ -597,6 +604,7 @@ def imager(
         flag_column=flag_column,
         gain_table=gain_table,
         transfer_model_from=transfer_model_from,
+        quack=quack,
         integrations_per_image=integrations_per_image,
         channels_per_image=channels_per_image,
         concat_row=concat_row,
