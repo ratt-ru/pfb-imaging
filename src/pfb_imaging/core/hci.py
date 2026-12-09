@@ -34,7 +34,13 @@ from pfb_imaging.utils.hci_common import (
 )
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
-from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, resolve_ms_column, select_vis_nodes
+from pfb_imaging.utils.msv4 import (
+    get_engine,
+    ignore_xarray_ms_warnings,
+    parse_data_column,
+    resolve_ms_column,
+    select_vis_nodes,
+)
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
 
@@ -551,18 +557,7 @@ def hci(
     )
     phases.lap("Plan")
 
-    # crude column arithmetic
-    dc = data_column.replace(" ", "")
-    if "+" in dc:
-        dc1, dc2 = dc.split("+")
-        operator = "+"
-    elif "-" in dc:
-        dc1, dc2 = dc.split("-")
-        operator = "-"
-    else:
-        dc1 = dc
-        dc2 = None
-        operator = None
+    dc1, dc2, operator = parse_data_column(data_column)
 
     # MSv2 column names -> the data group's MSv4 variables
     wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]

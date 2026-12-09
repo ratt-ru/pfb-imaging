@@ -55,6 +55,7 @@ from pfb_imaging.utils.msv4 import (
     get_engine,
     ignore_xarray_ms_warnings,
     load_detached,
+    parse_data_column,
     resolve_ms_column,
     select_vis_nodes,
     wrapped_angle_diff,
@@ -831,7 +832,7 @@ def scan_ms(
     check_telescope,
     phase_dir,
     channels_per_image,
-    flag_column="FLAG",
+    columns=("FLAG",),
 ):
     """Read what set-up needs from the MSs: the extent of the data and the bands.
 
@@ -875,11 +876,12 @@ def scan_ms(
             freq_max=freq_max,
         ):
             node = dt[sel.path]
-            flags = resolve_ms_column(flag_column, node.ds.attrs["data_groups"][data_group])
-            if flags not in node.ds.data_vars:
-                raise ValueError(
-                    f"Flag column {flags!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
-                )
+            group = node.ds.attrs["data_groups"][data_group]
+            for name in columns:
+                if name is not None and (column := resolve_ms_column(name, group)) not in node.ds.data_vars:
+                    raise ValueError(
+                        f"Column {column!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
+                    )
             # chan0 indexes the *unsliced* node, which is also what the dispatch
             # loop applies its isel to
             ds = node.ds.isel(frequency=slice(sel.chan0, sel.chan0 + sel.nchan))
@@ -1301,6 +1303,7 @@ def imager(
     fits_cubes: bool = True,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    model_column: str | None = None,
 ):
     """
     Initialise Stokes data products for imaging
@@ -1503,6 +1506,7 @@ def imager(
         freq_range=[None if np.isinf(f) else float(f) for f in (freq_min, freq_max)],
         data_column=data_column,
         flag_column=flag_column,
+        model_column=model_column,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,
@@ -1569,18 +1573,7 @@ def imager(
                 f"Run with --rebuild-scratch to run pass 1 again, or change the options back.",
                 RuntimeError,
             )
-    # crude column arithmetic
-    dc = data_column.replace(" ", "")
-    if "+" in dc:
-        dc1, dc2 = dc.split("+")
-        operator = "+"
-    elif "-" in dc:
-        dc1, dc2 = dc.split("-")
-        operator = "-"
-    else:
-        dc1 = dc
-        dc2 = None
-        operator = None
+    dc1, dc2, operator = parse_data_column(data_column)
 
     # ---- the MS metadata, or a reused scratch's record of it ----
     if reuse:
@@ -1596,7 +1589,7 @@ def imager(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
-            flag_column=flag_column,
+            columns=(dc1, dc2, model_column, flag_column, sigma_column or weight_column),
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
@@ -1875,6 +1868,7 @@ def imager(
             group = node.ds.attrs["data_groups"][data_group]
             vis1 = resolve_ms_column(dc1, group)
             vis2 = resolve_ms_column(dc2, group)
+            model_var = resolve_ms_column(model_column, group)
             flags = resolve_ms_column(flag_column, group)
             weights = resolve_ms_column(weight_column, group)
             nchan_node = freqs_node.size
@@ -1914,7 +1908,7 @@ def imager(
                     for bg, bl_idx in node_masks.items():
                         subdt_bg = subdt if bl_idx is None else subdt.isel(baseline_id=bl_idx)
                         # lazy: nbytes comes from shapes and dtypes, nothing is read
-                        p1_vars = needed_variables(subdt_bg.ds, vis1, vis2, sigma_column, weights, flags)
+                        p1_vars = needed_variables(subdt_bg.ds, vis1, vis2, sigma_column, weights, flags, model_var)
                         sizes = subdt_bg.ds.sizes
                         p1_bytes = pass1_task_bytes(
                             int(subdt_bg.ds[p1_vars].nbytes),
@@ -1929,6 +1923,7 @@ def imager(
                                 dict(
                                     dc1=vis1,
                                     dc2=vis2,
+                                    model_column=model_var,
                                     operator=operator,
                                     node_dt=subdt_bg,
                                     scratch_store=scratch_url,

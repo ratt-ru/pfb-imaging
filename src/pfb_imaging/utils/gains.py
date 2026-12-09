@@ -46,6 +46,38 @@ class NodeGains:
     flags: np.ndarray
 
 
+def subtract_gained_model(
+    data: np.ndarray, model: np.ndarray, flags: np.ndarray, jones: np.ndarray, ant1: np.ndarray, ant2: np.ndarray
+) -> np.ndarray:
+    """Subtract J_p M J_q^H in the observed correlations, skipping flagged samples.
+
+    Data, model and flags use MSv4 (time, baseline, channel, correlation) order.
+    Gains use QuartiCal order and may broadcast in time or frequency. Africanus
+    expects rows, an explicit model direction and the antenna before the channel axis.
+    """
+    # Deferred: only gain-corrected model subtraction needs the Africanus calibration kernels.
+    from africanus.calibration.utils import residual_vis
+
+    nt, nb, nf, nc = data.shape
+    if nc == 2 and jones.ndim == 6:
+        raise ValueError("Full Jones model subtraction requires all four correlations")
+    corr_shape = (2, 2) if nc == 4 else (2,)
+    row_shape = (nt * nb, nf, *corr_shape)
+    gain_shape = (2,) if jones.ndim == 5 else (2, 2)
+    gains = np.broadcast_to(jones, (nt, nf, jones.shape[2], 1, *gain_shape)).swapaxes(1, 2)
+    residual = residual_vis(
+        np.arange(nt) * nb,
+        np.full(nt, nb),
+        np.tile(ant1, nt),
+        np.tile(ant2, nt),
+        gains,
+        data.reshape(row_shape),
+        flags.reshape(row_shape),
+        model.reshape(nt * nb, nf, 1, *corr_shape),
+    )
+    return residual.reshape(data.shape)
+
+
 def term_path(spec: str) -> str:
     """Accept ``gains.qc/NET`` or pfb's ``gains.qc::NET`` spelling."""
     spec = str(spec).rstrip("/")

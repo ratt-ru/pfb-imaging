@@ -30,6 +30,7 @@ def needed_variables(
     sigma_column: str | None,
     weight_column: str | None,
     flag_column: str = "FLAG",
+    model_column: str | None = None,
 ) -> list[str]:
     """The MS variables a pass-1 task loads, in load order.
 
@@ -43,6 +44,7 @@ def needed_variables(
         sigma_column: the sigma column, or None.
         weight_column: the weight column, used when there is no sigma column.
         flag_column: resolved flag variable.
+        model_column: optional correlation-frame model to subtract.
 
     Returns:
         Variable names, without duplicates.
@@ -50,6 +52,8 @@ def needed_variables(
     needed = [dc1]
     if dc2 is not None:
         needed.append(dc2)
+    if model_column is not None:
+        needed.append(model_column)
     if sigma_column is not None:
         needed.append(sigma_column)
     elif weight_column is not None:
@@ -264,6 +268,7 @@ def stokes_vis(
     nthreads=1,
     double_accum=True,
     flag_column="FLAG",
+    model_column=None,
 ):
     """
     MSv4 version of stokes2vis.
@@ -288,6 +293,7 @@ def stokes_vis(
         precision: "single" or "double" for output data and weights.
         sigma_column: name of column containing sigma values to convert to weights.
         weight_column: name of column containing weights to use instead of sigma.
+        model_column: optional correlation-frame model to subtract.
         flag_column: resolved spectrum or row flag variable.
         product: Stokes product. Can be any subset of IQUV.
         chan_average: number of channels to average together.
@@ -315,7 +321,9 @@ def stokes_vis(
     # from disk and holds them in memory even though only the selected
     # data/weight/flag columns are used. The small antenna_xds/field_and_source
     # subtables are loaded lazily on access below.
-    ds = load_detached(node_dt.ds[needed_variables(node_dt.ds, dc1, dc2, sigma_column, weight_column, flag_column)])
+    ds = load_detached(
+        node_dt.ds[needed_variables(node_dt.ds, dc1, dc2, sigma_column, weight_column, flag_column, model_column)]
+    )
     field_name = np.unique(ds.field_name.values).item()
     spw_name = ds.frequency.attrs["spectral_window_name"]
     scan_name = np.unique(ds.scan_name.values).item()
@@ -341,6 +349,9 @@ def stokes_vis(
             local_dict={"data": data, "data2": getattr(ds, dc2).values},
             casting="same_kind",
         )
+
+    if model_column is not None:
+        data = ne.evaluate("data - model", local_dict={"data": data, "model": ds[model_column].values})
 
     # we now get utimes and freqs from the coords
     freq = ds.frequency.values

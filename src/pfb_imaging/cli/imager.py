@@ -132,12 +132,19 @@ def imager(
         str,
         typer.Option(
             help="Data column to image. "
-            "Must be the same across MSs. "
-            "Simple arithmetic is supported ('CORRECTED_DATA-MODEL_DATA'). "
-            "When gains are present this column will be corrected.",
+            "Use --model-column to subtract a model. "
+            "Legacy sums and differences of two input columns are also accepted. "
+            "Image a corrected column when calibration is needed.",
             rich_help_panel="Data Selection",
         ),
     ] = "DATA",
+    model_column: Annotated[
+        str | None,
+        typer.Option(
+            help="Model visibility column to subtract from the input correlations before Stokes conversion.",
+            rich_help_panel="Data Selection",
+        ),
+    ] = None,
     data_group: Annotated[
         str,
         typer.Option(
@@ -590,6 +597,7 @@ def imager(
         overwrite=overwrite,
         rebuild_scratch=rebuild_scratch,
         data_column=data_column,
+        model_column=model_column,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,

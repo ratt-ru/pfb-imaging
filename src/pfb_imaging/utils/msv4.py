@@ -112,6 +112,20 @@ def get_engine(
         raise ValueError(f"Unhandled MSv4 backend {backend!r} for {ms_path}")
 
 
+def parse_data_column(expression: str) -> tuple[str, str | None, str | None]:
+    """Separate a data column or legacy binary column expression into its operands and sign."""
+    expr = expression.replace(" ", "")
+    for sign in ("+", "-"):
+        if sign in expr:
+            left, _, right = expr.partition(sign)
+            if not left or not right or any(op in left + right for op in "+-"):
+                raise ValueError(f"Expected one column or two columns separated by + or -, got {expression!r}")
+            return left, right, sign
+    if not expr:
+        raise ValueError("The data column must have a name")
+    return expr, None, None
+
+
 _GROUP_ALIASES = {"DATA": "correlated_data", "WEIGHT_SPECTRUM": "weight", "FLAG": "flag"}
 
 

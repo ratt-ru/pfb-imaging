@@ -267,3 +267,34 @@ def test_scratch_noise_sigma_follows_visibility_average(tmp_path, chan_average, 
                 assert 1 / expected[0, 0] ** 2 > np.finfo(np.float32).max
             assert_allclose(ds.WEIGHT.values[i], wsum, rtol=2e-7)
             assert_allclose(ds.NOISE_SIGMA.values[i], expected, rtol=2e-7)
+
+
+def test_explicit_model_column_subtracts_before_imager_stokes_conversion(ms_name, tmp_path):
+    from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
+
+    with xr.open_datatree(ms_name, **get_engine(ms_name)) as dt:
+        tree = dt[select_vis_nodes(dt)[0].path].isel(time=slice(0, 1), frequency=slice(0, 2)).copy()
+        vis = tree["VISIBILITY"]
+        tree["OBS"] = xr.full_like(vis, 5 + 2j)
+        tree["MODEL"] = xr.full_like(vis, 3 + 1j)
+        tree["FLAG"] = xr.zeros_like(tree["FLAG"])
+        store = tmp_path / "residual.scratch"
+        _, _, piece = stokes_vis(
+            dc1="OBS",
+            model_column="MODEL",
+            node_dt=tree,
+            scratch_store=store,
+            bandid=0,
+            timeid=0,
+            msid=0,
+            product="I",
+            counts_nx=64,
+            counts_ny=64,
+            counts_cell=1e-8,
+            freq_nominal=1.4e9,
+            max_blength=1000,
+            max_freq=1.5e9,
+        )
+    with xr.open_zarr(store, group=f"band0000_time0000/{piece}", consolidated=False, chunks=None) as ds:
+        assert ds.MASK.values.all()
+        np.testing.assert_allclose(ds.VIS.values, 2 + 1j)

@@ -214,6 +214,39 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
     assert (inp.flag[:, :, [0, 2]] == base[:, :, [0, 2]]).all()
 
 
+@pytest.mark.parametrize("kind", ["scalar", "diagonal", "full"])
+def test_model_is_subtracted_in_the_observed_correlations(node, monkeypatch, kind):
+    tree, _ = node
+    tree = tree.isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 2)).copy()
+    inp = read_item(tree, {}, _cfg())
+    rng = np.random.default_rng(19)
+    nt, nb, nf, nc = inp.data.shape
+    assert nc == 4
+    nant = len(tree["antenna_xds"].antenna_name)
+    model = rng.normal(size=inp.data.shape) + 1j * rng.normal(size=inp.data.shape)
+    residual = rng.normal(size=inp.data.shape) + 1j * rng.normal(size=inp.data.shape)
+    if kind == "full":
+        j = rng.normal(size=(nt, 1, nant, 2, 2)) + 1j * rng.normal(size=(nt, 1, nant, 2, 2))
+        matrix = j
+    else:
+        nhand = 1 if kind == "scalar" else 2
+        j = rng.normal(size=(1, nf, nant, nhand)) + 1j * rng.normal(size=(1, nf, nant, nhand))
+        matrix = j[..., None] * np.eye(2)
+    jp = matrix[:, :, inp.ant1].swapaxes(1, 2)
+    jqh = matrix[:, :, inp.ant2].swapaxes(1, 2).conj().swapaxes(-1, -2)
+    corrupted = (jp @ model.reshape(nt, nb, nf, 2, 2) @ jqh).reshape(inp.data.shape)
+    gains = NodeGains(j[:, :, :, None], np.zeros(j.shape[:3], dtype=bool))
+    monkeypatch.setattr(stokes2im, "load_node_gains", lambda *args, **kwargs: gains)
+    dims = tree["VISIBILITY"].dims
+    tree["OBS"] = xr.DataArray(corrupted + residual, dims=dims)
+    tree["MODEL"] = xr.DataArray(model, dims=dims)
+    tree["FLAGS"] = xr.DataArray(np.zeros(model.shape, dtype=bool), dims=dims)
+    measured = read_item(
+        tree, {}, _cfg(dc1="OBS", model_column="MODEL", flag_column="FLAGS", product="IQUV"), gain_spec="g.qc/G"
+    )
+    assert_allclose(measured.data, residual, rtol=1e-12, atol=1e-12)
+
+
 @pytest.mark.slow  # numba compiles the CORRECTED_DATA path: ~30 s cold (D45)
 def test_model_column_is_subtracted_like_the_column_difference(writable_ms):
     """--model-column never worked in hci (a broadcast error); pin it against dc1 - dc2."""

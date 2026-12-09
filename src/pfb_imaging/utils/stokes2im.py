@@ -23,7 +23,7 @@ from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
-from pfb_imaging.utils.gains import load_node_gains
+from pfb_imaging.utils.gains import load_node_gains, subtract_gained_model
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
@@ -81,7 +81,6 @@ class ItemData:
     """One image's inputs as plain numpy, in MSv4 (time, baseline, chan, corr) order."""
 
     data: np.ndarray  # (time, baseline, chan, corr) complex, column arithmetic applied, NaN -> 0
-    model: np.ndarray | None  # same shape, or None
     weight: np.ndarray  # (time, baseline, chan, corr) real
     flag: np.ndarray  # (time, baseline, chan, corr) bool, includes non-finite inputs and gain flags
     uvw: np.ndarray  # (time, baseline, 3) float64, NaN -> 0
@@ -208,9 +207,15 @@ def read_item(
     else:
         jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
 
+    if model is not None:
+        data = data.astype(complex_type, copy=False)
+        if gain_spec is None:
+            data = np.subtract(data, model, dtype=complex_type)
+        else:
+            data = subtract_gained_model(data, model, flag, jones, ant1, ant2)
+
     return ItemData(
         data=data,
-        model=model,
         weight=weight,
         flag=flag,
         uvw=uvw,
@@ -298,17 +303,6 @@ def image_item(
     radec = inp.radec.copy()
     antpos = inp.antpos
 
-    model_vis = None
-    if inp.model is not None:
-        model_vis = inp.model.reshape(nrow, nchan, ncorr).astype(complex_type)
-        if product.lower() == "i":
-            model_vis = model_vis[..., [0, -1]].mean(axis=-1, keepdims=True)
-        else:
-            raise NotImplementedError(
-                f"Applying Jones matrcies on the fly is not supported for product {product}. "
-                f"Use --data-column 'CORRECTED_DATA - MODEL_DATA' for model subtraction."
-            )
-
     time_out = np.mean(utime)
     freq_out = np.mean(freq)
 
@@ -353,8 +347,6 @@ def image_item(
         # chgcentre style wdiff rephasing (differential w)
         w_diff = uvw_new[:, 2:] - uvw_ref[:, 2:]
         data = data * np.exp(freqfactor * w_diff)[:, :, None]
-        if model_vis is not None:
-            model_vis = model_vis * np.exp(freqfactor * w_diff)[:, :, None]
 
         # sampling stays anchored to the MS's own UVW plus the differential rotation
         uvw_old = uvw
@@ -398,9 +390,6 @@ def image_item(
     # flag if any correlation is flagged
     flag = flag.any(axis=-1)
     mask = (~flag).astype(np.uint8)
-
-    if model_vis is not None:
-        data = ne.evaluate("(data - m) * k", local_dict={"data": data, "m": model_vis[None, :, :, 0], "k": mask[None]})
 
     if cfg.l2_reweight_dof:
         # TODO(#432): make consistent with the imager's L2 reweighting (D72): a

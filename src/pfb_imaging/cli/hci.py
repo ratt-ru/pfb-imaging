@@ -151,9 +151,9 @@ def hci(
         str,
         typer.Option(
             help="Data column to image. "
-            "Must be the same across MSs. "
-            "Simple arithmetic is supported ('CORRECTED_DATA-MODEL_DATA'). "
-            "When gains are present this column will be corrected.",
+            "Use --model-column to subtract a model. "
+            "Legacy sums and differences of two input columns are also accepted. "
+            "The gain table corrects these input correlations.",
             rich_help_panel="Data Selection",
         ),
     ] = "DATA",
@@ -167,7 +167,8 @@ def hci(
     model_column: Annotated[
         str | None,
         typer.Option(
-            help="Model column to subtract from corrected data column. Useful to avoid high time res degridding.",
+            help="Model visibility column in calibrated correlations. "
+            "With a gain table, its single direction corrupts this model before subtraction from the data.",
             rich_help_panel="Data Selection",
         ),
     ] = None,
