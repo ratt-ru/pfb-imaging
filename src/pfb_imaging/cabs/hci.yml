@@ -395,8 +395,8 @@ cabs:
       fits-vars:
         info:
           Write these variables to fits.
-          Options are 'cube', 'cube_mean', 'psf' and 'beam_weight'.
-          Variables are written per band.
+          Options are 'cube', 'cube_mean', 'psf', 'psf2' and 'beam_weight'.
+          Time cubes are written per band.
         dtype: Optional[List[str]]
         metadata:
           rich_help_panel: Output
