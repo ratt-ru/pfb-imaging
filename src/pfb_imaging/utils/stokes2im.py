@@ -157,9 +157,6 @@ def read_item(
 
     # xarray-ms fills the regular grid with NaN where MSv2 had no row: flag and zero
     bad = ~np.isfinite(data) | ~np.isfinite(weight)
-    if dirty is not None:
-        bad |= ~np.isfinite(dirty)
-        dirty = np.where(bad, 0, dirty)
     if model is not None:
         bad |= ~np.isfinite(model)
         model = np.where(bad, 0, model)
@@ -208,6 +205,17 @@ def read_item(
         flag |= np.transpose(gf, (0, 2, 1))[:, :, :, None]
     else:
         jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
+
+    if dirty is not None:
+        nonfinite = ~np.isfinite(dirty)
+        if nonfinite.any():
+            usable = ~flag.any(axis=-1) & (ant1 != ant2)[None, :, None] & (weight != 0).any(axis=-1)
+            if (nonfinite.any(axis=-1) & usable).any():
+                raise ValueError(
+                    f"{node.path} {region}: --dirty-column {cfg.dirty_column} is non-finite "
+                    "on a sample used by the primary image"
+                )
+            dirty = np.where(nonfinite, 0, dirty)
 
     return ItemData(
         data=data,
@@ -362,6 +370,7 @@ def image_item(
             dirty_input = dirty_input * phase
         if model_vis is not None:
             model_vis = model_vis * phase
+        del phase
 
         # sampling stays anchored to the MS's own UVW plus the differential rotation
         uvw_old = uvw

@@ -254,3 +254,26 @@ def test_weight_grid_tracks_the_applied_briggs_factor_on_a_rectangular_grid(node
     assert grid[0, v, u] == pytest.approx(robust["weight"][0] / natural["weight"][0], rel=1e-5)
     assert 0 < grid[0, v, u] < 1
     assert grid[0, 0, 0] == (0 if robustness == -2 else 1)
+
+
+def test_dirty_only_nonfinite_never_changes_the_primary_mask(node):
+    tree, _ = node
+    region = {"time": slice(0, 1), "frequency": slice(0, 1)}
+    cfg = _cfg(weight_column=None)
+    base = read_item(tree, region, cfg)
+    cross = np.flatnonzero((base.ant1 != base.ant2) & ~base.flag[0, :, 0].any(axis=-1))[:2]
+    assert len(cross) == 2
+    data = tree.ds[cfg.dc1].copy(data=tree.ds[cfg.dc1].values.copy())
+    flags = tree.ds[cfg.flag_column].copy(data=tree.ds[cfg.flag_column].values.copy())
+    data.values[0, cross, 0] = np.nan
+    flags.values[0, cross, 0] = True
+    tree["DIRTY_INPUT"] = data
+    tree["FLAG"] = flags
+    cfg = replace(cfg, dirty_column="DIRTY_INPUT")
+    inp = read_item(tree, region, cfg)
+    assert np.isfinite(inp.dirty).all()
+    np.testing.assert_array_equal(inp.flag, read_item(tree, region, replace(cfg, dirty_column=None)).flag)
+    flags.values[0, cross[0], 0] = False
+    tree["FLAG"] = flags
+    with pytest.raises(ValueError, match="DIRTY_INPUT is non-finite"):
+        read_item(tree, region, cfg)
