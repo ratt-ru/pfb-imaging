@@ -42,9 +42,11 @@ def _coefficient_rms(values: np.ndarray, robust: bool, label: str) -> float:
             if np.isfinite(scale) and scale > 0:
                 return scale
             log.warning(f"MAD of {label} is {scale}; using its std")
-        scale = np.std(nonzero)
-        if np.isfinite(scale) and scale > 0:
-            return float(scale)
+        # The rounded mean can give identical float samples a positive np.std.
+        if nonzero.min() != nonzero.max():
+            scale = np.std(nonzero)
+            if np.isfinite(scale) and scale > 0:
+                return float(scale)
     log.warning(f"No positive finite scale for {label}; using rms_comps = 1.0")
     return 1.0
 

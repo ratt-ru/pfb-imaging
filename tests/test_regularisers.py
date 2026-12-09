@@ -299,3 +299,12 @@ def test_level_rms_zero_groups_and_refresh():
     reg.update_weights(model)
     assert np.all(np.isfinite(reg.l1weight))
     assert not np.allclose(reg.l1weight, 2 / (1 + coeffs**2))
+
+
+@pytest.mark.parametrize("robust", [False, True])
+def test_constant_nonzero_image_uses_unit_scale(robust: bool) -> None:
+    update = np.full((1, 128, 128), 3e-6)
+    reg, _ = _l21_reg(nband=1, nx=128, ny=128, nbasis=1, npad=0, robust_rms=robust)
+    reg.init_reweighting(update)
+    reg.update_weights(update)
+    assert_allclose(reg.l1weight, 2 / (1 + update**2), rtol=1e-14)
