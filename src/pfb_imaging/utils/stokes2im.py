@@ -24,7 +24,14 @@ from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, parse_sky_coords, radec_to_lm, to_mjd_time, to_unix_time
-from pfb_imaging.utils.msv4 import VisibilityColumns, imaging_basis, load_detached, resolve_ms_column, sample_flags
+from pfb_imaging.utils.msv4 import (
+    VisibilityColumns,
+    imaging_basis,
+    load_detached,
+    resolve_ms_column,
+    sample_flags,
+    sample_weights,
+)
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import (
     UVSelection,
@@ -144,7 +151,8 @@ def read_item(
     missing = [n for n in needed if n not in node.ds.data_vars]
     if missing:
         raise KeyError(f"{node.path} has no {missing}; have {sorted(node.ds.data_vars)}")
-    VisibilityColumns(dc1, dc2, cfg.operator, model_column, dirty_column).validate(node.ds)
+    uncertainty = cfg.sigma_column or weight_column
+    VisibilityColumns(dc1, dc2, cfg.operator, model_column, dirty_column, uncertainty).validate(node.ds)
     poltype = imaging_basis(node.ds.polarization.values)
     ds = load_detached(node.ds[needed].isel(region))
 
@@ -156,10 +164,8 @@ def read_item(
     model = ds[model_column].values if model_column else None
     separate_dirty = dirty_column is not None and (dirty_column != dc1 or dc2 is not None)
     dirty = ds[dirty_column].values if separate_dirty else None
-    if cfg.sigma_column is not None:
-        weight = ne.evaluate("1.0/s**2", local_dict={"s": ds[cfg.sigma_column].values})
-    elif weight_column is not None:
-        weight = ds[weight_column].values
+    if uncertainty is not None:
+        weight = sample_weights(ds[uncertainty], ds[dc1], cfg.sigma_column is not None)
     else:
         weight = np.ones(data.shape, dtype=data.real.dtype)
     flag = sample_flags(ds[flag_column], ds[dc1]).astype(bool)

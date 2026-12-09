@@ -300,6 +300,57 @@ def test_subtraction_allows_distinct_models_and_data_arithmetic(node):
         columns.validate(tree.ds, group)
 
 
+@pytest.mark.parametrize(
+    "axes,sigma",
+    [((), False), (("polarization",), True), (("frequency",), False), (("frequency", "polarization"), True)],
+)
+def test_row_or_spectral_uncertainty_reaches_stokes_noise(node, tmp_path, axes, sigma):
+    from pfb_imaging.utils.stokes2vis import stokes_vis
+
+    tree, _ = node
+    tree = tree.isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 4)).copy()
+    data = tree["VISIBILITY"]
+    dims = data.dims[:2] + axes
+    shape = tuple(tree.sizes[dim] for dim in dims)
+    values = 1.0 + np.arange(np.prod(shape)).reshape(shape)
+    tree["UNC"] = xr.DataArray(values, dims=dims)
+    tree["FLAG"] = xr.zeros_like(tree["FLAG"])
+    options = dict(sigma_column="UNC", weight_column=None) if sigma else dict(weight_column="UNC")
+    expected = tree["UNC"].broadcast_like(data).values
+    expected = expected**-2 if sigma else expected
+    assert_allclose(read_item(tree, {}, _cfg(**options)).weight, expected)
+    _, _, piece = stokes_vis(
+        dc1="VISIBILITY",
+        node_dt=tree,
+        scratch_store=tmp_path / "input.scratch",
+        msid=0,
+        bandid=0,
+        timeid=0,
+        counts_nx=64,
+        counts_ny=64,
+        counts_cell=1e-8,
+        max_blength=1000,
+        max_freq=1.5e9,
+        freq_nominal=1.4e9,
+        **options,
+    )
+    with xr.open_zarr(
+        tmp_path / "input.scratch", group=f"band0000_time0000/{piece}", chunks=None, consolidated=False
+    ) as ds:
+        sigma2 = (1 / expected[..., 0] + 1 / expected[..., -1]) / 8
+        assert_allclose(ds.NOISE_SIGMA.values[0] ** 2, sigma2.reshape(ds.MASK.shape), rtol=1e-7)
+    # Equal-size hand and channel axes cannot be silently interchanged.
+    tree["UNC"] = data.real.transpose("time", "baseline_id", "polarization", "frequency")
+    with pytest.raises(ValueError, match="Weight or sigma column 'UNC' has dimensions"):
+        plan_images(
+            [tree],
+            integrations_per_image=-1,
+            channels_per_image=-1,
+            images_per_chunk=1,
+            visibility_columns=VisibilityColumns("DATA", uncertainty="UNC"),
+        )
+
+
 def test_read_item_shapes_and_dtypes(node):
     tree, sel = node
     inp = read_item(tree, {"time": slice(0, 2), "frequency": slice(0, sel.nchan)}, _cfg())

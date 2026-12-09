@@ -1527,7 +1527,7 @@ def imager(
     # matches is reused and pass 1 is skipped; the image grid enters through
     # the counts grid, compared below once the record's data extent is known.
     dc1, dc2, operator = parse_data_column(data_column)
-    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column)
+    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
     inputs = pass1_inputs(
         ms=ms,
         uv_min=uv_min,
@@ -1979,8 +1979,15 @@ def imager(
                             gain_cells = (
                                 min(sizes["time"], grid.ntime) * min(sizes["frequency"], grid.nfreq) * grid.nant
                             )
+                        loaded_bytes = int(subdt_bg.ds[p1_vars].nbytes)
+                        uncertainty = sigma_column or weights
+                        if uncertainty is not None:
+                            source = subdt_bg.ds.variables[uncertainty]
+                            if source.ndim < 4:
+                                # The Stokes kernel consumes a contiguous weight spectrum even for row weights.
+                                loaded_bytes += (subdt_bg.ds.variables[vis1].size - source.size) * source.dtype.itemsize
                         p1_bytes = pass1_task_bytes(
-                            int(subdt_bg.ds[p1_vars].nbytes),
+                            loaded_bytes,
                             counts_nx * counts_ny,
                             accum_itemsize,
                             ncorr=ncorr_out,
