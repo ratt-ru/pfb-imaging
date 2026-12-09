@@ -168,6 +168,58 @@ def test_shuffled_ms_keeps_transient_in_its_chronological_plane(tmp_path, node):
         np.testing.assert_array_equal(node.isel(time=slice(1, 5)).VISIBILITY.values[:, 0, 0, 0], expected_pulse[1:5])
 
 
+@pytest.mark.parametrize("invalid", ["dirty_dims", "reversed_hands", "cross_hand_pair"])
+def test_imaging_rejects_ambiguous_visibility_layout_before_reads(node, ms_name, invalid, monkeypatch):
+    from pfb_imaging.utils import stokes2im, stokes2vis
+
+    tree, _ = node
+    tree = tree.isel(time=slice(0, 4), frequency=slice(0, 4))
+    if invalid == "dirty_dims":
+        # Equal extents conceal transposition from a shape check or reshape.
+        tree["DIRTY_INPUT"] = tree["VISIBILITY"].transpose("frequency", "baseline_id", "time", "polarization")
+        assert tree["DIRTY_INPUT"].shape == tree["VISIBILITY"].shape
+        msg = "DIRTY_INPUT.*dimensions"
+    else:
+        picks = [3, 2, 1, 0] if invalid == "reversed_hands" else [1, 2]
+        tree = tree.isel(polarization=picks)
+        tree["DIRTY_INPUT"] = tree["VISIBILITY"]
+        msg = "Unsupported correlations"
+
+    def forbidden_read(ds):
+        pytest.fail("Read correlated data before validating its layout")
+
+    monkeypatch.setattr(stokes2im, "load_detached", forbidden_read)
+    monkeypatch.setattr(stokes2vis, "load_detached", forbidden_read)
+    with pytest.raises(ValueError, match=msg):
+        read_item(tree, {}, _cfg(dirty_column="DIRTY_INPUT"))
+    with pytest.raises(ValueError, match=msg):
+        stokes2vis.stokes_vis(node_dt=tree, dc1="VISIBILITY", model_column="DIRTY_INPUT")
+    with pytest.raises(ValueError, match=msg):
+        plan_images(
+            [tree],
+            integrations_per_image=1,
+            channels_per_image=-1,
+            images_per_chunk=2,
+            visibility_columns=("DATA", "DIRTY_INPUT"),
+        )
+    monkeypatch.setattr(xr, "open_datatree", lambda *args, **kwargs: tree)
+    with pytest.raises(ValueError, match=msg):
+        scan_ms(
+            [ms_name],
+            partition_columns=None,
+            data_group="base",
+            field_names=None,
+            spw_names=None,
+            scan_names=None,
+            freq_min=0,
+            freq_max=np.inf,
+            check_telescope=False,
+            phase_dir=None,
+            channels_per_image=-1,
+            visibility_columns=("DATA", "DIRTY_INPUT"),
+        )
+
+
 def test_read_item_shapes_and_dtypes(node):
     tree, sel = node
     inp = read_item(tree, {"time": slice(0, 2), "frequency": slice(0, sel.nchan)}, _cfg())

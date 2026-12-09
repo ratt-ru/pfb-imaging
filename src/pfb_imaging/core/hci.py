@@ -39,8 +39,10 @@ from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import (
+    check_visibility_dims,
     get_engine,
     ignore_xarray_ms_warnings,
+    imaging_basis,
     parse_data_column,
     resolve_ms_column,
     select_vis_nodes,
@@ -150,6 +152,7 @@ def _scan_tree(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
+    visibility_columns: tuple[str | None, ...] = (),
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -167,6 +170,9 @@ def _scan_tree(
         chronological=True,
     ):
         node = dt[sel.path]
+        group = node.ds.attrs["data_groups"][data_group]
+        imaging_basis(sel.corr_types)
+        check_visibility_dims(node.ds, (resolve_ms_column(name, group) for name in visibility_columns))
         ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
         tmjd = to_mjd_time(ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
@@ -189,7 +195,7 @@ def _scan_tree(
             len(sel.corr_types),
             frozenset(node.ds.data_vars),
             detect_beam_band(node) if auto_beam else None,
-            dict(node.ds.attrs["data_groups"][data_group]),
+            dict(group),
         )
         ipi = tmjd.size if integrations_per_image in _WHOLE else integrations_per_image
         cpi = freqs.size if channels_per_image in _WHOLE else min(channels_per_image, freqs.size)
@@ -282,6 +288,7 @@ def plan_images(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
+    visibility_columns: tuple[str | None, ...] = (),
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -299,6 +306,7 @@ def plan_images(
         freq_max: Upper frequency bound in Hz, inclusive.
         auto_beam: Identify the receiver on each full spectral window and attach it to every work item.
         quack: Timestamps to discard at each scan edge before forming image regions.
+        visibility_columns: Input columns whose visibility dimensions must match the Stokes kernels.
 
     Returns:
         The HciPlan.
@@ -320,6 +328,7 @@ def plan_images(
         freq_max=freq_max,
         auto_beam=auto_beam,
         quack=quack,
+        visibility_columns=visibility_columns,
     )
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
@@ -555,6 +564,7 @@ def hci(
         freq_min = -np.inf
         freq_max = np.inf
 
+    dc1, dc2, operator = parse_data_column(data_column)
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
     plan = plan_ms(
@@ -571,11 +581,10 @@ def hci(
         freq_min=freq_min,
         freq_max=freq_max,
         auto_beam=beam_band == "AUTO",
+        visibility_columns=(dc1, dc2, model_column, dirty_column),
         quack=quack,
     )
     phases.lap("Plan")
-
-    dc1, dc2, operator = parse_data_column(data_column)
 
     # MSv2 column names -> the data group's MSv4 variables
     wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]

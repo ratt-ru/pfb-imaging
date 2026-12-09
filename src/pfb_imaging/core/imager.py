@@ -59,8 +59,10 @@ from pfb_imaging.utils.misc import (
     to_mjd_time,
 )
 from pfb_imaging.utils.msv4 import (
+    check_visibility_dims,
     get_engine,
     ignore_xarray_ms_warnings,
+    imaging_basis,
     load_detached,
     parse_data_column,
     resolve_ms_column,
@@ -843,6 +845,7 @@ def scan_ms(
     phase_dir,
     channels_per_image,
     columns=("FLAG",),
+    visibility_columns: tuple[str | None, ...] = (),
 ):
     """Read what set-up needs from the MSs: the extent of the data and the bands.
 
@@ -895,6 +898,8 @@ def scan_ms(
                     raise ValueError(
                         f"Column {column!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
                     )
+            imaging_basis(sel.corr_types)
+            check_visibility_dims(node.ds, (resolve_ms_column(name, group) for name in visibility_columns))
             if quack or sel.time_order is not None:
                 node = node.isel(time=sel.time_index())
             # chan0 indexes the *unsliced* node, which is also what the dispatch
@@ -1611,6 +1616,7 @@ def imager(
             freq_min=freq_min,
             freq_max=freq_max,
             columns=(dc1, dc2, model_column, flag_column, sigma_column or weight_column),
+            visibility_columns=(dc1, dc2, model_column),
             quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
