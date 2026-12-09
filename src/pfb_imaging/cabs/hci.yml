@@ -245,16 +245,6 @@ cabs:
         metadata:
           rich_help_panel: Imaging
           requires_extra: casacore
-      l2-reweight-dof:
-        info:
-          The degrees of freedom parameter for L2 reweighting.
-          The default (None) means no reweighting.
-          A sensible value for this parameter depends on the level of RFI in the data.
-          Small values result in aggressive reweighting.
-          This should be avoided if the model is still incomplete.
-        dtype: Optional[float]
-        metadata:
-          rich_help_panel: Weighting
       eta:
         info:
           Value to add to Hessian to make it invertible.

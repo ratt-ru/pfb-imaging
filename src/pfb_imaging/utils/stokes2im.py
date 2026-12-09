@@ -70,7 +70,6 @@ class HciConfig:
     cg_tol: float
     cg_maxit: int
     psf_out: bool
-    l2_reweight_dof: int | None
     wgt_mode: str
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
@@ -396,24 +395,6 @@ def image_item(
 
     if model_vis is not None:
         data = ne.evaluate("(data - m) * k", local_dict={"data": data, "m": model_vis[None, :, :, 0], "k": mask[None]})
-
-    if cfg.l2_reweight_dof:
-        # TODO(#432): make consistent with the imager's L2 reweighting (D72): a
-        # complex Student-t (dof + 2) against the model's fit weights, no estimated
-        # scale and a factor relative to 1. This divides by one scale per Stokes instead.
-        dof = cfg.l2_reweight_dof
-        # data should contain residual_vis at this point
-        ressq = (data * data.conj()).real * mask[None]
-        wcount = mask.sum()
-        if wcount:
-            # one variance per Stokes: pooling them over a single-Stokes count overestimates it ns-fold
-            ovar = ressq.sum(axis=(1, 2), keepdims=True) / wcount  # use 67% quantile?
-            if not (ovar > 0).any():
-                raise ValueError("Residual visibilities are exactly zero. Cannot compute L2 reweighting.")
-            # a Stokes with an exactly zero residual (an unpolarised simulation's V) keeps its weights
-            safe = np.where(ovar > 0, ovar, 1.0)
-            weight = np.where(ovar > 0, (dof + 1) / (dof + ressq / safe) / safe, weight)
-        # with nothing unflagged the (all-masked) weights are left as they are
 
     n = np.sqrt(1 - x0**2 - y0**2)
     psf_vis = np.exp(

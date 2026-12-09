@@ -338,17 +338,6 @@ def hci(
             },
         ),
     ] = None,
-    l2_reweight_dof: Annotated[
-        float | None,
-        typer.Option(
-            help="The degrees of freedom parameter for L2 reweighting. "
-            "The default (None) means no reweighting. "
-            "A sensible value for this parameter depends on the level of RFI in the data. "
-            "Small values result in aggressive reweighting. "
-            "This should be avoided if the model is still incomplete.",
-            rich_help_panel="Weighting",
-        ),
-    ] = None,
     eta: Annotated[
         float,
         typer.Option(
@@ -609,7 +598,6 @@ def hci(
         psf_relative_size=psf_relative_size,
         robustness=robustness,
         target=target,
-        l2_reweight_dof=l2_reweight_dof,
         eta=eta,
         psf_out=psf_out,
         weight_grid_out=weight_grid_out,
