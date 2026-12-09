@@ -364,7 +364,8 @@ def hci(
     weight_grid_out: Annotated[
         bool,
         typer.Option(
-            help="Not supported by hci and refused. The cube scaffold has no weight_grid.",
+            help="Write the Briggs weight factors on the padded uv grid. "
+            "Requires --robustness and adds a padded image per Stokes, band and time.",
             rich_help_panel="Output",
         ),
     ] = False,
@@ -492,7 +493,7 @@ def hci(
         typer.Option(
             parser=parse_list_str,
             help="Write these variables to fits. "
-            "Options are 'cube', 'dirty', 'cube_mean', 'psf' and 'beam_weight'. "
+            "Options are 'cube', 'dirty', 'cube_mean', 'psf', 'beam_weight' and 'weight_grid'. "
             "Variables are written per band.",
             rich_help_panel="Output",
         ),

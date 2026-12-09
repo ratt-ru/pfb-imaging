@@ -1,5 +1,6 @@
 """CubeWriterImpl: one write per slab, fill kept for missing images, hci's reductions."""
 
+import logging
 import pstats
 import random
 from collections import Counter
@@ -7,15 +8,16 @@ from collections import Counter
 import numpy as np
 import pytest
 import xarray as xr
+from astropy.io import fits
 from numpy.testing import assert_allclose
 
 from pfb_imaging.utils.hci_actors import CubeWriterImpl
-from pfb_imaging.utils.hci_common import build_scaffold
+from pfb_imaging.utils.hci_common import build_scaffold, write_fits_vars
 
 NY = NX = 16
 
 
-def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128, dirty_out=False):
+def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128, dirty_out=False, weight_grid_shape=None):
     ds, _ = build_scaffold(
         5.0e9 + 8.0 * np.arange(ntime),
         1e9 + 1e7 * np.arange(nband),
@@ -33,6 +35,7 @@ def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128, d
         images_per_chunk=ipc,
         obs_label=None,
         dirty_out=dirty_out,
+        weight_grid_shape=weight_grid_shape,
     )
     path = str(tmp_path / "cube.zarr")
     ds.to_zarr(path, mode="w", compute=False)
@@ -280,3 +283,29 @@ def test_multiband_shuffled_with_missing_zero_weight_and_flagged_images(tmp_path
     den = sum(weight[k] ** 2 for k in kept)
     assert_allclose(ds.psf2.values[0], num / den, rtol=1e-6)
     assert_allclose(ds.channel_width.values, [1e6, 2e6, 3e6])
+
+
+def test_padded_grid_slab_and_fits_share_the_folded_uv_axes(tmp_path):
+    shape = (24, 36)
+    store = _store(tmp_path, ntime=3, nband=2, ipc=2, spatial_chunk=8, weight_grid_shape=shape)
+    w = CubeWriterImpl(store, {(1, 0): 1, (1, 1): 1}, 2, np.ones(2), 10.0)
+    image = np.arange(np.prod(shape), dtype=np.float32).reshape(1, *shape)
+    for t in (2, 0):
+        r = _result(t, 1, 1.0)
+        r["weight_grid"] = image + t
+        w.add(r)
+    w.finalise()
+    ds = xr.open_zarr(store)
+    assert ds.weight_grid.dims == ("STOKES", "FREQ", "TIME", "Y_PAD", "X_PAD")
+    assert np.isnan(ds.weight_grid[0, 0]).all()
+    np.testing.assert_array_equal(ds.weight_grid[0, 1, 2], image[0] + 2)
+    assert np.isnan(ds.weight_grid[0, 1, 1]).all()
+    write_fits_vars(store, ["weight_grid", "cube"], tmp_path, 2, logging.getLogger(__name__))
+    data, hdr = fits.getdata(tmp_path / "weight_grid.band0001.fits", header=True)
+    np.testing.assert_array_equal(data, ds.weight_grid[:, 1])
+    assert (hdr["CTYPE1"], hdr["CTYPE2"], hdr["BTYPE"]) == ("UU", "VV", "Briggs weight factor")
+    for axis, coord in ((1, ds.X_PAD), (2, ds.Y_PAD)):
+        assert hdr[f"CDELT{axis}"] == pytest.approx(1 / (coord.size * np.deg2rad(1e-3)))
+        pixels = np.arange(coord.size) + 1
+        assert_allclose(coord, hdr[f"CRVAL{axis}"] + (pixels - hdr[f"CRPIX{axis}"]) * hdr[f"CDELT{axis}"])
+    assert fits.getheader(tmp_path / "cube.band0001.fits")["CTYPE1"] == "RA---SIN"

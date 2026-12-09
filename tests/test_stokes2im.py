@@ -7,9 +7,11 @@ import numpy as np
 import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
+from scipy.constants import c as lightspeed
 
 from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
+from pfb_imaging.utils.hci_common import padded_axis_size
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
 
@@ -85,6 +87,7 @@ def test_image_item_fully_flagged_returns_zero_weight(node):
     assert not out["nonzero"][0]
     assert out["cube"].shape == (1, 128, 128) and out["cube"].dtype == np.float32
     assert np.all(out["cube"] == 0)
+    assert "weight_grid" not in out
     # a zero-weight image stores NaN beam parameters, as the retired dask hci did
     for key in ("psf_maj", "psf_min", "psf_pa"):
         assert out[key].shape == (1,) and np.isnan(out[key]).all()
@@ -225,3 +228,29 @@ def test_dirty_column_shares_the_psf_and_keeps_the_unsubtracted_data(node, monke
     calls.clear()
     aliased = image_item(inp, replace(cfg, dirty_column=cfg.dc1), None, 128, 128)
     assert aliased["dirty"] is aliased["cube"] and len(calls) == 4
+
+
+@pytest.mark.parametrize("robustness", [-2.0, 0.0])
+def test_weight_grid_tracks_the_applied_briggs_factor_on_a_rectangular_grid(node, robustness):
+    tree, _ = node
+    cfg = _cfg(nx=64, ny=96, min_padding=1.55, robustness=robustness, weight_grid_out=True)
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, 1)}, cfg)
+    # One measured cross-correlation in an asymmetric cell of the folded grid.
+    baseline = np.flatnonzero(inp.ant1 != inp.ant2)[0]
+    inp.flag[:] = True
+    inp.flag[:, baseline] = False
+    inp.weight[:] = 2
+    inp.uvw[:] = 0
+    nx_pad, ny_pad = (padded_axis_size(size, cfg.min_padding) for size in (cfg.nx, cfg.ny))
+    wavelength = lightspeed / inp.freq[0]
+    inp.uvw[:, baseline, 0] = 4.2 * wavelength / (nx_pad * cfg.cell_rad)
+    inp.uvw[:, baseline, 1] = 2.7 * wavelength / (ny_pad * cfg.cell_rad)
+    natural = image_item(inp, replace(cfg, robustness=None, weight_grid_out=False), None, 128, 128)
+    robust = image_item(inp, cfg, None, 128, 128)
+    assert natural["weight"][0] > 0
+    grid = robust["weight_grid"]
+    assert grid.shape == (1, ny_pad, nx_pad) and grid.dtype == np.float32
+    v, u = ny_pad // 2 + 2, nx_pad // 2 - 5
+    assert grid[0, v, u] == pytest.approx(robust["weight"][0] / natural["weight"][0], rel=1e-5)
+    assert 0 < grid[0, v, u] < 1
+    assert grid[0, 0, 0] == (0 if robustness == -2 else 1)

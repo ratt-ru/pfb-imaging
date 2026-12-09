@@ -11,6 +11,7 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
 from astropy.wcs import WCS
+from ducc0.fft import good_size
 from meerkat_beams.utils import BeamWizard
 
 from pfb_imaging import pfb_version
@@ -236,6 +237,14 @@ def image_centre_deg(
     return out_ra_deg, out_dec_deg
 
 
+def padded_axis_size(size: int, min_padding: float) -> int:
+    """Return the even FFT-friendly size of an HCI weighting grid axis."""
+    padded = good_size(int(min_padding * size))
+    while padded % 2:
+        padded = good_size(padded + 1)
+    return padded
+
+
 def build_scaffold(
     out_times: np.ndarray,
     out_freqs: np.ndarray,
@@ -253,6 +262,7 @@ def build_scaffold(
     images_per_chunk: int = 16,
     obs_label: str | None = None,
     dirty_out: bool = False,
+    weight_grid_shape: tuple[int, int] | None = None,
 ) -> tuple[xr.Dataset, dict]:
     """Lazy scaffold of the hci output cube and its attrs (no I/O).
 
@@ -271,6 +281,7 @@ def build_scaffold(
         images_per_chunk: TIME chunk.
         obs_label: Optional OBSLABEL header card.
         dirty_out: Add a per-image dirty cube.
+        weight_grid_shape: Optional padded (ny, nx) grid of Briggs weight factors.
 
     Returns:
         (dataset, attrs). The dataset is dask-backed and empty; the caller writes it
@@ -281,6 +292,7 @@ def build_scaffold(
     n_freqs = out_freqs.size
 
     # guard against chunk sizes larger than the image (or PSF) size
+    grid_chunks = (1, 1, images_per_chunk, spatial_chunk, spatial_chunk)
     psf_chunk = int(min(spatial_chunk, nx_psf, ny_psf))
     spatial_chunk = int(min(spatial_chunk, nx, ny))
 
@@ -442,6 +454,33 @@ def build_scaffold(
             da.empty((n_stokes, ny_psf, nx_psf), chunks=(1, psf_chunk, psf_chunk), dtype=np.float32),
         )
 
+    if weight_grid_shape is not None:
+        ny_pad, nx_pad = weight_grid_shape
+        grid_hdr = dict(hdr)
+        for key in ("RADESYS", "EQUINOX", "LONPOLE", "LATPOLE"):
+            grid_hdr.pop(key, None)
+        grid_hdr.update(BTYPE="Briggs weight factor", BUNIT="1")
+        for axis, dim, size, name in ((1, "X_PAD", nx_pad, "UU"), (2, "Y_PAD", ny_pad, "VV")):
+            spacing = 1.0 / (size * np.deg2rad(cell_deg))
+            # The kernel floors signed, folded uv coordinates into cells. Label their centres.
+            coords = (np.arange(size) - size // 2 + 0.5) * spacing
+            dummy_ds.coords[dim] = (dim, coords, {"units": "wavelengths", "long_name": f"Folded {name[0]} cell centre"})
+            grid_hdr.update(
+                {
+                    f"CTYPE{axis}": name,
+                    f"NAXIS{axis}": size,
+                    f"CUNIT{axis}": "",
+                    f"CRVAL{axis}": 0.0,
+                    f"CRPIX{axis}": size // 2 + 0.5,
+                    f"CDELT{axis}": spacing,
+                }
+            )
+        dummy_ds["weight_grid"] = (
+            ("STOKES", "FREQ", "TIME", "Y_PAD", "X_PAD"),
+            da.empty((n_stokes, n_freqs, n_times, ny_pad, nx_pad), chunks=grid_chunks, dtype=np.float32),
+            {"fits_header": list(grid_hdr.items())},
+        )
+
     return dummy_ds, attrs
 
 
@@ -475,7 +514,8 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                 # drop FITS axis 4 (FREQ) from the 5-axis header
                 band_shape = (n_stokes, n_time, ny, nx)
                 for f in range(n_freqs):
-                    band_hdr = make_fits_header(base_hdr, band_shape, stokes_params, drop_axes={4})
+                    var_hdr = dict(cds[var].attrs.get("fits_header", base_hdr))
+                    band_hdr = make_fits_header(var_hdr, band_shape, stokes_params, drop_axes={4})
 
                     filename = fits_output_folder / f"{var}.band{f:04d}.fits"
                     if Path(filename).exists():

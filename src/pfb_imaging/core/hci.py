@@ -22,13 +22,14 @@ from ducc0.misc import resize_thread_pool
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
-from pfb_imaging.utils.hci_actors import CubeWriterImpl, HciWorkerImpl
+from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
     default_phase_dir,
     hci_beam_band,
     hci_beam_wizard,
     image_centre_deg,
+    padded_axis_size,
     write_fits_vars,
     write_transient_spectra,
 )
@@ -493,11 +494,8 @@ def hci(
     log.log_options_dict(opts_dict, title="HCI options")
 
     # refusals before any I/O-heavy work
-    if weight_grid_out:
-        log.error_and_raise(
-            "--weight-grid-out is not supported by hci: the cube scaffold has no weight_grid",
-            NotImplementedError,
-        )
+    if weight_grid_out and robustness is None:
+        log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
         log.error_and_raise("Use the degrid app to populate a model column instead", NotImplementedError)
     if spatial_chunk < 1:
@@ -665,6 +663,9 @@ def hci(
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
         dirty_out=dirty_column is not None,
+        weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
+        if weight_grid_out
+        else None,
     )
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
@@ -676,9 +677,7 @@ def hci(
     chunk = scaffold.cube.encoding.get("chunks") or tuple(c[0] for c in scaffold.cube.chunks)
     log.info(f"Cube chunks = {dict(zip(scaffold.cube.dims, chunk))}: {np.prod(chunk) * 4 / 2**20:.1f} MiB uncompressed")
 
-    per_image = nx * ny * (1 + (beam_model is not None) + (dirty_column is not None)) + (
-        nx_psf * ny_psf if psf_out else 0
-    )
+    per_image = sum(np.prod(scaffold[v].shape[-2:]) for v in IMAGE_VARS if v in scaffold)
     est = max_simul_chunks * nband * images_per_chunk * per_image * nstokes * 4  # float32 slabs
     log.info(
         f"Writer holds up to {max_simul_chunks} time blocks of {images_per_chunk} images per band: "
@@ -698,6 +697,7 @@ def hci(
         operator=operator,
         model_column=resolve(model_column),
         dirty_column=resolve(dirty_column),
+        weight_grid_out=weight_grid_out,
         weight_column=resolve(weight_column),
         sigma_column=sigma_column,
         flag_column=resolve(flag_column),

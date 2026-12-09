@@ -269,8 +269,8 @@ cabs:
           rich_help_panel: Output
       weight-grid-out:
         info:
-          Not supported by hci and refused.
-          The cube scaffold has no weight_grid.
+          Write the Briggs weight factors on the padded uv grid.
+          Requires --robustness and adds a padded image per Stokes, band and time.
         dtype: bool
         default: false
         metadata:
@@ -392,7 +392,7 @@ cabs:
       fits-vars:
         info:
           Write these variables to fits.
-          Options are 'cube', 'dirty', 'cube_mean', 'psf' and 'beam_weight'.
+          Options are 'cube', 'dirty', 'cube_mean', 'psf', 'beam_weight' and 'weight_grid'.
           Variables are written per band.
         dtype: Optional[List[str]]
         metadata:

@@ -16,7 +16,6 @@ import numpy as np
 import xarray as xr
 from astropy import units
 from astropy.coordinates import SkyCoord
-from ducc0.fft import good_size
 from jax.scipy.sparse.linalg import cg
 from numba import set_num_threads
 from scipy.constants import c as lightspeed
@@ -24,7 +23,7 @@ from scipy.constants import c as lightspeed
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
 from pfb_imaging.utils.gains import load_node_gains
-from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source
+from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
@@ -74,6 +73,7 @@ class HciConfig:
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
     dirty_column: str | None = None
+    weight_grid_out: bool = False
 
 
 @dataclass
@@ -251,7 +251,7 @@ def image_item(
 
     Returns:
         Dict of numpy arrays in output dtypes: ``cube`` ``(nstokes, ny, nx)``,
-        Optional ``dirty``, ``psf``, and ``beam_weight`` images, per-Stokes
+        Optional ``dirty``, ``psf``, ``weight_grid`` and ``beam_weight`` images, per-Stokes
         ``weight``/``rms``/``nonzero``/``psf_maj``/``psf_min``/``psf_pa`` (degrees),
         and scalars ``orig_phase_dir_ra``/``orig_phase_dir_dec``/``time_mjd``/``freq_out``.
     """
@@ -475,16 +475,13 @@ def image_item(
 
     data = data.astype(complex_type)
     weight = weight.astype(real_type)
+    weight_grid = None
     if cfg.robustness is not None:
         # we need to compute the weights on the padded grid
         # but we don't have control over the optimal gridding
         # parameters so assume a minimum
-        nx_pad = good_size(int(cfg.min_padding * nx))
-        while nx_pad % 2:
-            nx_pad = good_size(nx_pad + 1)
-        ny_pad = good_size(int(cfg.min_padding * ny))
-        while ny_pad % 2:
-            ny_pad = good_size(ny_pad + 1)
+        nx_pad = padded_axis_size(nx, cfg.min_padding)
+        ny_pad = padded_axis_size(ny, cfg.min_padding)
         # TODO(#432): this density is the weight sums; the imager's default is the
         # counts of raw samples (D71), so the two differ at the same robustness
         counts = _compute_counts(
@@ -518,6 +515,14 @@ def image_item(
             usign=1.0 if flip_u else -1.0,
             vsign=1.0 if flip_v else -1.0,
         )
+
+        if cfg.weight_grid_out:
+            # counts_to_weights replaced the density with the actual Briggs divisor in place.
+            divisor = counts.swapaxes(-2, -1)
+            weight_grid = np.zeros(divisor.shape, dtype=np.float32)
+            np.divide(1.0, divisor, out=weight_grid, where=divisor > 0)
+            del divisor
+        del counts
 
     channels_per_bin = cfg.channels_per_bin
     if channels_per_bin in (0, None, -1):
@@ -643,6 +648,8 @@ def image_item(
     out = {"cube": residual.astype(np.float32)}
     if cfg.dirty_column is not None:
         out["dirty"] = dirty.astype(np.float32) if dirty_vis is not None else out["cube"]
+    if weight_grid is not None:
+        out["weight_grid"] = weight_grid
     if cfg.psf_out:
         out["psf"] = psf.astype(np.float32)
     out["weight"] = wsum.astype(np.float32)

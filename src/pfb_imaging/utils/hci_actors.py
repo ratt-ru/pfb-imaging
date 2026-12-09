@@ -22,7 +22,7 @@ from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
 # module scope so the Ray workers, which import this module to build the actors, filter too
 ignore_xarray_ms_warnings()
 
-_IMAGE_VARS = ("cube", "dirty", "beam_weight", "psf")
+IMAGE_VARS = ("cube", "dirty", "beam_weight", "psf", "weight_grid")
 _SCALAR_VARS = ("weight", "rms", "nonzero", "psf_maj", "psf_min", "psf_pa")
 _TIME_VARS = ("orig_phase_dir_ra", "orig_phase_dir_dec")
 
@@ -85,7 +85,7 @@ class CubeWriterImpl:
         self._ipc = images_per_chunk
         self._channel_width = np.asarray(channel_width)
         self._flag_excess_rms = flag_excess_rms
-        self._img_vars = [v for v in _IMAGE_VARS if v in self._root]
+        self._img_vars = [v for v in IMAGE_VARS if v in self._root]
         nstokes, nband, ntime = self._root["rms"].shape
         self._ntime = ntime
         self._scalars = {
