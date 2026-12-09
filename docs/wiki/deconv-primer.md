@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-07T21:15:00Z
-last_verified_commit: e4b0614
+timestamp: 2026-12-09T08:17:34Z
+last_verified_commit: e2f4b35
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -158,8 +158,8 @@ iterates as the driver-held path to rounding
 `w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). `init_reweighting` re-estimates the
 coefficient rms (`rms_comps`) **every major iteration**, matching legacy sara. The default `--coefficient-rms-per basis` uses **one
 value for every basis**: the std of the band-summed update's nonzero pixels, or
-`1.4826·MAD` of them under `--robust-rms` (`prox/l21.mad_rms`). A zero value falls back
-to 1.0. It used to be the std of each basis's coefficients, which needed an analysis of
+`1.4826·MAD` of them under `--robust-rms` (`prox/l21.mad_rms`). Both modes use the fallback rule below.
+It used to be the std of each basis's coefficients, which needed an analysis of
 the update. The bases are orthonormal, so each basis carries the image's energy and those
 stds agreed with the image's to ~1% (logged on 8748² MeerKAT runs to four digits); the
 image value replaced them. A MAD per basis would be wrong: the finest wavelet level holds
@@ -181,7 +181,10 @@ uses the dictionary’s packed slices to estimate one rms for each of the three 
 orientations at each level, one for the final approximation and one for `self`.
 A two-level dictionary with `self,db1,db2,db3` has 22 estimates. Both modes use the
 nonzero entries and select std or Gaussian-consistent MAD with `--robust-rms`. An
-unusable MAD falls back to the group's std, then to unity if needed. `--debug`
+unusable MAD (zero or nonfinite) falls back to the group's std. The scale is 1.0
+when the group has no nonzero samples, its nonzero samples are identical, or its
+std is zero or nonfinite. The standalone `IdentityPsi` supplies one group covering
+the image. Custom operators used in level mode must supply `coefficient_groups()`. `--debug`
 logs the group values on each estimate. Only the slices and scalars persist after
 analysis. The global λ schedule and the imager's visibility-domain L2 weights are
 independent of this option.
