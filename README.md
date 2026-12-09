@@ -275,7 +275,9 @@ High-cadence imaging preserves bright transient samples.
 
 With `pfb hci --dirty-column CORRECTED_DATA`, the `dirty` cube holds that column's images before model subtraction.
 It shares flags, calibration, beam, injection and PSF with the main `cube`.
-Use `--weight-grid-out` with `--robustness` to inspect the per-cell Briggs factors on the padded, folded uv grid.
+Use `--weight-grid-out` with `--robustness` to inspect the per-cell Briggs factors on the padded uv grid.
+Each sample is folded onto one half of the uv plane, so only that half is stored, and its cells are labelled with physical u and v in wavelengths.
+Cells that held no weighted sample are 0.
 Both `dirty` and `weight_grid` can be exported with `--fits-vars`.
 
 Weights are computed in `pfb imager` pass 2 and written to the `.dt` partitions; the dirty image, the PSF, and every subsequent forward/backward pass in `pfb deconv` grid with that same stored set.

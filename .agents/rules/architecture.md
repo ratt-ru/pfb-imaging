@@ -104,7 +104,7 @@ once to integer zarr regions -- no synchronizer, no `region="auto"` (D60). `--im
 Selection is by name (`--field-names`/`--spw-names`/`--scan-names`), as `degrid`. Behaviour
 changes from the dask hci: gain flags are honoured, `FLAG_ROW` is not (xarray-ms ignores it when
 `FLAG` exists; `docs/msv4_issues.md` issue 7), two partitions mapping to one output image raise,
-`--temp-dir` and `--check-ants` were removed. With `--robustness`, `--weight-grid-out` adds the padded uv grid to each writer slab. An old
+`--temp-dir` and `--check-ants` were removed. With `--robustness`, `--weight-grid-out` adds the occupied half of the padded uv grid to each writer slab. An old
 recipe therefore fails at parse time rather than silently doing something else.
 
 **`degrid`'s option contract is MSv4-native and is not the MSv2 command's.** Selection is by

@@ -23,7 +23,7 @@ from scipy.constants import c as lightspeed
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
 from pfb_imaging.utils.gains import load_node_gains
-from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
+from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size, weight_grid_signs
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
@@ -239,6 +239,25 @@ def read_item(
 
 
 IMAGE_SECTIONS = ("prep", "beam", "dirty", "psf", "post")
+
+
+def weight_grid_factors(divisor: np.ndarray, sampled: np.ndarray) -> np.ndarray:
+    """Applied Briggs factors on the occupied half of the padded grid.
+
+    Args:
+        divisor: ``(plane, u, v)`` Briggs divisor from ``counts_to_weights``.
+        sampled: ``(plane, u, v)`` cells that held a weighted sample.
+
+    Returns:
+        ``(plane, v, u)`` float32 factors ``1 / divisor`` on the ``v >= 0`` half
+        (``hci_common.weight_grid_axes``), and 0 where no sample was weighted.
+    """
+    half = divisor.shape[-1] // 2
+    divisor = divisor[..., half:].swapaxes(-2, -1)
+    applied = sampled[..., half:].swapaxes(-2, -1) & (divisor > 0)
+    factors = np.zeros(divisor.shape, dtype=np.float32)
+    np.divide(1.0, divisor, out=factors, where=applied)
+    return factors
 
 
 def image_item(
@@ -491,6 +510,7 @@ def image_item(
         # parameters so assume a minimum
         nx_pad = padded_axis_size(nx, cfg.min_padding)
         ny_pad = padded_axis_size(ny, cfg.min_padding)
+        usign, vsign = weight_grid_signs()
         # TODO(#432): this density is the weight sums; the imager's default is the
         # counts of raw samples (D71), so the two differ at the same robustness
         counts = _compute_counts(
@@ -503,9 +523,11 @@ def image_item(
             cell_rad,
             cell_rad,
             real_type,
-            usign=1.0 if flip_u else -1.0,
-            vsign=1.0 if flip_v else -1.0,
+            usign=usign,
+            vsign=vsign,
         )
+        # only cells holding a weighted sample have a Briggs factor that was applied
+        sampled = counts > 0 if cfg.weight_grid_out else None
 
         counts = filter_extreme_counts(counts, level=cfg.filter_counts_level)
         counts = box_sum_counts(counts, cfg.npix_super)
@@ -521,17 +543,14 @@ def image_item(
             cell_rad,
             cell_rad,
             cfg.robustness,
-            usign=1.0 if flip_u else -1.0,
-            vsign=1.0 if flip_v else -1.0,
+            usign=usign,
+            vsign=vsign,
         )
 
         if cfg.weight_grid_out:
-            # counts_to_weights replaced the density with the actual Briggs divisor in place.
-            divisor = counts.swapaxes(-2, -1)
-            weight_grid = np.zeros(divisor.shape, dtype=np.float32)
-            np.divide(1.0, divisor, out=weight_grid, where=divisor > 0)
-            del divisor
-        del counts
+            # counts_to_weights replaced the density with the actual Briggs divisor in place
+            weight_grid = weight_grid_factors(counts, sampled)
+        del counts, sampled
 
     channels_per_bin = cfg.channels_per_bin
     if channels_per_bin in (0, None, -1):

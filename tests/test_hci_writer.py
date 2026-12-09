@@ -319,8 +319,9 @@ def test_multiband_shuffled_with_missing_zero_weight_and_flagged_images(tmp_path
 
 
 def test_padded_grid_slab_and_fits_share_the_folded_uv_axes(tmp_path):
-    shape = (24, 36)
-    store = _store(tmp_path, ntime=3, nband=2, ipc=2, spatial_chunk=8, weight_grid_shape=shape)
+    padded = (24, 36)
+    shape = (padded[0] // 2, padded[1])  # folding fills one half of v
+    store = _store(tmp_path, ntime=3, nband=2, ipc=2, spatial_chunk=8, weight_grid_shape=padded)
     w = CubeWriterImpl(store, {(1, 0): 1, (1, 1): 1}, 2, np.ones(2), 10.0)
     image = np.arange(np.prod(shape), dtype=np.float32).reshape(1, *shape)
     for t in (2, 0):
@@ -329,7 +330,8 @@ def test_padded_grid_slab_and_fits_share_the_folded_uv_axes(tmp_path):
         w.add(r)
     w.finalise()
     ds = xr.open_zarr(store)
-    assert ds.weight_grid.dims == ("STOKES", "FREQ", "TIME", "Y_PAD", "X_PAD")
+    assert ds.weight_grid.dims == ("STOKES", "FREQ", "TIME", "V", "U")
+    assert ds.weight_grid.shape[-2:] == shape
     assert np.isnan(ds.weight_grid[0, 0]).all()
     np.testing.assert_array_equal(ds.weight_grid[0, 1, 2], image[0] + 2)
     assert np.isnan(ds.weight_grid[0, 1, 1]).all()
@@ -337,8 +339,11 @@ def test_padded_grid_slab_and_fits_share_the_folded_uv_axes(tmp_path):
     data, hdr = fits.getdata(tmp_path / "weight_grid.band0001.fits", header=True)
     np.testing.assert_array_equal(data, ds.weight_grid[:, 1])
     assert (hdr["CTYPE1"], hdr["CTYPE2"], hdr["BTYPE"]) == ("UU", "VV", "Briggs weight factor")
-    for axis, coord in ((1, ds.X_PAD), (2, ds.Y_PAD)):
-        assert hdr[f"CDELT{axis}"] == pytest.approx(1 / (coord.size * np.deg2rad(1e-3)))
+    for axis, coord, size in ((1, ds.U, padded[1]), (2, ds.V, padded[0])):
+        assert abs(hdr[f"CDELT{axis}"]) == pytest.approx(1 / (size * np.deg2rad(1e-3)))
         pixels = np.arange(coord.size) + 1
         assert_allclose(coord, hdr[f"CRVAL{axis}"] + (pixels - hdr[f"CRPIX{axis}"]) * hdr[f"CDELT{axis}"])
-    assert fits.getheader(tmp_path / "cube.band0001.fits")["CTYPE1"] == "RA---SIN"
+    image_hdr = fits.getheader(tmp_path / "cube.band0001.fits")
+    assert image_hdr["CTYPE1"] == "RA---SIN"
+    # u is conjugate to l, so it runs the same way as the image's RA axis
+    assert np.sign(hdr["CDELT1"]) == np.sign(image_hdr["CDELT1"])

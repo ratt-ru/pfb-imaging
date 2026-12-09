@@ -364,8 +364,8 @@ def hci(
     weight_grid_out: Annotated[
         bool,
         typer.Option(
-            help="Write the Briggs weight factors on the padded uv grid. "
-            "Requires --robustness and adds a padded image per Stokes, band and time.",
+            help="Write the applied Briggs weight factors on the occupied half of the padded uv grid. "
+            "Requires --robustness and adds half a padded image per Stokes, band and time.",
             rich_help_panel="Output",
         ),
     ] = False,

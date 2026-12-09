@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-09T16:36:51Z
-last_verified_commit: 2b96557
+timestamp: 2026-12-09T23:00:00Z
+last_verified_commit: d3c45c2
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2225,9 +2225,13 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Optional HCI products.** `--dirty-column` writes the unsubtracted column as `dirty` in
   the same pass (#414). A dirty-only nonfinite sample on the primary image’s usable baselines raises. The two cubes share their sample mask,
   imaging weights, PSF and beam correction. Only the main cube feeds RMS flagging and the mean.
-  `--weight-grid-out` with `--robustness` writes the reciprocal of the divisor used by
-  `counts_to_weights` on the padded folded uv grid (#360). The writer adds one float32 plane
-  per dirty image and one padded float32 plane per weight grid to its slab estimate.
+  `--weight-grid-out` with `--robustness` writes `1 / D`, the reciprocal of the divisor
+  `counts_to_weights` applied, on the padded uv grid (#360). It is 0 on cells that held no
+  weighted sample. At robustness -2 the factor is `1 / density`, so it scales inversely with the
+  weights. Folding fills only one half of v, so only that half (`ny_pad // 2` rows) is stored.
+  Its `(V, U)` coordinates label physical, folded u and v (image-and-beam-orientation.md §1).
+  The writer adds one float32 plane per dirty image and one half-padded plane per weight grid
+  to its slab estimate.
 - **Tests:** the legacy suite's shared-behaviour tests were ported onto the MSv4 command
   (transient injection and its astrometry, rephasing, `--target`, moving targets,
   channels-per-bin invariance, weighting modes, the FITS-header and beam units). The two

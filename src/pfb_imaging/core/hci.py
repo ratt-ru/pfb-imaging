@@ -664,7 +664,7 @@ def hci(
     # Any subset of IQUV is imaged, its planes in IQUV order. Say up front when
     # a requested FITS image cannot label them on its STOKES axis (IQV, IUV).
     if fits_vars and any(
-        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1].startswith("X")
+        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1] in ("X", "U")
         for var in fits_vars
         if var in scaffold.data_vars
     ):

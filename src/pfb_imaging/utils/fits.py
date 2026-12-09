@@ -112,21 +112,31 @@ def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs
     return hdr
 
 
-def hci_uv_header(base: fits.Header, nx: int, ny: int, cell_rad: float) -> dict:
-    """Give a padded HCI weight grid linear Fourier axes centred on its uv bins."""
+def hci_uv_header(base: fits.Header, u: np.ndarray, v: np.ndarray) -> dict:
+    """Header of a padded HCI weight grid: linear UU and VV axes through its cell centres.
+
+    Args:
+        base: Five-axis HCI reference header.
+        u: Cell centres along the grid's first FITS axis, in wavelengths (linear).
+        v: Cell centres along its second FITS axis, in wavelengths (linear).
+
+    Returns:
+        The header as a dict, with zero frequency at the reference pixel of each axis.
+    """
     header = dict(base)
     for key in ("RADESYS", "EQUINOX", "LONPOLE", "LATPOLE"):
         header.pop(key, None)
     header.update(BTYPE="Briggs weight factor", BUNIT="1")
-    for axis, name, size in ((1, "UU", nx), (2, "VV", ny)):
+    for axis, name, centres in ((1, "UU", u), (2, "VV", v)):
+        delta = float(centres[1] - centres[0])
         header.update(
             {
                 f"CTYPE{axis}": name,
-                f"NAXIS{axis}": size,
+                f"NAXIS{axis}": centres.size,
                 f"CUNIT{axis}": "",
                 f"CRVAL{axis}": 0.0,
-                f"CRPIX{axis}": size // 2 + 0.5,
-                f"CDELT{axis}": 1.0 / (size * cell_rad),
+                f"CRPIX{axis}": 1.0 - float(centres[0]) / delta,
+                f"CDELT{axis}": delta,
             }
         )
     return header

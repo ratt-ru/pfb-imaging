@@ -85,7 +85,8 @@ def test_hci_output_layout(ms_name, ms_meta, tmp_path):
     assert np.all(ds.channel_width.values > 0)
     assert ds.cube.encoding["chunks"] == (1, 1, 4, 64, 64)
     np.testing.assert_array_equal(ds.dirty.values, ds.cube.values)
-    assert ds.weight_grid.shape[-2:] == (128, 128) and np.isfinite(ds.weight_grid.values).all()
+    assert ds.weight_grid.dims == ("STOKES", "FREQ", "TIME", "V", "U")
+    assert ds.weight_grid.shape[-2:] == (64, 128) and np.isfinite(ds.weight_grid.values).all()
     assert ds.rms.encoding["chunks"] == (1, 1, 4)
     for v in ("cube_mean", "psf", "psf2", "flag", "weight", "nonzero", "channel_width"):
         assert v in ds
