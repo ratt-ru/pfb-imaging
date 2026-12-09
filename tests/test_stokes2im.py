@@ -243,22 +243,27 @@ def test_weight_grid_labels_each_sample_by_its_folded_uv(node, robustness):
     nx_pad, ny_pad = (padded_axis_size(size, cfg.min_padding) for size in (cfg.nx, cfg.ny))
     du, dv = 1 / (nx_pad * cfg.cell_rad), 1 / (ny_pad * cfg.cell_rad)
     # Positive v, negative v folded to (-u, -v), and the boundary at v=0.
-    baselines = np.flatnonzero(inp.ant1 != inp.ant2)[:3]
+    baselines = np.flatnonzero(inp.ant1 != inp.ant2)[:6]
     uv = np.array([[4.2 * du, 2.7 * dv], [-1.3 * du, -3.6 * dv], [6.25 * du, 0.0]])
     inp.flag[:] = True
     inp.flag[:, baselines] = False
     inp.weight[:] = 2
     inp.uvw[:] = 0
-    inp.uvw[:, baselines, :2] = uv * lightspeed / inp.freq[0]
+    # Pair each sample with a neighbour in the same cell. Splitting the zero-v
+    # pair across two rows would change its imaging weights even with export off.
+    inp.uvw[:, baselines, :2] = np.concatenate([uv, uv + [0, dv / 8]]) * lightspeed / inp.freq[0]
     natural = image_item(inp, replace(cfg, robustness=None, weight_grid_out=False), None, 128, 128)
     robust = image_item(inp, cfg, None, 128, 128)
+    without_export = image_item(inp, replace(cfg, weight_grid_out=False), None, 128, 128)
+    assert_allclose(without_export["weight"], robust["weight"], rtol=1e-6, atol=0)
+    assert_allclose(without_export["psf"], robust["psf"], rtol=1e-6, atol=1e-7)
     grid = robust["weight_grid"]
     v_axis, u_axis = weight_grid_axes(ny_pad, nx_pad, cfg.cell_rad)
     assert grid.shape == (1, ny_pad // 2, nx_pad) and grid.dtype == np.float32
     folded = np.where(uv[:, 1:] < 0, -uv, uv)
     expected = {(np.argmin(np.abs(v_axis - v)), np.argmin(np.abs(u_axis - u))) for u, v in folded}
     assert set(zip(*np.nonzero(grid[0]))) == expected
-    # equal densities give all three samples one factor: the ratio of the summed weights
+    # equal densities give all three cells one factor: the ratio of the summed weights
     for iv, iu in expected:
         assert grid[0, iv, iu] == pytest.approx(robust["weight"][0] / natural["weight"][0], rel=1e-5)
         assert 0 < grid[0, iv, iu] < 1
@@ -271,11 +276,14 @@ def test_super_uniform_grid_reports_natural_weight_for_nonpositive_divisors() ->
     freq = np.array([lightspeed])
     natural = np.array([1e20, 1.0, 0.5])[None, :, None]
     mask = np.ones((3, 1), dtype=np.uint8)
-    density = _compute_counts(uvw, freq, mask, natural, 10, 10, 0.1, 0.1, np.float64, vsign=1.0)
+    density = _compute_counts(uvw, freq, mask, natural, 10, 10, 0.1, 0.1, np.float64, vsign=1.0, packed_v=True)
     divisor = box_sum_counts(density, npix_super=1)
-    # The sliding sum loses the small weights beside the strong sample.
-    assert divisor[0, 4, 6] == 0 and divisor[0, 7, 6] < 0
-    applied = counts_to_weights(divisor, uvw, freq, natural.copy(), mask, 10, 10, 0.1, 0.1, -2.0, vsign=1.0)
+    # Model the cancellation at the two faint cells explicitly: different box-sum
+    # implementations can round differently. The comparison is to the applied weights.
+    divisor[0, [4, 7], 6] = [0.0, -0.5]
+    applied = counts_to_weights(
+        divisor, uvw, freq, natural.copy(), mask, 10, 10, 0.1, 0.1, -2.0, vsign=1.0, packed_v=True
+    )
     np.testing.assert_array_equal(applied[0, 1:], natural[0, 1:])
 
     grid = weight_grid_factors(divisor, density > 0)

@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-09T23:00:00Z
-last_verified_commit: d3c45c2
+timestamp: 2026-12-09T22:01:15Z
+last_verified_commit: 8c77ae1
 ---
 
 # Image and beam orientation conventions (hci)
@@ -43,7 +43,8 @@ coordinates undo the signs: a sample at `(u, v)` lands in the cell labelled
 `(u, v)` or `(-u, -v)`. Only the folded half is stored (`ny_pad // 2` rows).
 Before this was pinned, the labels used `+u` and mirrored the grid in u. FITS uses
 linear `UU` and `VV` axes, and `UU`'s `CDELT1` is negative like the image's.
-The nearest-cell kernel floors its coordinates, which puts zero on a bin edge.
+HCI bins folded v relative to the exact origin in grid cells. On its even padded grid,
+`v = 0` falls in the first stored row for both the density scatter and the weight lookup.
 Pinned by `tests/test_stokes2im.py::test_weight_grid_labels_each_sample_by_its_folded_uv`.
 
 ## 2. Measured ground truth for the wgridder image

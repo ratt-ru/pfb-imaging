@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-09T23:00:00Z
-last_verified_commit: d3c45c2
+timestamp: 2026-12-09T22:01:15Z
+last_verified_commit: 8c77ae1
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2230,10 +2230,11 @@ update it (and this page's `last_verified_commit`) in the same session.
   nonfinite, so the residual's mask covers it. The two cubes share their sample mask, imaging
   weights, PSF, beam correction and BEAMS table. Only the main
   cube feeds RMS flagging and the mean. `--weight-grid-out` with `--robustness` writes
-  `1 / D`, the reciprocal of the divisor `counts_to_weights` applied, on the padded uv grid
-  (#360). It is 0 on cells that held no weighted sample. At robustness -2 the factor is
-  `1 / density`, so it scales inversely with the weights. Folding fills only one half of v,
-  so only that half (`ny_pad // 2` rows) is stored. Its `(V, U)` coordinates label physical,
+  the factor applied by `counts_to_weights` on the padded uv grid (#360). Sampled cells
+  carry `1 / D` for a positive Briggs divisor, or 1 when a nonpositive divisor leaves the
+  natural weight intact. Empty cells carry 0. At robustness -2, a positive divisor is the density.
+  Folding fills only one half of v, so only that half (`ny_pad // 2` rows) is stored.
+  Its `(V, U)` coordinates label physical,
   folded u and v (image-and-beam-orientation.md §1). The writer adds one float32 plane per
   dirty image and one half-padded plane per weight grid to its slab estimate.
 - **Tests:** the legacy suite's shared-behaviour tests were ported onto the MSv4 command
