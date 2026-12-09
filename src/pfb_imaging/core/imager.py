@@ -60,6 +60,7 @@ from pfb_imaging.utils.misc import (
 )
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
+    baseline_dimension,
     get_engine,
     ignore_xarray_ms_warnings,
     imaging_basis,
@@ -1919,6 +1920,7 @@ def imager(
         ):
             scan_name = np.unique(node.ds.scan_name.load().values).item()
             group = node.ds.attrs["data_groups"][data_group]
+            baseline_dim = baseline_dimension(node.ds)
             vis1 = resolve_ms_column(dc1, group)
             vis2 = resolve_ms_column(dc2, group)
             model_var = resolve_ms_column(model_column, group)
@@ -1959,7 +1961,7 @@ def imager(
                     parents.add(f"band{bandid:04d}_time{timeid:04d}")
 
                     for bg, bl_idx in node_masks.items():
-                        subdt_bg = subdt if bl_idx is None else subdt.isel(baseline_id=bl_idx)
+                        subdt_bg = subdt if bl_idx is None else subdt.isel({baseline_dim: bl_idx})
                         # lazy: nbytes comes from shapes and dtypes, nothing is read
                         p1_vars = needed_variables(subdt_bg.ds, vis1, vis2, sigma_column, weights, flags, model_var)
                         sizes = subdt_bg.ds.sizes
@@ -1975,7 +1977,7 @@ def imager(
                             accum_itemsize,
                             ncorr=ncorr_out,
                             gain_cells=gain_cells,
-                            nvis=sizes["time"] * sizes["baseline_id"] * sizes["frequency"],
+                            nvis=sizes["time"] * sizes[baseline_dim] * sizes["frequency"],
                             itemsize=itemsize,
                         )
                         p1_tasks.append(

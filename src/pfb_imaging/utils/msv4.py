@@ -146,6 +146,14 @@ def imaging_basis(correlations: Iterable[str]) -> str:
     raise ValueError(f"Unsupported correlations {corr}; expected XX,XY,YX,YY / XX,YY or RR,RL,LR,LL / RR,LL")
 
 
+def baseline_dimension(ds: xr.Dataset) -> str:
+    """Name of the shared baseline axis of the two MSv4 antenna coordinates."""
+    dims = ds.variables["baseline_antenna1_name"].dims
+    if len(dims) != 1 or ds.variables["baseline_antenna2_name"].dims != dims:
+        raise ValueError("Baseline antenna coordinates must share a single dimension")
+    return dims[0]
+
+
 @dataclass(frozen=True)
 class VisibilityColumns:
     """Input expression and optional correlation-frame columns for one imaging run."""
@@ -173,7 +181,7 @@ class VisibilityColumns:
         if group is not None:
             names = tuple(resolve_ms_column(name, group) for name in names)
             self._check_subtraction(names[1], names[2])
-        expected = ("time", "baseline_id", "frequency", "polarization")
+        expected = ("time", baseline_dimension(ds), "frequency", "polarization")
         for name in names:
             if name is not None and name in ds.data_vars and (dims := ds.variables[name].dims) != expected:
                 raise ValueError(f"Visibility column {name!r} has dimensions {dims}; expected {expected}")

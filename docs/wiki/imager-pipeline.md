@@ -155,7 +155,8 @@ broadcast over channels and correlations. A row flagged only through the hidden 
 The imager records the selected flag column in its scratch. Rebuild a pre-#419 scratch
 once to establish that identity.
 
-Visibility inputs use `(time, baseline_id, frequency, polarization)`. The calibrated Stokes
+Visibility inputs use time, the shared dimension of the two baseline antenna coordinates,
+frequency and polarization, in that order. The calibrated Stokes
 kernels require XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands.
 The planners check the dimension names and correlation labels before loading visibilities
 or replacing an output. The same checks guard direct worker calls.

@@ -129,6 +129,8 @@ def test_shuffled_ms_keeps_transient_in_its_chronological_plane(tmp_path, node):
         if start == 0:
             data[3:5] = 1
         ds["VISIBILITY"] = (ds.VISIBILITY.dims, data)
+        if start == 0:
+            ds = ds.rename({"baseline_id": "baseline"})
         ms = xr.DataTree()
         ms["vis"] = ds.isel(time=[4, 0, 7, 3, 2, 5, 1, 6])
         for key in ("antenna_xds", ds.attrs["data_groups"]["base"]["field_and_source"].split("/")[-1]):
