@@ -354,6 +354,13 @@ def hci(
             rich_help_panel="Imaging",
         ),
     ] = 1e-05,
+    output_format: Annotated[
+        Literal["legacy", "xradio"],
+        typer.Option(
+            help="Store the cube in the legacy HCI layout or the XRadio 0.0.2 image layout.",
+            rich_help_panel="Output",
+        ),
+    ] = "legacy",
     psf_out: Annotated[
         bool,
         typer.Option(
@@ -609,6 +616,7 @@ def hci(
         robustness=robustness,
         target=target,
         eta=eta,
+        output_format=output_format,
         psf_out=psf_out,
         weight_grid_out=weight_grid_out,
         natural_grad=natural_grad,

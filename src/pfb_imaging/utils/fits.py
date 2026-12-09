@@ -9,6 +9,7 @@ from astropy.time import Time
 from astropy.wcs import WCS
 
 from pfb_imaging import pfb_version
+from pfb_imaging.utils.hci_xradio import NATIVE_DIMS
 from pfb_imaging.utils.misc import to_unix_time
 
 # FITS axis keywords that must be removed/renumbered when changing dimensionality
@@ -184,6 +185,28 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
     return fits.Header(ordered)
 
 
+def _hci_fits_view(ds: xr.Dataset) -> tuple[xr.Dataset, dict]:
+    """Present either stored HCI layout lazily in the exporter's (Stokes, band, time, Y, X) order."""
+    if ds.attrs.get("type") != "image_dataset":
+        return ds, dict(ds.attrs["fits_header"])
+    csi = ds.attrs["coordinate_system_info"]
+    ra, dec = np.rad2deg(csi["reference_direction"]["data"])
+    hdr = hci_fits_header(
+        ds.time.values,
+        ds.frequency.values,
+        ra,
+        dec,
+        ds.polarization.values,
+        ds.sizes["l"],
+        ds.sizes["m"],
+        np.rad2deg(ds.m.values[1] - ds.m.values[0]),
+        ds.attrs["breifast"].get("obs_label"),
+    )
+    ds = ds.rename({new: old for old, new in NATIVE_DIMS.items() if new in ds.dims})
+    ds = ds.transpose("STOKES", "FREQ", "TIME", "Y", "X", "Y_PSF", "X_PSF", ..., missing_dims="ignore")
+    return ds, dict(hdr)
+
+
 def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, images_per_chunk: int, log) -> None:
     """Stream the requested cube variables to per-band FITS files.
 
@@ -195,10 +218,8 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
         log: Logger.
     """
     # reopen with chunking aligned to zarr layout for efficient streaming
-    cds = xr.open_zarr(store, chunks={"TIME": images_per_chunk})
+    cds, base_hdr = _hci_fits_view(xr.open_zarr(store, chunks={}))
     stokes_params = list(cds.coords["STOKES"].values)
-    # reconstruct the base header from stored attrs
-    base_hdr = dict(cds.attrs["fits_header"])
     for var in fits_vars:
         match var:
             case "cube" | "dirty" | "psf" | "beam_weight" | "weight_grid":

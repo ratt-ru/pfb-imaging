@@ -33,6 +33,7 @@ from pfb_imaging.utils.hci_common import (
     padded_axis_size,
     write_transient_spectra,
 )
+from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
@@ -403,6 +404,7 @@ def hci(
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
     dirty_column: str | None = None,
+    output_format: str = "legacy",
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -494,6 +496,8 @@ def hci(
     log.log_options_dict(opts_dict, title="HCI options")
 
     # refusals before any I/O-heavy work
+    if output_format not in ("legacy", "xradio"):
+        log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
     if weight_grid_out and robustness is None:
         log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
@@ -667,6 +671,8 @@ def hci(
         if weight_grid_out
         else None,
     )
+    if output_format == "xradio":
+        scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
     nband = plan.out_freqs.size
