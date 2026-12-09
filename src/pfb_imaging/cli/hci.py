@@ -529,8 +529,8 @@ def hci(
         typer.Option(
             parser=parse_list_str,
             help="Write these variables to fits. "
-            "Options are 'cube', 'dirty', 'cube_mean', 'psf', 'beam_weight' and 'weight_grid'. "
-            "Variables are written per band.",
+            "Options are 'cube', 'dirty', 'cube_mean', 'psf', 'psf2', 'beam_weight' and 'weight_grid'. "
+            "Time cubes are written per band.",
             rich_help_panel="Output",
         ),
     ] = None,

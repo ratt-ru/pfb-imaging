@@ -23,7 +23,7 @@ from rarg_python_patterns.multiton import Multiton
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
-from pfb_imaging.utils.fits import write_fits_vars
+from pfb_imaging.utils.fits import fits_stokes_axis, write_fits_vars
 from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
@@ -675,11 +675,6 @@ def hci(
             wizard.check_freqs(bounds)
             auto_wizards[band] = Multiton(hci_beam_wizard, band)
             del wizard
-    # every refusal is behind us: only now may an existing cube go
-    if fds_fs.exists(fds_url):
-        log.info(f"Overwriting {output_dataset}")
-        fds_fs.rm(fds_url, recursive=True)
-    fds_fs.makedirs(fds_url, exist_ok=True)
 
     log.info("Creating scaffold for stacked cube")
     scaffold, _ = build_scaffold(
@@ -703,8 +698,24 @@ def hci(
         if weight_grid_out
         else None,
     )
+    # Only FITS images need linearly spaced Stokes codes. Scalar diagnostics
+    # and the explicit polarization coordinates in Zarr retain any subset.
+    if fits_vars and any(
+        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1].startswith("X")
+        for var in fits_vars
+        if var in scaffold.data_vars
+    ):
+        fits_stokes_axis(scaffold.STOKES.values)
+
     if output_format == "xradio":
         scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
+
+    # every refusal is behind us: only now may an existing cube go
+    if fds_fs.exists(fds_url):
+        log.info(f"Overwriting {output_dataset}")
+        fds_fs.rm(fds_url, recursive=True)
+    fds_fs.makedirs(fds_url, exist_ok=True)
+
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
     nband = plan.out_freqs.size
