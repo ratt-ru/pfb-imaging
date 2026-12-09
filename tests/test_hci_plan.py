@@ -8,7 +8,7 @@ import xarray as xr
 
 from pfb_imaging.core.hci import _assemble_plan, _scan_ms, plan_images, plan_ms
 from pfb_imaging.utils.misc import to_mjd_time
-from pfb_imaging.utils.msv4 import get_engine
+from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 
 
 @pytest.fixture
@@ -48,6 +48,34 @@ def test_integrations_and_channels_per_image(dts):
     # sorted by (block, band, time)
     keys = [(it.block, it.band_index, it.time_index) for it in plan.items]
     assert keys == sorted(keys)
+
+
+def test_quack_trims_once_before_chunking(dts):
+    node = _node(dts)
+    times = node.ds.time.values
+    opts = dict(integrations_per_image=7, channels_per_image=-1, images_per_chunk=2)
+    plan = plan_images(dts, quack=3, **opts)
+    regions = [item.time for item in plan.items]
+    assert regions == [slice(i, min(i + 7, times.size - 3)) for i in range(3, times.size - 3, 7)]
+    np.testing.assert_array_equal(plan.all_times, to_mjd_time(times[3:-3]))
+    np.testing.assert_array_equal(plan.out_times, [to_mjd_time(times[r]).mean() for r in regions])
+    with pytest.raises(ValueError, match="matched no data"):
+        plan_images(dts, quack=(times.size + 1) // 2, **opts)
+    with pytest.raises(ValueError, match="--quack"):
+        plan_images(dts, quack=-1, **opts)
+
+
+def test_quack_shared_scan_partitions(dts):
+    node = _node(dts)
+    # A second SPW covers only the middle of the same scan.
+    dts[0]["middle"] = node.isel(time=slice(2, -2))
+    middle = dts[0]["middle"]
+    middle.ds.frequency.attrs = {**middle.ds.frequency.attrs, "spectral_window_name": "middle-only"}
+    q = {s.path: (s.time0, s.ntime) for s in select_vis_nodes(dts[0], quack=1)}
+    assert q[node.path] == (1, node.ds.sizes["time"] - 2)
+    assert q["/middle"] == (0, node.ds.sizes["time"] - 4)
+    (middle_only,) = select_vis_nodes(dts[0], quack=1, spw_names=["middle-only"])
+    assert (middle_only.time0, middle_only.ntime) == q["/middle"]
 
 
 def test_whole_scan_is_one_image(dts):

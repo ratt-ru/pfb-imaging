@@ -16,16 +16,14 @@ from meerkat_beams.cache import bds_path, input_zarr_path
 from meerkat_beams.utils import BeamWizard
 from numpy.testing import assert_allclose
 
+from pfb_imaging.utils.fits import FITS_AXIS_KEYWORDS, STOKES_FITS_INDEX, make_fits_header
 from pfb_imaging.utils.hci_common import (
-    FITS_AXIS_KEYWORDS,
-    STOKES_FITS_INDEX,
     beam_for_band,
     beam_gain_for_source,
     build_scaffold,
     default_phase_dir,
     hci_beam_band,
     hci_beam_wizard,
-    make_fits_header,
 )
 from pfb_imaging.utils.misc import radec_barycentre
 
@@ -249,6 +247,7 @@ def test_make_fits_header_drop_freq_axis():
     "stokes,expected_crval,expected_cdelt",
     [
         (["I"], 1, 1),
+        (["I", "V"], 1, 3),
         (["Q", "U"], 2, 1),
         (["I", "Q", "U", "V"], 1, 1),
     ],
@@ -474,3 +473,8 @@ def test_injection_gain_follows_the_snapshot_pointing(l_band_wizard):
         pointing_centre=SkyCoord(moved[0] * units.rad, moved[1] * units.rad),
     ).T
     assert_allclose(off_axis, want)
+
+
+def test_fits_refuses_nonuniform_stokes_labels():
+    with pytest.raises(ValueError, match="linear FITS axis"):
+        make_fits_header(_make_base_fits_header(), (3, 1, 64, 64), ["I", "U", "V"], drop_axes={3})

@@ -15,6 +15,7 @@ import zarr
 from numba import njit
 from rarg_python_patterns.multiton import Multiton
 
+from pfb_imaging.utils.hci_xradio import WRITER_ORDER
 from pfb_imaging.utils.memprof import ActorCapture, SectionClock, cpu_seconds, task_memory
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
@@ -22,7 +23,7 @@ from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
 # module scope so the Ray workers, which import this module to build the actors, filter too
 ignore_xarray_ms_warnings()
 
-_IMAGE_VARS = ("cube", "beam_weight", "psf")
+IMAGE_VARS = ("cube", "dirty", "beam_weight", "psf", "weight_grid")
 _SCALAR_VARS = ("weight", "rms", "nonzero", "psf_maj", "psf_min", "psf_pa")
 _TIME_VARS = ("orig_phase_dir_ra", "orig_phase_dir_dec")
 
@@ -47,6 +48,45 @@ def _accumulate(acc, w, img, square):  # pragma: no cover - numba
                     acc[c, i, j] += v * v
                 else:
                     acc[c, i, j] += v
+
+
+class _WriterArray:
+    """Access a zarr variable in the writer's (Stokes, band, time, Y, X) order.
+
+    Only the XRadio format permutes axes. Slices and orthogonal selections
+    address disjoint stored chunks exactly as in the legacy format.
+    """
+
+    def __init__(self, arr: zarr.Array, native: bool) -> None:
+        self.arr = arr
+        self.dtype = arr.dtype
+        self.fill_value = arr.fill_value
+        dims = (arr.attrs.get("_ARRAY_DIMENSIONS") or arr.metadata.dimension_names) if native else ()
+        self.axes = tuple(dims.index(d) for d in WRITER_ORDER if d in dims)
+        self.shape = tuple(arr.shape[i] for i in self.axes) if native else arr.shape
+        self.chunks = tuple(arr.chunks[i] for i in self.axes) if native else arr.chunks
+
+    def _selection(self, key: tuple) -> tuple[tuple, tuple]:
+        """Stored selection and the surviving axes in writer order after integer indexing."""
+        key = key + (slice(None),) * (len(self.axes) - len(key))
+        stored = [slice(None)] * len(key)
+        for axis, sel in zip(self.axes, key):
+            stored[axis] = sel
+        retained = [i for i, sel in enumerate(stored) if not isinstance(sel, (int, np.integer))]
+        return tuple(stored), tuple(retained.index(i) for i in self.axes if i in retained)
+
+    def __setitem__(self, key: slice | tuple, values: np.ndarray) -> None:
+        if not self.axes:
+            self.arr[key] = values
+            return
+        selection, axes = self._selection(key if isinstance(key, tuple) else (key,))
+        self.arr[selection] = values.transpose(np.argsort(axes))
+
+    def read(self, key: tuple) -> np.ndarray:
+        if not self.axes:
+            return self.arr.oindex[key]
+        selection, axes = self._selection(key)
+        return self.arr.oindex[selection].transpose(axes)
 
 
 class CubeWriterImpl:
@@ -80,12 +120,15 @@ class CubeWriterImpl:
             flag_excess_rms: Rms flagging threshold as a multiple of the band median.
             write_threads: Threads that encode and write a slab's chunks concurrently.
         """
-        self._root = zarr.open_group(store, mode="r+")
+        root = zarr.open_group(store, mode="r+")
+        native = root.attrs.get("type") == "image_dataset"
+        names = (*IMAGE_VARS, *_SCALAR_VARS, *_TIME_VARS, "cube_mean", "psf2", "flag", "channel_width")
+        self._root = {v: _WriterArray(root[v], native) for v in names if v in root}
         self._expected = dict(expected)
         self._ipc = images_per_chunk
         self._channel_width = np.asarray(channel_width)
         self._flag_excess_rms = flag_excess_rms
-        self._img_vars = [v for v in _IMAGE_VARS if v in self._root]
+        self._img_vars = [v for v in IMAGE_VARS if v in self._root]
         nstokes, nband, ntime = self._root["rms"].shape
         self._ntime = ntime
         self._scalars = {
@@ -226,7 +269,7 @@ class CubeWriterImpl:
 
         def strip(y0: int) -> None:
             ysl = slice(y0, y0 + ychunk)
-            out[:, ysl] = arr.oindex[c, b, times, ysl]
+            out[:, ysl] = arr.read((c, b, times, ysl))
 
         for f in [self._pool.submit(strip, y0) for y0 in range(0, arr.shape[-2], ychunk)]:
             f.result()
@@ -315,7 +358,7 @@ class HciWorkerImpl:
         ny_psf: PSF size in y.
         data_group: MSv4 data group.
         gain_specs: One gain term (or None) per MS.
-        beam_model: A BeamWizard or None.
+        beam_model: A BeamWizard, a receiver-keyed map of Multiton recipes for automatic selection, or None.
     """
 
     def __init__(

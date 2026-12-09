@@ -1,6 +1,7 @@
 """Tree-aware FITS export from the imager .dt DataTree (casacore-free)."""
 
 import numpy as np
+import pytest
 import xarray as xr
 from astropy.io import fits as afits
 
@@ -161,3 +162,18 @@ def test_dt2fits_psfpars_var_defaults_to_native(tmp_path):
     cell_deg = np.rad2deg(1.0e-6)
     np.testing.assert_allclose(hdr["BMAJ1"], 2.0 * cell_deg, rtol=1e-5)
     np.testing.assert_allclose(hdr["BMAJ2"], 3.0 * cell_deg, rtol=1e-5)
+
+
+@pytest.mark.parametrize("labels,expected_step", [("V", 1), ("IV", 3), ("QU", 1)])
+def test_export_labels_each_stokes_plane(tmp_path, labels, expected_step):
+    store = str(tmp_path / "stokes.dt")
+    ref = _band_node(0, 1e9, 1)
+    node = xr.concat([ref.assign_coords(corr=[label]) for label in labels], dim="corr")
+    node.to_zarr(store, group="band0000_time0000")
+    out = str(tmp_path / "img")
+    dt2fits(store, "DIRTY", out)
+    for suffix in ("", "_mfs"):
+        header = afits.getheader(f"{out}_dirty_time0{suffix}.fits")
+        assert header["NAXIS4"] == len(labels)
+        assert header["CRVAL4"] == "IQUV".index(labels[0]) + 1
+        assert header["CDELT4"] == expected_step

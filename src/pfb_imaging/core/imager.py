@@ -66,7 +66,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, briggs_floor, write_group_counts
+from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, UVSelection, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
 
@@ -75,7 +75,7 @@ log = pfb_logging.get_logger("IMAGER")
 
 
 def _partition_fits(
-    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam
+    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam, stokes=None
 ):
     """Write one partition's sanity-check FITS (dirty [+residual] [+psf] [+beam]).
 
@@ -103,6 +103,7 @@ def _partition_fits(
             l0=meta.get("l0", 0.0),
             m0=meta.get("m0", 0.0),
             ncorr=ncorr,
+            stokes=stokes,
         )
 
     # the group suffix is conditional: with grouping off there is one partition
@@ -697,6 +698,7 @@ def _grid_image_body(
                 cell_rad,
                 do_psf=do_psf,
                 do_beam=part_fits_beam,
+                stokes=corr,
             )
 
         dirty_sum += prod["DIRTY"]
@@ -834,6 +836,7 @@ def scan_ms(
     freq_min,
     freq_max,
     check_telescope,
+    quack: int = 0,
     phase_dir,
     channels_per_image,
 ):
@@ -879,8 +882,12 @@ def scan_ms(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
+            chronological=True,
         ):
             node = dt[sel.path]
+            if quack or sel.time_order is not None:
+                node = node.isel(time=sel.time_index())
             if vis_col is None:
                 vis_col = node.ds.attrs["data_groups"][data_group]["correlated_data"]
             if wgt_col is None:
@@ -1308,6 +1315,10 @@ def imager(
     fits_cubes: bool = True,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
 ):
     """
     Initialise Stokes data products for imaging
@@ -1330,6 +1341,7 @@ def imager(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/imager_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
 
     # One core budget and one memory budget, shared out afresh by each pass
     # (utils/memplan, D68). Locally they size the cluster; on an existing
@@ -1502,6 +1514,10 @@ def imager(
     # the counts grid, compared below once the record's data extent is known.
     inputs = pass1_inputs(
         ms=ms,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
+        quack=quack or None,  # missing in older scratch records with no trimming
         # selection is by membership, so the order names are given in is irrelevant
         field_names=None if field_names is None else sorted(field_names),
         spw_names=None if spw_names is None else sorted(spw_names),
@@ -1610,6 +1626,7 @@ def imager(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
@@ -1962,6 +1979,7 @@ def imager(
                                     sigma_column=sigma_column,
                                     weight_column=weight_column,
                                     product=product,
+                                    uv_selection=uv_selection,
                                     chan_average=chan_average,
                                     bda_decorr=bda_decorr,
                                     max_field_of_view=max_field_of_view,

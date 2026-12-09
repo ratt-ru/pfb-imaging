@@ -182,6 +182,7 @@ def test_hci_mixed_spw_plans_and_workers_route_the_selected_channels(mixed_beam_
     p = plan_ms(
         [mixed_beam_ms],
         auto_beam=True,
+        quack=1,
         freq_min=1.2e9,
         freq_max=2.2e9,
         integrations_per_image=-1,
@@ -208,6 +209,32 @@ def test_hci_mixed_spw_plans_and_workers_route_the_selected_channels(mixed_beam_
         w.close()
     for band, freqs in expected.items():
         np.testing.assert_array_equal(np.sort(observed[band]), np.sort(freqs))
+
+
+def test_auto_beam_uses_full_spw_for_chronological_quacked_views(mixed_beam_ms):
+    import xarray as xr
+
+    from pfb_imaging.core.hci import plan_images
+    from pfb_imaging.utils.misc import to_mjd_time
+    from pfb_imaging.utils.msv4 import get_engine
+
+    with xr.open_datatree(mixed_beam_ms, **get_engine(mixed_beam_ms)) as root:
+        # The two receiver windows share a scan with an unordered time axis.
+        tree = root.isel(time=[4, 0, 7, 3, 2, 5, 1, 6])
+        options = dict(auto_beam=True, quack=1, integrations_per_image=2, channels_per_image=-1, images_per_chunk=2)
+        plan = plan_images([tree], **options)
+        assert {item.beam_band for item in plan.items} == {"L", "S0"}
+        for item in plan.items:
+            node = tree[item.node_path]
+            expected_times = np.sort(node.time.values)[1:-1].reshape(-1, 2)
+            np.testing.assert_array_equal(node.time.values[item.time], expected_times[item.time_index])
+            assert plan.out_times[item.time_index] == to_mjd_time(expected_times[item.time_index]).mean()
+            assert item.beam_band == ("S0" if node.frequency.values[0] > 1.75e9 else "L")
+
+        # This single channel lies in the UHF/L overlap. The original window extends to 1.7 GHz.
+        overlap = plan_images([tree], freq_min=0.99e9, freq_max=1.01e9, **options)
+        assert {item.beam_band for item in overlap.items} == {"L"}
+        np.testing.assert_allclose(overlap.out_freqs, [1e9], rtol=1e-14)
 
 
 def test_degrid_mixed_spw_preflights_only_its_beams_evaluation_frequencies(
@@ -252,9 +279,9 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
     checked = {}
 
     class Wizard(_CubeOnly):
-        def __init__(self, band, **kwargs):
+        def __init__(self, band, group=None, **kwargs):
             super().__init__(6)
-            self.band = band
+            self.band = (band, group)
 
         def check_freqs(self, freq):
             checked[self.band] = np.asarray(freq)
@@ -269,11 +296,32 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
             [mixed_beam_ms],
             str(tmp_path / "out"),
             beam_model="auto",
+            quack=1,
             freq_range="1.2e9:2.2e9",
             field_of_view=1.0,
             keep_ray_alive=True,
         )
-    np.testing.assert_array_equal(checked["L"], np.array([1200, 1700]) * 1e6)
-    np.testing.assert_array_equal(checked["S0"], np.array([1800, 2200]) * 1e6)
+    np.testing.assert_array_equal(checked[("L", None)], np.array([1200, 1700]) * 1e6)
+    np.testing.assert_array_equal(checked[("S0", None)], np.array([1800, 2200]) * 1e6)
     assert imager_mod.pass1_inputs(beam_model="AUTO") == imager_mod.pass1_inputs(beam_model="auto")
     assert imager_mod.pass1_inputs(beam_model="L") != imager_mod.pass1_inputs(beam_model="auto")
+
+    # Group products exist only in L. The narrow selection reaches the wizard
+    # through the chronologically trimmed node and preserves all three groups.
+    checked.clear()
+    monkeypatch.setattr(imager_mod, "resolve_group_beam_cache", lambda band, groups: None)
+    with pytest.raises(RuntimeError, match="stop before pass one"):
+        imager_mod.imager(
+            [mixed_beam_ms],
+            str(tmp_path / "grouped"),
+            beam_model="auto",
+            baseline_groups=True,
+            antenna_groups="vla-0*,vla-[12]*",
+            freq_range="0.99e9:1.01e9",
+            quack=1,
+            field_of_view=1.0,
+            keep_ray_alive=True,
+        )
+    assert set(checked) == {("L", "MM"), ("L", "MPM"), ("L", "MPMP")}
+    for frequencies in checked.values():
+        np.testing.assert_allclose(frequencies, [1e9], rtol=1e-14)
