@@ -278,6 +278,12 @@ It shares flags, calibration, beam, injection and PSF with the main `cube`.
 Use `--weight-grid-out` with `--robustness` to inspect the per-cell Briggs factors on the padded, folded uv grid.
 Both `dirty` and `weight_grid` can be exported with `--fits-vars`.
 
+`pfb hci --output-format xradio` writes the cube in XRadio 0.0.2 order
+`(time, frequency, polarization, l, m)`, directly readable by breifast.
+The default is `--output-format legacy`. For strict XRadio sky-image validation with a PSF,
+use `--psf-relative-size 1` and leave `--weight-grid-out` off. Cropped PSFs and padded
+UV grids retain their own axes and are reported as extensions by the 0.0.2 validator.
+
 Weights are computed in `pfb imager` pass 2 and written to the `.dt` partitions; the dirty image, the PSF, and every subsequent forward/backward pass in `pfb deconv` grid with that same stored set.
 The pass-1 `.scratch` cache is retained on disk for future reuse, but re-running `pfb imager` currently requires `--overwrite` (which deletes and regenerates it), redoing the MS ingestion each time.
 

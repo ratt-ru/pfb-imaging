@@ -99,7 +99,8 @@ rationale ledger: `docs/wiki/design-decisions.md`.
 `HciWorker` actor per worker reads
 and images one image per call, prefetching the next on a thread, so visibilities never enter the
 object store; a single `CubeWriter` actor assembles `(band, time-block)` slabs and writes each
-once to integer zarr regions -- no synchronizer, no `region="auto"` (D60). `--images-per-chunk`
+once to integer zarr regions -- no synchronizer, no `region="auto"` (D60). The default legacy
+layout and opt-in XRadio layout share this writer. Keep axis conversion at its storage boundary (D61). `--images-per-chunk`
 (default 128) is the TIME chunk and `--spatial-chunk` (default 128) the Y/X chunk; `--max-simul-chunks` (default 2) bounds writer memory.
 Selection is by name (`--field-names`/`--spw-names`/`--scan-names`), as `degrid`. Behaviour
 changes from the dask hci: gain flags are honoured, `FLAG_ROW` is not (xarray-ms ignores it when
