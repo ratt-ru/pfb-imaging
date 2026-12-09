@@ -145,7 +145,8 @@ class SelectedNode:
         nchan: Number of selected channels.
         chan_width: Absolute channel width in Hz, from the `frequency` coord's `channel_width` attr.
         ntime: Number of selected timestamps.
-        time0: First selected index on the full time axis.
+        time0: First selected index when the region is contiguous.
+        time_order: Full-node indices in chronological order for a permuted axis.
         field_name: The node's single field name.
         spw_name: The node's spectral window name.
         scan_name: The node's single scan name.
@@ -167,6 +168,15 @@ class SelectedNode:
     corr_types: tuple[str, ...]
     freq: np.ndarray
     time0: int = 0
+    time_order: np.ndarray | None = None
+
+    def time_index(self, start: int = 0, stop: int | None = None) -> slice | np.ndarray:
+        """Map a chronological block to its original node rows, using slices on ordered data."""
+        if stop is None:
+            stop = self.ntime
+        if self.time_order is not None:
+            return self.time_order[start:stop]
+        return slice(self.time0 + start, self.time0 + stop)
 
 
 def select_vis_nodes(
@@ -179,6 +189,7 @@ def select_vis_nodes(
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
     quack: int = 0,
+    chronological: bool = False,
 ) -> list[SelectedNode]:
     """Enumerate the visibility nodes of an MSv4 DataTree that pass selection.
 
@@ -195,6 +206,7 @@ def select_vis_nodes(
         freq_min: Lower frequency bound in Hz, inclusive.
         freq_max: Upper frequency bound in Hz, inclusive.
         quack: Number of distinct timestamps to discard at each end of a scan.
+        chronological: Plan time blocks in increasing timestamp order (imaging).
 
     Returns:
         One `SelectedNode` per surviving node, in tree order.
@@ -251,32 +263,52 @@ def select_vis_nodes(
                 freq=full_freqs[chan0 : int(keep[-1]) + 1],
             )
         )
-    if not quack:
+    if not quack and not chronological:
         return out
 
     # SPWs/fields in a scan can have different time coverage. Trim the scan's
     # distinct integrations once, then intersect that interval with each node.
-    by_scan: dict[str, list[np.ndarray]] = {sel.scan_name: [] for sel in out}
-    for node in dt.subtree:
-        if node.attrs.get("type") in VISIBILITY_XDS_TYPES:
-            name = str(np.unique(node.ds.scan_name.values).item())
-            if name in by_scan:
-                by_scan[name].append(node.ds.time.values)
     bounds = {}
-    for name, axes in by_scan.items():
-        times = np.unique(np.concatenate(axes))
-        if times.size > 2 * quack:
-            bounds[name] = (times[quack], times[-quack - 1])
-    trimmed = []
+    if quack:
+        by_scan: dict[str, list[np.ndarray]] = {sel.scan_name: [] for sel in out}
+        for node in dt.subtree:
+            if node.attrs.get("type") in VISIBILITY_XDS_TYPES:
+                name = str(np.unique(node.ds.scan_name.values).item())
+                if name in by_scan:
+                    by_scan[name].append(node.ds.time.values)
+        for name, axes in by_scan.items():
+            times = np.unique(np.concatenate(axes))
+            if not np.isfinite(times).all():
+                raise ValueError(f"Scan {name} has non-finite timestamps")
+            if times.size > 2 * quack:
+                bounds[name] = (times[quack], times[-quack - 1])
+
+    selected = []
     for sel in out:
-        if sel.scan_name in bounds:
-            times = dt[sel.path].time.values
+        if quack and sel.scan_name not in bounds:
+            continue
+        times = dt[sel.path].time.values
+        if not np.isfinite(times).all():
+            raise ValueError(f"{sel.path} has non-finite timestamps")
+        order = None
+        if not np.all(times[1:] > times[:-1]):
+            order = np.argsort(times, kind="stable")
+            times = times[order]
+            if np.any(times[1:] == times[:-1]):
+                raise ValueError(f"{sel.path} has duplicate timestamps")
+        if order is None and not quack:
+            selected.append(sel)
+            continue
+        first, stop = 0, times.size
+        if quack:
             lo, hi = bounds[sel.scan_name]
             first = int(np.searchsorted(times, lo))
             stop = int(np.searchsorted(times, hi, side="right"))
-            if first < stop:
-                trimmed.append(replace(sel, time0=first, ntime=stop - first))
-    return trimmed
+        if first < stop:
+            selected.append(
+                replace(sel, time0=first, ntime=stop - first, time_order=None if order is None else order[first:stop])
+            )
+    return selected
 
 
 def load_detached(ds: xr.Dataset) -> xr.Dataset:

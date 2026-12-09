@@ -56,14 +56,14 @@ class WorkItem:
 
     ms_index: int
     node_path: str
-    time: slice  # full-node indices
+    time: slice | np.ndarray  # full-node indices in chronological order
     frequency: slice  # full-node indices (already offset by SelectedNode.chan0)
     time_index: int  # into the output TIME axis
     band_index: int  # into the output FREQ axis
     block: int  # time_index // images_per_chunk
 
     @property
-    def region(self) -> dict[str, slice]:
+    def region(self) -> dict[str, slice | np.ndarray]:
         return {"time": self.time, "frequency": self.frequency}
 
 
@@ -150,9 +150,10 @@ def _scan_tree(
         freq_min=freq_min,
         freq_max=freq_max,
         quack=quack,
+        chronological=True,
     ):
         node = dt[sel.path]
-        ds = node.ds.isel(time=slice(sel.time0, sel.time0 + sel.ntime)) if quack else node.ds
+        ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
         tmjd = to_mjd_time(ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
         uvw = ds.UVW.values  # coordinates only; never a blanket node load
@@ -184,7 +185,7 @@ def _scan_tree(
                     (
                         ims,
                         sel.path,
-                        slice(sel.time0 + t0, sel.time0 + t1),
+                        sel.time_index(t0, t1),
                         slice(sel.chan0 + f0, sel.chan0 + f1),
                         float(np.mean(tmjd[t0:t1])),
                         float(np.mean(freqs[f0:f1])),

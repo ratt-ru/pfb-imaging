@@ -102,7 +102,7 @@ class ItemData:
 
 def read_item(
     node: xr.DataTree,
-    region: Mapping[str, slice],
+    region: Mapping[str, slice | np.ndarray],
     cfg: HciConfig,
     data_group: str = "base",
     gain_spec: str | None = None,

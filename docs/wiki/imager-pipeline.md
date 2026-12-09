@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-09T16:25:00Z
-last_verified_commit: 280c435
+timestamp: 2026-12-09T16:46:00Z
+last_verified_commit: 5a34bef
 ---
 
 # MSv4 DataTree imager pipeline
@@ -367,7 +367,11 @@ selects through `select_vis_nodes` (name-based selection, the frequency window
 and `chan0`, so the two front ends cannot drift; commit `08a5697`) and adds its
 own imaging geometry, channel widths and rephasing barycentre on top. Both imaging commands
 apply `--quack N` to the distinct timestamps of each selected scan before dividing it into
-image regions. A scan with at most 2N timestamps drops out. The imager's
+image regions. A scan with at most 2N timestamps drops out. Both planners group integrations
+in chronological order (#212). Ordered MSv4 nodes keep contiguous time slices. Permuted nodes
+carry the original indices of each chronological block through to the visibility and gain reads.
+For an existing imager scratch made from an unordered MS before #212, use `--rebuild-scratch`
+once to regenerate its time bins. The imager's
 transfer tangent-point check (D52) uses `wrapped_angle_diff`.
 
 `degrid` also shares the baseline-group machinery in `utils/baselines.py`

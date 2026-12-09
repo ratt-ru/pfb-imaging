@@ -9,9 +9,11 @@ import xarray as xr
 from numpy.testing import assert_allclose
 from scipy.constants import c as lightspeed
 
-from pfb_imaging.core.hci import plan_images
+from pfb_imaging.core.hci import plan_images, plan_ms
+from pfb_imaging.core.imager import scan_ms
 from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
+from pfb_imaging.utils.misc import to_mjd_time
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
 from pfb_imaging.utils.weighting import UVSelection
@@ -61,6 +63,58 @@ def node(ms_name):
     dt = xr.open_datatree(ms_name, **get_engine(ms_name))
     sel = select_vis_nodes(dt)[0]
     return dt[sel.path], sel
+
+
+def test_shuffled_ms_keeps_transient_in_its_chronological_plane(tmp_path, node):
+    # Two native MSv4s handed to the driver in reverse time order. Both have
+    # scrambled rows. In the earlier scan a pulse occupies one two-integration bin.
+    tree, _ = node
+    paths = []
+    times = tree.time.values[:16]
+    cfg = _cfg(robustness=None)
+    for start in (8, 0):
+        ds = tree.to_dataset()[["VISIBILITY", "UVW", "FLAG", "WEIGHT"]].isel(time=slice(start, start + 8))
+        data = np.zeros(ds.VISIBILITY.shape, dtype=np.complex64)
+        if start == 0:
+            data[3:5] = 1
+        ds["VISIBILITY"] = (ds.VISIBILITY.dims, data)
+        ms = xr.DataTree()
+        ms["vis"] = ds.isel(time=[4, 0, 7, 3, 2, 5, 1, 6])
+        for key in ("antenna_xds", ds.attrs["data_groups"]["base"]["field_and_source"].split("/")[-1]):
+            ms["vis"][key] = tree[key].to_dataset(inherit=False)
+        path = tmp_path / f"{start}.zarr"
+        ms.to_zarr(path, mode="w", zarr_format=2)
+        paths.append(str(path))
+
+    plan = plan_ms(paths, quack=1, integrations_per_image=2, channels_per_image=-1, images_per_chunk=2)
+    expected = np.concatenate([times[1:7], times[9:15]]).reshape(-1, 2)
+    np.testing.assert_array_equal(plan.out_times, to_mjd_time(expected).mean(axis=1))
+    for item in plan.items:
+        with xr.open_datatree(paths[item.ms_index], **get_engine(paths[item.ms_index])) as root:
+            inp = read_item(root[item.node_path], item.region, cfg)
+        np.testing.assert_array_equal(inp.time_mjd, to_mjd_time(expected[item.time_index]))
+        image = image_item(inp, cfg, None, 128, 128)
+        assert image["cube"][0, 64, 64] == pytest.approx(float(item.time_index == 1), abs=2e-5)
+
+    _, selected, *_ = scan_ms(
+        paths,
+        partition_columns=None,
+        data_group="base",
+        field_names=None,
+        spw_names=None,
+        scan_names=None,
+        freq_min=0,
+        freq_max=np.inf,
+        check_telescope=False,
+        phase_dir=None,
+        channels_per_image=-1,
+        quack=1,
+    )
+    for ims, node, _, selected_times, _, _ in selected:
+        start = 8 if ims == 0 else 0
+        np.testing.assert_array_equal(selected_times, times[start + 1 : start + 7])
+        expected_pulse = (selected_times >= times[3]) & (selected_times <= times[4])
+        np.testing.assert_array_equal(node.isel(time=slice(1, 5)).VISIBILITY.values[:, 0, 0, 0], expected_pulse[1:5])
 
 
 def test_read_item_shapes_and_dtypes(node):

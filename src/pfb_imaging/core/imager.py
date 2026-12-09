@@ -875,10 +875,11 @@ def scan_ms(
             freq_min=freq_min,
             freq_max=freq_max,
             quack=quack,
+            chronological=True,
         ):
             node = dt[sel.path]
-            if quack:
-                node = node.isel(time=slice(sel.time0, sel.time0 + sel.ntime))
+            if quack or sel.time_order is not None:
+                node = node.isel(time=sel.time_index())
             if vis_col is None:
                 vis_col = node.ds.attrs["data_groups"][data_group]["correlated_data"]
             if wgt_col is None:
