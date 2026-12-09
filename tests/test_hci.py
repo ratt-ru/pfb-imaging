@@ -270,6 +270,20 @@ def test_hci_refusals_before_ray(ms_name, tmp_path, monkeypatch, over, err, matc
         hci_core([ms_name], str(tmp_path / "x.zarr"), **{**COMMON, **over})
 
 
+@pytest.mark.parametrize("var", ["psf", "psf2"])
+def test_hci_warns_for_uneven_stokes_in_psf_only_fits(ms_name, tmp_path, monkeypatch, var):
+    """The warning belongs in the driver log before writing the output cube."""
+
+    def stop_at_write(*args, **kwargs):
+        raise RuntimeError("reached scaffold write")
+
+    monkeypatch.setattr(xr.Dataset, "to_zarr", stop_at_write)
+    with pytest.raises(RuntimeError, match="reached scaffold write"):
+        hci_core([ms_name], str(tmp_path / "x.zarr"), fits_vars=[var], **(COMMON | {"product": "IQV", "nworkers": 1}))
+    (logfile,) = (tmp_path / "pfb_logs").glob("hci_*.log")
+    assert logfile.read_text().count("FITS viewers will show the planes as I,Q,U") == 1
+
+
 def test_hci_overwrite_keeps_the_cube_when_validation_fails(ms_name, tmp_path):
     """A typo with --overwrite must not cost the previous cube."""
     out = tmp_path / "x.zarr"
