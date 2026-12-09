@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import ray
 import xarray as xr
+import zarr
 from astropy.io import fits
 from astropy.time import Time
 from astropy.wcs import WCS
@@ -245,28 +246,69 @@ def _image_beams(cds, f):
     return [cds[v].isel(FREQ=f).values.T for v in ("psf_maj", "psf_min", "psf_pa")]
 
 
-def _mean_beams(cds, images_per_chunk, cell_deg):
+def _fit_mean_psf(psf: zarr.Array, stokes: int, band: int, weight: np.ndarray, cell_deg: float) -> np.ndarray:
+    """Fit one Stokes/band mean PSF, reading each contributing native chunk once.
+
+    Args:
+        psf: Stored PSF array in (Stokes, band, time, Y, X) order.
+        stokes: Stokes plane index.
+        band: Frequency band index.
+        weight: Per-integration weights, with excluded integrations set to zero.
+        cell_deg: Pixel size in degrees.
+
+    Returns:
+        Major and minor FWHM in degrees and position angle in radians, all NaN for an empty plane.
+    """
+    total = weight.sum()
+    if total == 0:
+        return np.full(3, np.nan)
+
+    ntime, ny, nx = psf.shape[-3:]
+    nt_chunk, ny_chunk, nx_chunk = psf.chunks[-3:]
+    mean = np.zeros((ny, nx), dtype=np.float64)
+    for t in range(0, ntime, nt_chunk):
+        times = slice(t, min(t + nt_chunk, ntime))
+        w = weight[times]
+        use = w > 0
+        if not use.any():
+            continue
+        if not use.all():
+            # Unreceived images can contain NaN fill. Select contributing times before multiplying.
+            times = t + np.flatnonzero(use)
+            w = w[use]
+        for y in range(0, ny, ny_chunk):
+            ys = slice(y, y + ny_chunk)
+            for x in range(0, nx, nx_chunk):
+                xs = slice(x, x + nx_chunk)
+                mean[ys, xs] += np.einsum("t,tyx->yx", w, psf.oindex[stokes, band, times, ys, xs])
+    mean /= total
+    return fitcleanbeam(mean[None], level=0.5, pixsize=cell_deg, yx_order=True)[0]
+
+
+def _mean_beams(cds: xr.Dataset, store: str, cell_deg: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Beams of ``cube_mean`` as ``(nband, nstokes)`` arrays in degrees.
 
     ``cube_mean`` is the weight-averaged cube over the unflagged images, so its
     PSF is the same average of their PSFs. With stored PSFs, fit that PSF
     exactly as each image's PSF is fitted. Without them, use the same weighted
     average of the per-image beam parameters (see :func:`_mean_beam_params`).
+
+    Args:
+        cds: Open HCI cube dataset with per-integration flags and weights.
+        store: Zarr store backing the dataset.
+        cell_deg: Pixel size in degrees.
+
+    Returns:
+        Major FWHM, minor FWHM, and position angle in degrees, each shaped (band, Stokes).
     """
-    weight = np.where(cds.flag.values, 0.0, cds.weight.values.astype(np.float64))  # (STOKES, FREQ, TIME)
+    weight = cds.weight.values.astype(np.float64)  # (STOKES, FREQ, TIME)
+    weight[np.asarray(cds.flag.values, dtype=bool) | ~(weight > 0)] = 0
     if "psf" not in cds:
         return _mean_beam_params(cds, weight)
-    psf = cds.psf.data  # (STOKES, FREQ, TIME, Y_PSF, X_PSF)
-    nstokes, nband, ntime, ny, nx = psf.shape
-    mean = np.zeros((nstokes, nband, ny, nx))
-    for t in range(0, ntime, images_per_chunk):
-        tend = min(t + images_per_chunk, ntime)
-        mean += np.einsum("sft,sftyx->sfyx", weight[:, :, t:tend], psf[:, :, t:tend].compute())
-    wsum = weight.sum(axis=2)
-    np.divide(mean, wsum[..., None, None], out=mean, where=wsum[..., None, None] > 0)
-    pars = np.asarray(fitcleanbeam(mean.reshape(-1, ny, nx), level=0.5, pixsize=cell_deg, yx_order=True))
-    pars = pars.reshape(nstokes, nband, 3)
-    pars[wsum == 0] = np.nan
+    psf = zarr.open_group(store, mode="r")["psf"]
+    pars = np.empty((*weight.shape[:2], 3))
+    for s, b in np.ndindex(weight.shape[:2]):
+        pars[s, b] = _fit_mean_psf(psf, s, b, weight[s, b], cell_deg)
     return pars[..., 0].T, pars[..., 1].T, np.rad2deg(pars[..., 2]).T
 
 
@@ -287,7 +329,7 @@ def _mean_beam_params(cds, weight):
     wsum = w.sum(axis=2)
 
     def wmean(x):
-        num = np.where(w > 0, w * x, 0.0).sum(axis=2)
+        num = np.multiply(w, x, out=np.zeros_like(w), where=w > 0).sum(axis=2)
         return np.divide(num, wsum, out=np.full_like(wsum, np.nan), where=wsum > 0)
 
     two_pa = np.deg2rad(2 * bpa)
@@ -348,8 +390,7 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                     for s in range(n_stokes):
                         for t in range(0, n_time, images_per_chunk):
                             tend = min(t + images_per_chunk, n_time)
-                            chunk = cube[s, f, t:tend, :, :].compute()
-                            shdu.write(chunk)
+                            shdu.write(cube[s, f, t:tend, :, :].compute())
                     shdu.close()
                     if beams:
                         _append_hdu(filename, hci_beams_table(*_image_beams(cds, f), band_hdr["CTYPE3"]))
@@ -370,7 +411,6 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
 
                 mean_filename = fits_output_folder / "cube_mean.fits"
                 log.info(f"Writing mean image to {mean_filename}")
-                mean_data = cube_mean.compute()
                 extra = []
                 if has_beams:
                     if "psf" not in cds:
@@ -379,8 +419,10 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                             "to fit (--psf-out)."
                         )
                     mean_hdr["CASAMBM"] = (True, "per-plane beams in the BEAMS table")
-                    extra = [hci_beams_table(*_mean_beams(cds, images_per_chunk, cell_deg), mean_hdr["CTYPE3"])]
-                fits.HDUList([fits.PrimaryHDU(mean_data, mean_hdr), *extra]).writeto(str(mean_filename), overwrite=True)
+                    extra = [hci_beams_table(*_mean_beams(cds, store, cell_deg), mean_hdr["CTYPE3"])]
+                fits.HDUList([fits.PrimaryHDU(cube_mean.compute(), mean_hdr), *extra]).writeto(
+                    str(mean_filename), overwrite=True
+                )
 
         log.info("FITS export complete")
 

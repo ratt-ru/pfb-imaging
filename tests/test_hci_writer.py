@@ -1,16 +1,21 @@
 """CubeWriterImpl: one write per slab, fill kept for missing images, hci's reductions."""
 
+import logging
 import pstats
 import random
 from collections import Counter
+from pathlib import Path
 
 import numpy as np
 import pytest
 import xarray as xr
+from astropy.io import fits
 from numpy.testing import assert_allclose
 
+from pfb_imaging.utils.fits import write_fits_vars
 from pfb_imaging.utils.hci_actors import CubeWriterImpl
 from pfb_imaging.utils.hci_common import build_scaffold
+from pfb_imaging.utils.misc import fitcleanbeam
 
 NY = NX = 16
 
@@ -158,6 +163,36 @@ def test_writer_partial_slab_keeps_fill_and_means_only_received(tmp_path):
     assert np.isnan(ds.cube.values[0, 0, 2]).all()
     assert_allclose(ds.cube_mean.values[0, 0], (1.0 + 2.0 + 4.0) / 3)
     assert bool(ds.flag.values[0, 0, 2])  # missing image is flagged (~nonzero), as in hci
+
+
+def test_cube_mean_fits_beam_with_missing_integrations(tmp_path: Path) -> None:
+    store = _store(tmp_path, ntime=3, nband=2, ipc=3, spatial_chunk=6)
+    # Band 0 has two measurements in one time chunk. Band 1 has none.
+    writer = CubeWriterImpl(store, {(0, 0): 2}, 3, np.array([1e6, 1e6]), 1.5)
+    y, x = np.mgrid[-8:8, -8:8]
+    psfs = []
+    for t, width, weight in [(0, 2.0, 1.0), (2, 3.0, 4.0)]:
+        psf = np.exp(-((x + y) ** 2 / width**2 + (x - y) ** 2 / 1.5**2) / 4).astype(np.float32)
+        result = _result(t, 0, value=1.0, weight=weight)
+        result["psf"] = psf[None]
+        writer.add(result)
+        psfs.append(psf)
+    writer.finalise()
+
+    with xr.open_zarr(store) as ds:
+        assert ds.flag.values[0, 0].tolist() == [False, True, False]
+        assert np.isnan(ds.psf.isel(STOKES=0, FREQ=0, TIME=1).values).all()
+    mean_psf = np.average(psfs, axis=0, weights=[1.0, 4.0])
+    major, minor, pa = fitcleanbeam(mean_psf[None], level=0.5, pixsize=1e-3, yx_order=True)[0]
+    assert major > minor > 0
+    write_fits_vars(store, ["cube_mean"], tmp_path, 3, logging.getLogger(__name__))
+    with fits.open(tmp_path / "cube_mean.fits") as hdul:
+        beams = hdul["BEAMS"].data
+        assert beams["CHAN"].tolist() == [0, 1]
+        assert beams["POL"].tolist() == [0, 0]
+        got = np.column_stack([beams[col] for col in ("BMAJ", "BMIN", "BPA")])
+        assert_allclose(got[0], [major, minor, np.rad2deg(pa)], rtol=1e-5)
+        assert_allclose(got[1], 0.0)
 
 
 def test_finalise_flags_excess_rms_and_excludes_it_from_means(tmp_path):
