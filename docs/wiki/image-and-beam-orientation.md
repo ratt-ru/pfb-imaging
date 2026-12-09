@@ -3,7 +3,7 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-09T17:24:31Z
+timestamp: 2026-12-09T20:10:00Z
 last_verified_commit: e75da74
 ---
 
@@ -55,9 +55,15 @@ barycentre target, **not** the per-scan pointing).
 
 HCI FITS exports of `psf` and `psf2` use the PSF array’s own dimensions for
 the reference pixel. On a 6 × 4 PSF from a 12 × 8 image, the phase centre is at
-FITS pixel (4, 3), while the sky image is centred at (7, 5). HCI checks that a
-requested image export can encode the selected Stokes planes before replacing
-an output store. The Zarr polarization coordinate can carry arbitrary subsets.
+FITS pixel (4, 3), while the sky image is centred at (7, 5).
+
+Any subset of IQUV is accepted, in any order, and its planes are stored in IQUV
+order. A FITS STOKES axis is linear, so it labels evenly spaced selections
+exactly (IV has CDELT 3). IQV and IUV keep their three planes unpadded. Their
+axis falls back to CDELT 1 from the first plane, a `POLAXIS` card names the
+true planes, and `imager` and `hci` log a warning before imaging. The Zarr
+polarization coordinate and the `.dt` `corr` coordinate always carry the true
+labels. A BEAMS table's `POL` column is the 0-based plane index.
 
 ## 3. BeamWizard semantics that matter here
 

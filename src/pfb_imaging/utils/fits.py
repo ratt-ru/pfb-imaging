@@ -35,19 +35,47 @@ def image_header(wcs, fits_shape, unit):
     return hdr
 
 
-def _stokes_spacing(stokes):
-    codes = [STOKES_FITS_INDEX[s] for s in stokes]
-    step = codes[1] - codes[0] if len(codes) > 1 else 1
-    if any(code != codes[0] + i * step for i, code in enumerate(codes)):
-        return codes[0], None
-    return codes[0], step
+# Comment of the POLAXIS card, which names each plane when the STOKES axis cannot
+POLAXIS_COMMENT = "Stokes of each plane; the STOKES axis is not linear"
 
 
 def fits_stokes_axis(stokes):
-    first, step = _stokes_spacing(stokes)
-    if step is None:
-        raise ValueError(f"Stokes {','.join(stokes)} cannot be represented on a linear FITS axis")
-    return first, step
+    """CRVAL and CDELT of the FITS STOKES axis for planes stored in IQUV order.
+
+    A FITS STOKES axis is linear, so it labels a selection only when the
+    selection's codes are evenly spaced. IV is (CDELT 3). IQV and IUV are not:
+    they keep their planes, unpadded, and fall back to CDELT 1 from the first
+    plane, which mislabels the later planes. Callers then record the true
+    labels in the POLAXIS card.
+
+    Args:
+        stokes: Ordered Stokes labels of the image planes, e.g. ``["I", "V"]``.
+
+    Returns:
+        ``(crval, cdelt, exact)``; ``exact`` is False when the axis mislabels planes.
+    """
+    codes = [STOKES_FITS_INDEX[s] for s in stokes]
+    step = codes[1] - codes[0] if len(codes) > 1 else 1
+    exact = all(code == codes[0] + i * step for i, code in enumerate(codes))
+    return codes[0], step if exact else 1, exact
+
+
+def stokes_axis_warning(stokes):
+    """Warning for a selection the FITS STOKES axis mislabels, or None.
+
+    Args:
+        stokes: Ordered Stokes labels of the image planes.
+    """
+    crval, cdelt, exact = fits_stokes_axis(stokes)
+    if exact:
+        return None
+    labels = "IQUV"
+    shown = [labels[crval - 1 + i * cdelt] for i in range(len(stokes))]
+    return (
+        f"Stokes {','.join(stokes)} are not evenly spaced, so a FITS STOKES axis cannot label them. "
+        f"FITS viewers will show the planes as {','.join(shown)}. The planes are written in IQUV order "
+        "and the POLAXIS card and the stored coordinates carry the true labels."
+    )
 
 
 def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs_label):
@@ -69,16 +97,13 @@ def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs
     w.wcs.crval = [ra, dec, out_times[0], out_freqs[0], 1]
     w.wcs.crpix = [1 + nx // 2, 1 + ny // 2, 1, 1, 1]
     w.wcs.equinox = 2000.0
-    # Zarr carries explicit polarization labels even when no linear FITS axis
-    # can represent the selection. In that case identify this axis as an index.
-    first, step = _stokes_spacing(stokes)
-    if step is None:
-        w.wcs.ctype[4] = "POLINDEX"
-    else:
-        w.wcs.crval[4] = first
-        w.wcs.cdelt[4] = step
+    first, step, exact = fits_stokes_axis(stokes)
+    w.wcs.crval[4] = first
+    w.wcs.cdelt[4] = step
 
     hdr = image_header(w, (nx, ny, out_times.size, out_freqs.size, len(stokes)), "Jy/beam")
+    if not exact:
+        hdr["POLAXIS"] = (",".join(stokes), POLAXIS_COMMENT)
     hdr["TIMESCAL"] = delta_time
     if obs_label is not None:
         hdr["OBSLABEL"] = obs_label
@@ -140,7 +165,7 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
         new_axis_kws[f"NAXIS{i}"] = size
 
     # find which new axis is STOKES and set it explicitly
-    stokes_value, stokes_delta = fits_stokes_axis(stokes_params)
+    stokes_value, stokes_delta, exact = fits_stokes_axis(stokes_params)
     stokes_ax = ndim  # STOKES is always the last (slowest) FITS axis
     new_axis_kws[f"CTYPE{stokes_ax}"] = "STOKES"
     new_axis_kws[f"CRPIX{stokes_ax}"] = 1
@@ -165,8 +190,15 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
 
     # set WCSAXES at the end
     ordered["WCSAXES"] = ndim
+    # a POLAXIS card stored with the 5-axis header is replaced by this selection's
+    ordered.pop("POLAXIS", None)
+    if not exact:
+        ordered["POLAXIS"] = ",".join(stokes_params)
 
-    return fits.Header(ordered)
+    hdr = fits.Header(ordered)
+    if "POLAXIS" in hdr:
+        hdr.comments["POLAXIS"] = POLAXIS_COMMENT
+    return hdr
 
 
 def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, images_per_chunk: int, log) -> None:
@@ -284,7 +316,7 @@ def set_wcs(
     time_is_unix=False,
     header=True,
     casambm=True,
-    ncorr=1,
+    ncorr=None,
     l0=0.0,
     m0=0.0,
     stokes=None,
@@ -294,7 +326,10 @@ def set_wcs(
     nx/y - number of x and y pixels
     radec - right ascention and declination in radians
     freq - frequencies in Hz
-    stokes - ordered polarization labels of the image planes
+    stokes - ordered polarization labels of the image planes; they set the
+        STOKES axis and its length
+    ncorr - number of image planes when stokes is omitted (default 1);
+        given with stokes, it must equal len(stokes)
     unit - Jy/beam or Jy/pixel
     gausspar - MFS beam parameters in degrees
     ms_time - measurement set time
@@ -311,10 +346,14 @@ def set_wcs(
     w.wcs.ctype = ["RA---SIN", "DEC--SIN", "FREQ", "STOKES"]
     w.wcs.cdelt[0] = -cell_x
     w.wcs.cdelt[1] = cell_y
-    stokes_value, step = 1, 1
+    stokes_value, step, exact = 1, 1, True
     if stokes is not None:
-        stokes_value, step = fits_stokes_axis(stokes)
+        stokes_value, step, exact = fits_stokes_axis(stokes)
+        if ncorr is not None and ncorr != len(stokes):
+            raise ValueError(f"ncorr={ncorr} disagrees with the {len(stokes)} Stokes labels {','.join(stokes)}")
         ncorr = len(stokes)
+    elif ncorr is None:
+        ncorr = 1
     w.wcs.cdelt[3] = step
     w.wcs.cunit[0] = "deg"
     w.wcs.cunit[1] = "deg"
@@ -345,6 +384,8 @@ def set_wcs(
 
     if header:
         header = image_header(w, (nx, ny, nchan, ncorr), unit)
+        if not exact:
+            header["POLAXIS"] = (",".join(stokes), POLAXIS_COMMENT)
         header["RESTFRQ"] = ref_freq
         header["ORIGIN"] = f"pfb-imaging: v{pfb_version}"
         header["SPECSYS"] = "TOPOCENT"

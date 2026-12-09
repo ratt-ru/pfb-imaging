@@ -1,4 +1,7 @@
-"""Cube scaffold, FITS export, beams and transients for pfb hci. Must not import dask-ms or pyrap."""
+"""Cube scaffold, beams and transients for pfb hci. Must not import dask-ms or pyrap.
+
+The FITS header and export helpers live in :mod:`pfb_imaging.utils.fits`.
+"""
 
 import dask.array as da
 import numpy as np

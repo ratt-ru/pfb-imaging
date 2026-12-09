@@ -18,7 +18,13 @@ from meerkat_beams.cache import bds_path, input_zarr_path
 from meerkat_beams.utils import BeamWizard
 from numpy.testing import assert_allclose
 
-from pfb_imaging.utils.fits import FITS_AXIS_KEYWORDS, STOKES_FITS_INDEX, make_fits_header, write_fits_vars
+from pfb_imaging.utils.fits import (
+    FITS_AXIS_KEYWORDS,
+    STOKES_FITS_INDEX,
+    make_fits_header,
+    stokes_axis_warning,
+    write_fits_vars,
+)
 from pfb_imaging.utils.hci_common import (
     beam_for_band,
     beam_gain_for_source,
@@ -505,6 +511,34 @@ def test_injection_gain_follows_the_snapshot_pointing(l_band_wizard):
     assert_allclose(off_axis, want)
 
 
-def test_fits_refuses_nonuniform_stokes_labels():
-    with pytest.raises(ValueError, match="linear FITS axis"):
-        make_fits_header(_make_base_fits_header(), (3, 1, 64, 64), ["I", "U", "V"], drop_axes={3})
+def test_fits_keeps_unevenly_spaced_stokes_and_names_the_planes():
+    """IUV is written as three planes; POLAXIS names them where the axis cannot."""
+    hdr = make_fits_header(_make_base_fits_header(), (3, 1, 64, 64), ["I", "U", "V"], drop_axes={3})
+    assert (hdr["NAXIS4"], hdr["CTYPE4"], hdr["CRVAL4"], hdr["CDELT4"]) == (3, "STOKES", 1, 1)
+    assert hdr["POLAXIS"] == "I,U,V"
+    assert "POLAXIS" not in make_fits_header(_make_base_fits_header(), (2, 1, 64, 64), ["I", "V"], drop_axes={3})
+    assert stokes_axis_warning(["I", "V"]) is None
+    assert "show the planes as I,Q,U" in stokes_axis_warning(["I", "U", "V"])
+
+
+def test_hci_header_keeps_the_stokes_axis_for_unevenly_spaced_planes():
+    ds, attrs = build_scaffold(
+        np.array([5e9]),
+        np.array([1e9]),
+        np.array([10.0]),
+        np.array([-30.0]),
+        "VQI",
+        False,
+        False,
+        8,
+        8,
+        8,
+        8,
+        0.01,
+        spatial_chunk=4,
+        images_per_chunk=1,
+        obs_label=None,
+    )
+    hdr = dict(attrs["fits_header"])
+    assert list(ds.STOKES.values) == ["I", "Q", "V"]
+    assert (hdr["CTYPE5"], hdr["CRVAL5"], hdr["CDELT5"], hdr["POLAXIS"]) == ("STOKES", 1, 1, "I,Q,V")
