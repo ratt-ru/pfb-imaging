@@ -9,7 +9,7 @@ from astropy.time import Time
 from astropy.wcs import WCS
 
 from pfb_imaging import pfb_version
-from pfb_imaging.utils.misc import to_unix_time
+from pfb_imaging.utils.misc import fitcleanbeam, to_unix_time
 
 # FITS axis keywords that must be removed/renumbered when changing dimensionality
 FITS_AXIS_KEYWORDS = ("CTYPE", "CRVAL", "CRPIX", "CDELT", "CUNIT", "NAXIS")
@@ -201,12 +201,112 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
     return hdr
 
 
+def hci_beams_table(bmaj, bmin, bpa, axis_name):
+    """BEAMS table for an HCI FITS export, one beam per plane.
+
+    The layout follows CASA's multi-beam table: rows run over CHAN, then POL,
+    and both are 0-based plane indices. In HCI exports CHAN indexes FITS axis 3,
+    which is INTEGRATION in a per-band time cube and FREQ in ``cube_mean``.
+
+    Args:
+        bmaj: ``(nchan, npol)`` FWHM major axes in degrees.
+        bmin: ``(nchan, npol)`` FWHM minor axes in degrees.
+        bpa: ``(nchan, npol)`` position angles in degrees.
+        axis_name: CTYPE of FITS axis 3, recorded in the table header.
+
+    Returns:
+        An astropy ``BinTableHDU`` named BEAMS. A plane without a beam (a
+        zero-weight image fits to NaN) gets the null beam 0, 0, 0.
+    """
+    bmaj, bmin, bpa = (np.asarray(a, dtype=np.float64) for a in (bmaj, bmin, bpa))
+    null = ~(np.isfinite(bmaj) & np.isfinite(bmin) & np.isfinite(bpa))
+    bmaj, bmin, bpa = (np.where(null, 0.0, a) for a in (bmaj, bmin, bpa))
+    nchan, npol = bmaj.shape
+    chan, pol = np.meshgrid(np.arange(nchan), np.arange(npol), indexing="ij")
+    cols = fits.ColDefs(
+        [
+            fits.Column(name="BMAJ", format="1E", array=bmaj.ravel(), unit="deg"),
+            fits.Column(name="BMIN", format="1E", array=bmin.ravel(), unit="deg"),
+            fits.Column(name="BPA", format="1E", array=bpa.ravel(), unit="deg"),
+            fits.Column(name="CHAN", format="1J", array=chan.ravel()),
+            fits.Column(name="POL", format="1J", array=pol.ravel()),
+        ]
+    )
+    hdu = fits.BinTableHDU.from_columns(cols, name="BEAMS")
+    hdu.header["EXTVER"] = 1
+    hdu.header["NCHAN"] = nchan
+    hdu.header["NPOL"] = npol
+    hdu.header["COMMENT"] = f"CHAN indexes FITS axis 3 ({axis_name}); POL indexes the STOKES planes"
+    return hdu
+
+
+def _image_beams(cds, f):
+    """Per-image beams of band ``f`` as ``(ntime, nstokes)`` arrays in degrees."""
+    return [cds[v].isel(FREQ=f).values.T for v in ("psf_maj", "psf_min", "psf_pa")]
+
+
+def _mean_beams(cds, images_per_chunk, cell_deg):
+    """Beams of ``cube_mean`` as ``(nband, nstokes)`` arrays in degrees.
+
+    ``cube_mean`` is the weight-averaged cube over the unflagged images, so its
+    PSF is the same average of their PSFs. With stored PSFs, fit that PSF
+    exactly as each image's PSF is fitted. Without them, use the same weighted
+    average of the per-image beam parameters (see :func:`_mean_beam_params`).
+    """
+    weight = np.where(cds.flag.values, 0.0, cds.weight.values.astype(np.float64))  # (STOKES, FREQ, TIME)
+    if "psf" not in cds:
+        return _mean_beam_params(cds, weight)
+    psf = cds.psf.data  # (STOKES, FREQ, TIME, Y_PSF, X_PSF)
+    nstokes, nband, ntime, ny, nx = psf.shape
+    mean = np.zeros((nstokes, nband, ny, nx))
+    for t in range(0, ntime, images_per_chunk):
+        tend = min(t + images_per_chunk, ntime)
+        mean += np.einsum("sft,sftyx->sfyx", weight[:, :, t:tend], psf[:, :, t:tend].compute())
+    wsum = weight.sum(axis=2)
+    np.divide(mean, wsum[..., None, None], out=mean, where=wsum[..., None, None] > 0)
+    pars = np.asarray(fitcleanbeam(mean.reshape(-1, ny, nx), level=0.5, pixsize=cell_deg, yx_order=True))
+    pars = pars.reshape(nstokes, nband, 3)
+    pars[wsum == 0] = np.nan
+    return pars[..., 0].T, pars[..., 1].T, np.rad2deg(pars[..., 2]).T
+
+
+def _mean_beam_params(cds, weight):
+    """Weighted mean of the per-image beams, as ``(nband, nstokes)`` arrays in degrees.
+
+    The fallback for a cube that stores no PSFs. It approximates the fit to the
+    mean PSF, which is wider when the PSF rotates across the track. The position
+    angle is an axial mean (of 2 * BPA) in fitcleanbeam's [0, 180) deg range, so
+    10 and 170 deg average to 0, not 90. Images without a beam (NaN) carry no weight.
+
+    Args:
+        cds: HCI dataset with ``psf_maj``, ``psf_min`` and ``psf_pa`` in degrees.
+        weight: ``(STOKES, FREQ, TIME)`` image weights, zero for flagged images.
+    """
+    bmaj, bmin, bpa = (cds[v].values.astype(np.float64) for v in ("psf_maj", "psf_min", "psf_pa"))
+    w = np.where(np.isfinite(bmaj) & np.isfinite(bmin) & np.isfinite(bpa), weight, 0.0)
+    wsum = w.sum(axis=2)
+
+    def wmean(x):
+        num = np.where(w > 0, w * x, 0.0).sum(axis=2)
+        return np.divide(num, wsum, out=np.full_like(wsum, np.nan), where=wsum > 0)
+
+    two_pa = np.deg2rad(2 * bpa)
+    pa = np.mod(0.5 * np.rad2deg(np.arctan2(wmean(np.sin(two_pa)), wmean(np.cos(two_pa)))), 180.0)
+    return wmean(bmaj).T, wmean(bmin).T, pa.T
+
+
+def _append_hdu(filename, hdu):
+    with fits.open(filename, mode="append") as hdul:
+        hdul.append(hdu)
+
+
 def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, images_per_chunk: int, log) -> None:
     """Stream the requested cube variables to FITS files.
 
     Args:
         store: Output zarr store.
         fits_vars: Variables to export (``cube``, ``psf``, ``psf2``, ``beam_weight``, ``weight_grid``, ``cube_mean``).
+            ``cube``, ``psf`` and ``cube_mean`` carry a BEAMS table (see :func:`hci_beams_table`).
         fits_output_folder: Destination directory (must exist).
         images_per_chunk: TIME read granularity.
         log: Logger.
@@ -216,6 +316,8 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
     stokes_params = list(cds.coords["STOKES"].values)
     # reconstruct the base header from stored attrs
     base_hdr = dict(cds.attrs["fits_header"])
+    cell_deg = abs(float(base_hdr["CDELT2"]))
+    has_beams = all(v in cds for v in ("psf_maj", "psf_min", "psf_pa"))
     for var in fits_vars:
         match var:
             case "cube" | "psf" | "beam_weight" | "weight_grid":
@@ -230,8 +332,12 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                 # FITS axes: NAXIS1=X, NAXIS2=Y, NAXIS3=TIME, NAXIS4=STOKES
                 # drop FITS axis 4 (FREQ) from the 5-axis header
                 band_shape = (n_stokes, n_time, ny, nx)
+                # the per-image beam belongs to the image and its PSF, not to the beam pattern
+                beams = has_beams and var in ("cube", "psf")
                 for f in range(n_freqs):
                     band_hdr = make_fits_header(base_hdr, band_shape, stokes_params, drop_axes={4})
+                    if beams:
+                        band_hdr["CASAMBM"] = (True, "per-plane beams in the BEAMS table")
 
                     filename = fits_output_folder / f"{var}.band{f:04d}.fits"
                     if Path(filename).exists():
@@ -245,6 +351,8 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                             chunk = cube[s, f, t:tend, :, :].compute()
                             shdu.write(chunk)
                     shdu.close()
+                    if beams:
+                        _append_hdu(filename, hci_beams_table(*_image_beams(cds, f), band_hdr["CTYPE3"]))
             case "psf2":
                 if var not in cds:
                     log.warning(f"{var} not found in dataset, skipping FITS export")
@@ -263,8 +371,16 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                 mean_filename = fits_output_folder / "cube_mean.fits"
                 log.info(f"Writing mean image to {mean_filename}")
                 mean_data = cube_mean.compute()
-                hdu = fits.PrimaryHDU(mean_data, mean_hdr)
-                hdu.writeto(str(mean_filename), overwrite=True)
+                extra = []
+                if has_beams:
+                    if "psf" not in cds:
+                        log.info(
+                            "cube_mean beams are weighted means of the per-image beams: this cube stores no PSFs "
+                            "to fit (--psf-out)."
+                        )
+                    mean_hdr["CASAMBM"] = (True, "per-plane beams in the BEAMS table")
+                    extra = [hci_beams_table(*_mean_beams(cds, images_per_chunk, cell_deg), mean_hdr["CTYPE3"])]
+                fits.HDUList([fits.PrimaryHDU(mean_data, mean_hdr), *extra]).writeto(str(mean_filename), overwrite=True)
 
         log.info("FITS export complete")
 

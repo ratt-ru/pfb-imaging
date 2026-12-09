@@ -3,7 +3,7 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-09T20:10:00Z
+timestamp: 2026-12-09T21:00:00Z
 last_verified_commit: e75da74
 ---
 
@@ -64,6 +64,13 @@ axis falls back to CDELT 1 from the first plane, a `POLAXIS` card names the
 true planes, and `imager` and `hci` log a warning before imaging. The Zarr
 polarization coordinate and the `.dt` `corr` coordinate always carry the true
 labels. A BEAMS table's `POL` column is the 0-based plane index.
+
+HCI's `cube` and `psf` exports carry a BEAMS table of the per-image beams
+(`psf_maj`, `psf_min`, `psf_pa`), with `CHAN` indexing the INTEGRATION axis.
+`cube_mean`'s table has one beam per band and Stokes, with `CHAN` indexing FREQ.
+That beam is the fit to the weighted mean of the unflagged PSFs when `--psf-out`
+stored them, and otherwise the same weighted mean of the per-image beam
+parameters. A zero-weight image gets the null beam 0, 0, 0.
 
 ## 3. BeamWizard semantics that matter here
 
