@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-07T15:37:58Z
-last_verified_commit: 91a9335
+timestamp: 2026-12-09T16:36:51Z
+last_verified_commit: 2b96557
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2162,7 +2162,7 @@ update it (and this page's `last_verified_commit`) in the same session.
     coordinates only (`gains.check_node_grid`) for every node before Ray starts, so a bad term
     fails in seconds rather than in a worker hours in. Gain flags are honoured.
   - **Refused before Ray**, as is every planning or column error, all before `--overwrite`
-    deletes an existing cube: `--weight-grid-out`, `--transfer-model-from`, `--sigma-column`
+    deletes an existing cube: originally `--weight-grid-out` (now supported with robustness, #360), `--transfer-model-from`, `--sigma-column`
     (xarray-ms does not expose SIGMA, `docs/msv4_issues.md` issue 8), `nworkers < 1`, `--natural-grad` without a PSF twice the image size
     (its Hessian assumes it), rephasing or `--target` without python-casacore, and correlations
     in a non-canonical order.
@@ -2180,7 +2180,7 @@ update it (and this page's `last_verified_commit`) in the same session.
       which no longer matches its scaffold when `--psf-relative-size` x n < 128.
     - `--model-column` and `--l2-reweight-dof` work; in `hci` both die on a broadcast error
       (`(nrow, nchan, ns)` against an `(nrow, nchan)` mask). The l2 variance is per Stokes, and a
-      Stokes with an exactly-zero residual keeps its weights.
+      Stokes with an exactly-zero residual keeps its weights. HCI later retired L2 reweighting (#444).
     - `--temp-dir` is dropped and `--check-ants` is removed.
   - **Numerics.** Zero-weight images keep NaN `psf_maj`/`psf_min`/`psf_pa` exactly as `hci`; the
     only deliberate numerical deviation is in `cube_mean`, which excludes unreceived images and
@@ -2198,7 +2198,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   `tests/test_hci_writer.py`, `tests/test_hci_dispatch.py`, `tests/test_gains.py`,
   `tests/test_hci.py::test_hci_refuses_off_grid_gains_before_ray`, `…::test_hci_refusals_before_ray`,
   `…::test_hci_overwrite_keeps_the_cube_when_validation_fails`;
-  `tests/test_stokes2im.py::test_l2_reweight_is_per_stokes`; review of PR #358.
+  review of PR #358 (L2 test retired in #444).
 
 ### D61 — The dask-ms `hci` was retired, and `hci-msv4` took its name
 
@@ -2220,8 +2220,14 @@ update it (and this page's `last_verified_commit`) in the same session.
   `utils/stokes2vis_msv4.py` -> `utils/stokes2vis.py`, and their tests.
 - **Current option contract** of `pfb hci` (all from `hci-msv4`): selection by
   `--field-names`/`--spw-names`/`--scan-names`; `--temp-dir` and `--check-ants` gone;
-  `--weight-grid-out`, `--sigma-column` and `--transfer-model-from` refused; gain flags honoured;
+  `--sigma-column` and `--transfer-model-from` refused; gain flags honoured;
   `FLAG_ROW` not (D60's list of differences is the full one).
+- **Optional HCI products.** `--dirty-column` writes the unsubtracted column as `dirty` in
+  the same pass (#414). A dirty-only nonfinite sample on the primary image’s usable baselines raises. The two cubes share their sample mask,
+  imaging weights, PSF and beam correction. Only the main cube feeds RMS flagging and the mean.
+  `--weight-grid-out` with `--robustness` writes the reciprocal of the divisor used by
+  `counts_to_weights` on the padded folded uv grid (#360). The writer adds one float32 plane
+  per dirty image and one padded float32 plane per weight grid to its slab estimate.
 - **Tests:** the legacy suite's shared-behaviour tests were ported onto the MSv4 command
   (transient injection and its astrometry, rephasing, `--target`, moving targets,
   channels-per-bin invariance, weighting modes, the FITS-header and beam units). The two
@@ -2898,7 +2904,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     imaging weights, and a third weight-sized array when the fit's weights are rebuilt from a
     density grid. Memory estimates are a follow-up.
   - `hip-cargo>=0.5.0`, so the lock has one hip-cargo for every Python.
-  - `hci`'s own `--l2-reweight-dof` is unchanged and inconsistent with this (a TODO).
+  - HCI retired its residual-based reweighting (#444). A real transient can have a large residual.
 - **Source:** #432, #304, #438; landmanbester/pfb-model-spec#57;
   `src/pfb_imaging/utils/l2reweight.py`, `src/pfb_imaging/core/deconv.py` (`fit_weighting`),
   `src/pfb_imaging/utils/weighting.py`
