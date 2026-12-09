@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-09T17:02:24Z
-last_verified_commit: 8b542eb
+timestamp: 2026-12-09T17:24:31Z
+last_verified_commit: e75da74
 ---
 
 # Image and beam orientation conventions (hci)
@@ -71,6 +71,12 @@ The hci reference header (`utils/fits.py::hci_fits_header`):
 `CTYPE = [RA---SIN, DEC--SIN, ...]`, `CDELT = [-cell_deg, +cell_deg, ...]`,
 `CRPIX = [1 + nx//2, 1 + ny//2, ...]`, `CRVAL = radec_new` (the rephased/
 barycentre target, **not** the per-scan pointing).
+
+HCI FITS exports of `psf` and `psf2` use the PSF array’s own dimensions for
+the reference pixel. On a 6 × 4 PSF from a 12 × 8 image, the phase centre is at
+FITS pixel (4, 3), while the sky image is centred at (7, 5). HCI checks that a
+requested image export can encode the selected Stokes planes before replacing
+an output store. The Zarr polarization coordinate can carry arbitrary subsets.
 
 ## 3. BeamWizard semantics that matter here
 

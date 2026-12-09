@@ -24,7 +24,7 @@ from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, parse_sky_coords, radec_to_lm, to_mjd_time, to_unix_time
-from pfb_imaging.utils.msv4 import check_visibility_dims, imaging_basis, load_detached, resolve_ms_column, sample_flags
+from pfb_imaging.utils.msv4 import VisibilityColumns, imaging_basis, load_detached, resolve_ms_column, sample_flags
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import (
     UVSelection,
@@ -144,7 +144,7 @@ def read_item(
     missing = [n for n in needed if n not in node.ds.data_vars]
     if missing:
         raise KeyError(f"{node.path} has no {missing}; have {sorted(node.ds.data_vars)}")
-    check_visibility_dims(node.ds, (dc1, dc2, model_column, dirty_column))
+    VisibilityColumns(dc1, dc2, cfg.operator, model_column, dirty_column).validate(node.ds)
     poltype = imaging_basis(node.ds.polarization.values)
     ds = load_detached(node.ds[needed].isel(region))
 

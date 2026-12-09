@@ -21,7 +21,7 @@ from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, be
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
-from pfb_imaging.utils.msv4 import check_visibility_dims, imaging_basis, load_detached, sample_flags
+from pfb_imaging.utils.msv4 import VisibilityColumns, imaging_basis, load_detached, sample_flags
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
@@ -398,7 +398,7 @@ def stokes_vis(
     # from disk and holds them in memory even though only the selected
     # data/weight/flag columns are used. The small antenna_xds/field_and_source
     # subtables are loaded lazily on access below.
-    check_visibility_dims(node_dt.ds, (dc1, dc2, model_column))
+    VisibilityColumns(dc1, dc2, operator, model_column).validate(node_dt.ds)
     poltype = imaging_basis(node_dt.ds.polarization.values)
     ds = load_detached(
         node_dt.ds[needed_variables(node_dt.ds, dc1, dc2, sigma_column, weight_column, flag_column, model_column)]

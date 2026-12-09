@@ -23,7 +23,7 @@ from rarg_python_patterns.multiton import Multiton
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
-from pfb_imaging.utils.fits import write_fits_vars
+from pfb_imaging.utils.fits import fits_stokes_axis, write_fits_vars
 from pfb_imaging.utils.gains import gain_terms, node_gain_grid
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
@@ -39,7 +39,7 @@ from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, parse_sky_coords, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import (
-    check_visibility_dims,
+    VisibilityColumns,
     get_engine,
     ignore_xarray_ms_warnings,
     imaging_basis,
@@ -156,7 +156,7 @@ def _scan_tree(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
-    visibility_columns: tuple[str | None, ...] = (),
+    visibility_columns: VisibilityColumns | None = None,
     uvw_probe: tuple[str, np.ndarray] | None = None,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
@@ -177,7 +177,8 @@ def _scan_tree(
         node = dt[sel.path]
         group = node.ds.attrs["data_groups"][data_group]
         imaging_basis(sel.corr_types)
-        check_visibility_dims(node.ds, (resolve_ms_column(name, group) for name in visibility_columns))
+        if visibility_columns is not None:
+            visibility_columns.validate(node.ds, group)
         if quack or sel.time_order is not None:
             node = node.isel(time=sel.time_index())
         ds = node.ds
@@ -310,7 +311,7 @@ def plan_images(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
-    visibility_columns: tuple[str | None, ...] = (),
+    visibility_columns: VisibilityColumns | None = None,
     uvw_probe: tuple[str, np.ndarray] | None = None,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
@@ -593,6 +594,7 @@ def hci(
         freq_max = np.inf
 
     dc1, dc2, operator = parse_data_column(data_column)
+    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, dirty_column)
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
     nplan = min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0)))
@@ -611,7 +613,7 @@ def hci(
         freq_min=freq_min,
         freq_max=freq_max,
         auto_beam=beam_band == "AUTO",
-        visibility_columns=(dc1, dc2, model_column, dirty_column),
+        visibility_columns=visibility_columns,
         quack=quack,
     )
     phases.lap("Plan")
@@ -713,11 +715,6 @@ def hci(
             wizard.check_freqs(bounds)
             auto_wizards[band] = Multiton(hci_beam_wizard, band)
             del wizard
-    # every refusal is behind us: only now may an existing cube go
-    if fds_fs.exists(fds_url):
-        log.info(f"Overwriting {output_dataset}")
-        fds_fs.rm(fds_url, recursive=True)
-    fds_fs.makedirs(fds_url, exist_ok=True)
 
     log.info("Creating scaffold for stacked cube")
     scaffold, _ = build_scaffold(
@@ -741,8 +738,24 @@ def hci(
         if weight_grid_out
         else None,
     )
+    # Only FITS images need linearly spaced Stokes codes. Scalar diagnostics
+    # and the explicit polarization coordinates in Zarr retain any subset.
+    if fits_vars and any(
+        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1].startswith("X")
+        for var in fits_vars
+        if var in scaffold.data_vars
+    ):
+        fits_stokes_axis(scaffold.STOKES.values)
+
     if output_format == "xradio":
         scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
+
+    # every refusal is behind us: only now may an existing cube go
+    if fds_fs.exists(fds_url):
+        log.info(f"Overwriting {output_dataset}")
+        fds_fs.rm(fds_url, recursive=True)
+    fds_fs.makedirs(fds_url, exist_ok=True)
+
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
     nband = plan.out_freqs.size
