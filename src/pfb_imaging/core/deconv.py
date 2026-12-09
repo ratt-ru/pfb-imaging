@@ -361,7 +361,9 @@ def deconv(
 
     l0 = float(first.attrs.get("l0", 0.0))
     m0 = float(first.attrs.get("m0", 0.0))
-    hdr_mfs = set_wcs(cell_deg, cell_deg, nx, ny, radec, np.mean(freq_out), casambm=False, l0=l0, m0=m0)
+    hdr_mfs = set_wcs(
+        cell_deg, cell_deg, nx, ny, radec, np.mean(freq_out), casambm=False, l0=l0, m0=m0, stokes=first.corr.values
+    )
 
     # hess_norm from the tree cache when available; solver estimates it otherwise
     if hess_norm is None:
@@ -407,7 +409,19 @@ def deconv(
         # identical across bands, the beam-driven modes are not.
         if eta_mode is not None and hasattr(getattr(solver, "hess", None), "get_eta"):
             etas = solver.hess.get_eta()
-            hdr_eta = set_wcs(cell_deg, cell_deg, nx, ny, radec, freq_out, unit="", casambm=False, l0=l0, m0=m0)
+            hdr_eta = set_wcs(
+                cell_deg,
+                cell_deg,
+                nx,
+                ny,
+                radec,
+                freq_out,
+                unit="",
+                casambm=False,
+                l0=l0,
+                m0=m0,
+                stokes=first.corr.values,
+            )
             hdr_eta["ETAMODE"] = (eta_mode, "eta-mode profile shape")
             hdr_eta["ETA"] = (eta, "baseline eta (profile floor)")
             hdr_eta["ETACAP"] = (eta_cap, "profile dynamic range")
@@ -769,6 +783,7 @@ def deconv(
                         ny,
                         radec,
                         freq_out[b],
+                        stokes=first.corr.values,
                         ms_time=time_out[0],
                         time_is_unix=True,
                         l0=float(band_attrs[b].get("l0", 0.0)),

@@ -69,7 +69,7 @@ log = pfb_logging.get_logger("IMAGER")
 
 
 def _partition_fits(
-    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam
+    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam, stokes=None
 ):
     """Write one partition's sanity-check FITS (dirty [+residual] [+psf] [+beam]).
 
@@ -97,6 +97,7 @@ def _partition_fits(
             l0=meta.get("l0", 0.0),
             m0=meta.get("m0", 0.0),
             ncorr=ncorr,
+            stokes=stokes,
         )
 
     # the group suffix is conditional: with grouping off there is one partition
@@ -691,6 +692,7 @@ def _grid_image_body(
                 cell_rad,
                 do_psf=do_psf,
                 do_beam=part_fits_beam,
+                stokes=corr,
             )
 
         dirty_sum += prod["DIRTY"]

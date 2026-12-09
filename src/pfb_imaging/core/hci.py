@@ -21,6 +21,7 @@ from ducc0.misc import resize_thread_pool
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
+from pfb_imaging.utils.fits import write_fits_vars
 from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
@@ -30,7 +31,6 @@ from pfb_imaging.utils.hci_common import (
     hci_beam_wizard,
     image_centre_deg,
     padded_axis_size,
-    write_fits_vars,
     write_transient_spectra,
 )
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env

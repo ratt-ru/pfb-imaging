@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import ray
@@ -9,6 +10,239 @@ from astropy.wcs import WCS
 
 from pfb_imaging import pfb_version
 from pfb_imaging.utils.misc import to_unix_time
+
+# FITS axis keywords that must be removed/renumbered when changing dimensionality
+FITS_AXIS_KEYWORDS = ("CTYPE", "CRVAL", "CRPIX", "CDELT", "CUNIT", "NAXIS")
+
+# FITS Stokes parameter indices (FITS standard)
+STOKES_FITS_INDEX = {"I": 1, "Q": 2, "U": 3, "V": 4}
+
+
+def image_header(wcs, fits_shape, unit):
+    """Build a primary header in the card order required by StreamingHDU."""
+    hdr = fits.Header()
+    hdr["SIMPLE"] = True
+    hdr["BITPIX"] = -32
+    hdr["NAXIS"] = len(fits_shape)
+    for axis, size in enumerate(fits_shape, 1):
+        hdr[f"NAXIS{axis}"] = size
+    hdr["EXTEND"] = True
+    hdr["BSCALE"] = 1.0
+    hdr["BZERO"] = 0.0
+    hdr["BUNIT"] = unit
+    hdr["BTYPE"] = "Intensity"
+    hdr.update(wcs.to_header())
+    return hdr
+
+
+def _stokes_spacing(stokes):
+    codes = [STOKES_FITS_INDEX[s] for s in stokes]
+    step = codes[1] - codes[0] if len(codes) > 1 else 1
+    if any(code != codes[0] + i * step for i, code in enumerate(codes)):
+        return codes[0], None
+    return codes[0], step
+
+
+def fits_stokes_axis(stokes):
+    first, step = _stokes_spacing(stokes)
+    if step is None:
+        raise ValueError(f"Stokes {','.join(stokes)} cannot be represented on a linear FITS axis")
+    return first, step
+
+
+def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs_label):
+    """Reference header for the five-dimensional HCI scaffold."""
+    if out_freqs.size > 1:
+        delta_freq = np.diff(out_freqs).min()
+    else:
+        delta_freq = 1
+    if out_times.size > 1:
+        delta_time = np.diff(out_times).min()
+    else:
+        delta_time = 1
+
+    # construct reference header
+    w = WCS(naxis=5)
+    w.wcs.ctype = ["RA---SIN", "DEC--SIN", "INTEGRATION", "FREQ", "STOKES"]
+    w.wcs.cdelt = [-cell_deg, cell_deg, delta_time, delta_freq, 1]
+    w.wcs.cunit = ["deg", "deg", "s", "Hz", ""]
+    w.wcs.crval = [ra, dec, out_times[0], out_freqs[0], 1]
+    w.wcs.crpix = [1 + nx // 2, 1 + ny // 2, 1, 1, 1]
+    w.wcs.equinox = 2000.0
+    # Zarr carries explicit polarization labels even when no linear FITS axis
+    # can represent the selection. In that case identify this axis as an index.
+    first, step = _stokes_spacing(stokes)
+    if step is None:
+        w.wcs.ctype[4] = "POLINDEX"
+    else:
+        w.wcs.crval[4] = first
+        w.wcs.cdelt[4] = step
+
+    hdr = image_header(w, (nx, ny, out_times.size, out_freqs.size, len(stokes)), "Jy/beam")
+    hdr["TIMESCAL"] = delta_time
+    if obs_label is not None:
+        hdr["OBSLABEL"] = obs_label
+
+    return hdr
+
+
+def hci_uv_header(base: fits.Header, nx: int, ny: int, cell_rad: float) -> dict:
+    """Give a padded HCI weight grid linear Fourier axes centred on its uv bins."""
+    header = dict(base)
+    for key in ("RADESYS", "EQUINOX", "LONPOLE", "LATPOLE"):
+        header.pop(key, None)
+    header.update(BTYPE="Briggs weight factor", BUNIT="1")
+    for axis, name, size in ((1, "UU", nx), (2, "VV", ny)):
+        header.update(
+            {
+                f"CTYPE{axis}": name,
+                f"NAXIS{axis}": size,
+                f"CUNIT{axis}": "",
+                f"CRVAL{axis}": 0.0,
+                f"CRPIX{axis}": size // 2 + 0.5,
+                f"CDELT{axis}": 1.0 / (size * cell_rad),
+            }
+        )
+    return header
+
+
+def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
+    """Build an ordered FITS header from the stored 5-axis header.
+
+    Drops the specified axes, renumbers the remaining ones, explicitly sets
+    the STOKES axis from the coordinate values, and ensures mandatory
+    keywords appear first (required by StreamingHDU).
+
+    Args:
+        base_hdr: dict of FITS header keyword-value pairs (from attrs["fits_header"]).
+        data_shape: tuple of the target array shape in numpy order
+            e.g. (STOKES, TIME, Y, X) or (STOKES, FREQ, Y, X).
+        stokes_params: list of Stokes parameter strings e.g. ["I"] or ["I", "Q"].
+        drop_axes: set of 1-based FITS axis numbers to drop from the 5-axis header.
+
+    Returns:
+        astropy.io.fits.Header with correct ordering and keywords.
+    """
+    hdr = base_hdr.copy()
+    orig_naxis = hdr["NAXIS"]
+    ndim = len(data_shape)
+    # FITS shape is reversed from numpy shape
+    fits_shape = data_shape[::-1]
+
+    # remove WCSAXES early — we'll set it at the end
+    hdr.pop("WCSAXES", None)
+
+    # collect which original axes survive (1-based, in order)
+    kept_axes = [ax for ax in range(1, orig_naxis + 1) if ax not in drop_axes]
+
+    # build the new axis keywords: new axis i gets old axis kept_axes[i-1]
+    # first, collect the new values
+    new_axis_kws = {}
+    for new_ax, old_ax in enumerate(kept_axes, 1):
+        for kw in FITS_AXIS_KEYWORDS:
+            old_key = f"{kw}{old_ax}"
+            if old_key in hdr:
+                new_axis_kws[f"{kw}{new_ax}"] = hdr[old_key]
+
+    # remove all old axis keywords
+    for ax in range(1, orig_naxis + 1):
+        for kw in FITS_AXIS_KEYWORDS:
+            hdr.pop(f"{kw}{ax}", None)
+
+    # set NAXIS and NAXISn
+    hdr["NAXIS"] = ndim
+    for i, size in enumerate(fits_shape, 1):
+        new_axis_kws[f"NAXIS{i}"] = size
+
+    # find which new axis is STOKES and set it explicitly
+    stokes_value, stokes_delta = fits_stokes_axis(stokes_params)
+    stokes_ax = ndim  # STOKES is always the last (slowest) FITS axis
+    new_axis_kws[f"CTYPE{stokes_ax}"] = "STOKES"
+    new_axis_kws[f"CRPIX{stokes_ax}"] = 1
+    new_axis_kws[f"CRVAL{stokes_ax}"] = stokes_value
+    new_axis_kws[f"CDELT{stokes_ax}"] = stokes_delta
+    new_axis_kws[f"CUNIT{stokes_ax}"] = ""
+
+    # build ordered header: mandatory keywords first
+    mandatory = ["SIMPLE", "BITPIX", "NAXIS"] + [f"NAXIS{i}" for i in range(1, ndim + 1)]
+    ordered = {}
+    for kw in mandatory:
+        if kw in hdr:
+            ordered[kw] = hdr.pop(kw)
+        elif kw in new_axis_kws:
+            ordered[kw] = new_axis_kws.pop(kw)
+
+    # then the rest of the original header (EXTEND, BSCALE, BZERO, etc.)
+    ordered.update(hdr)
+
+    # then the WCS axis keywords
+    ordered.update(new_axis_kws)
+
+    # set WCSAXES at the end
+    ordered["WCSAXES"] = ndim
+
+    return fits.Header(ordered)
+
+
+def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, images_per_chunk: int, log) -> None:
+    """Stream the requested cube variables to per-band FITS files.
+
+    Args:
+        store: Output zarr store.
+        fits_vars: Variables to export (``cube``, ``dirty``, ``psf``, ``beam_weight``, ``weight_grid``, ``cube_mean``).
+        fits_output_folder: Destination directory (must exist).
+        images_per_chunk: TIME read granularity.
+        log: Logger.
+    """
+    # reopen with chunking aligned to zarr layout for efficient streaming
+    cds = xr.open_zarr(store, chunks={"TIME": images_per_chunk})
+    stokes_params = list(cds.coords["STOKES"].values)
+    # reconstruct the base header from stored attrs
+    base_hdr = dict(cds.attrs["fits_header"])
+    for var in fits_vars:
+        match var:
+            case "cube" | "dirty" | "psf" | "beam_weight" | "weight_grid":
+                if cds.get(var, None) is None:
+                    log.warning(f"{var} not found in dataset, skipping FITS export")
+                    continue
+                cube = cds.get(var).data  # (STOKES, FREQ, TIME, Y, X)
+                n_stokes, n_freqs, n_time, ny, nx = cube.shape
+
+                # --- per-band time cubes via StreamingHDU ---
+                # target shape per band: (STOKES, TIME, Y, X)
+                # FITS axes: NAXIS1=X, NAXIS2=Y, NAXIS3=TIME, NAXIS4=STOKES
+                # drop FITS axis 4 (FREQ) from the 5-axis header
+                band_shape = (n_stokes, n_time, ny, nx)
+                var_hdr = dict(cds[var].attrs.get("fits_header", base_hdr))
+                for f in range(n_freqs):
+                    band_hdr = make_fits_header(var_hdr, band_shape, stokes_params, drop_axes={4})
+
+                    filename = fits_output_folder / f"{var}.band{f:04d}.fits"
+                    if Path(filename).exists():
+                        Path(filename).unlink()
+                    log.info(f"Streaming {var} band {f} to {filename}")
+
+                    shdu = fits.StreamingHDU(str(filename), band_hdr)
+                    for s in range(n_stokes):
+                        for t in range(0, n_time, images_per_chunk):
+                            tend = min(t + images_per_chunk, n_time)
+                            chunk = cube[s, f, t:tend, :, :].compute()
+                            shdu.write(chunk)
+                    shdu.close()
+            case "cube_mean":
+                # --- mean image (small enough to write at once) ---
+                # target shape: (STOKES, FREQ, Y, X)
+                # drop FITS axis 3 (TIME/INTEGRATION) from the 5-axis header
+                cube_mean = cds.cube_mean.data  # (STOKES, FREQ, Y, X)
+                mean_hdr = make_fits_header(base_hdr, cube_mean.shape, stokes_params, drop_axes={3})
+
+                mean_filename = fits_output_folder / "cube_mean.fits"
+                log.info(f"Writing mean image to {mean_filename}")
+                mean_data = cube_mean.compute()
+                hdu = fits.PrimaryHDU(mean_data, mean_hdr)
+                hdu.writeto(str(mean_filename), overwrite=True)
+
+        log.info("FITS export complete")
 
 
 def to4d(data):
@@ -61,12 +295,14 @@ def set_wcs(
     ncorr=1,
     l0=0.0,
     m0=0.0,
+    stokes=None,
 ):
     """
     cell_x/y - cell sizes in degrees
     nx/y - number of x and y pixels
     radec - right ascention and declination in radians
     freq - frequencies in Hz
+    stokes - ordered polarization labels of the image planes
     unit - Jy/beam or Jy/pixel
     gausspar - MFS beam parameters in degrees
     ms_time - measurement set time
@@ -83,7 +319,11 @@ def set_wcs(
     w.wcs.ctype = ["RA---SIN", "DEC--SIN", "FREQ", "STOKES"]
     w.wcs.cdelt[0] = -cell_x
     w.wcs.cdelt[1] = cell_y
-    w.wcs.cdelt[3] = 1
+    stokes_value, step = 1, 1
+    if stokes is not None:
+        stokes_value, step = fits_stokes_axis(stokes)
+        ncorr = len(stokes)
+    w.wcs.cdelt[3] = step
     w.wcs.cunit[0] = "deg"
     w.wcs.cunit[1] = "deg"
     w.wcs.cunit[2] = "Hz"
@@ -101,7 +341,7 @@ def set_wcs(
             ref_freq = freq
         nchan = 1
         crpix3 = 1
-    w.wcs.crval = [radec[0] * 180.0 / np.pi, radec[1] * 180.0 / np.pi, ref_freq, 1]
+    w.wcs.crval = [radec[0] * 180.0 / np.pi, radec[1] * 180.0 / np.pi, ref_freq, stokes_value]
     # CRVAL stays the gridding tangent point; a --target offset shifts CRPIX
     # so the image-centre pixel lands on the target. RA axis: cdelt = -cell_x,
     # so l(p) = -cell*(p - crpix) and centre-at-l0 gives crpix = 1 + nx//2 +
@@ -112,27 +352,7 @@ def set_wcs(
     w.wcs.equinox = 2000.0
 
     if header:
-        # the order does seem to matter here,
-        # especially when using with StreamingHDU
-        header = fits.Header()
-        header["SIMPLE"] = (True, "conforms to FITS standard")
-        header["BITPIX"] = (-32, "array data type")
-        header["NAXIS"] = (4, "number of array dimensions")
-        data_shape = (nx, ny, nchan, ncorr)
-        for i, size in enumerate(data_shape, 1):
-            header[f"NAXIS{i}"] = (size, f"length of data axis {i}")
-
-        header["EXTEND"] = True
-        header["BSCALE"] = 1.0
-        header["BZERO"] = 0.0
-        header["BUNIT"] = unit
-        header["EQUINOX"] = 2000.0
-        header["BTYPE"] = "Intensity"
-
-        # add wcs keywords
-        wcs_header = w.to_header()
-        header.update(wcs_header)
-
+        header = image_header(w, (nx, ny, nchan, ncorr), unit)
         header["RESTFRQ"] = ref_freq
         header["ORIGIN"] = f"pfb-imaging: v{pfb_version}"
         header["SPECSYS"] = "TOPOCENT"
@@ -307,7 +527,6 @@ def dt2fits(
     basename = outname + "_" + column.lower()
     # explicit None check: force_unit="" (dimensionless, e.g. BEAM) is a valid override
     unit = force_unit if force_unit is not None else ("Jy/beam" if norm_wsum else "Jy/pixel")
-    bpar = ["BMAJ", "BMIN", "BPA"]
 
     # cache=False: the tree would otherwise keep a float64 copy of the column
     dt = xr.open_datatree(store_url, engine="zarr", chunks=None, cache=False)
@@ -359,11 +578,8 @@ def dt2fits(
         if psfpars_mfs is not None:
             pp = np.asarray(psfpars_mfs[timeid])
             assert pp.shape == (ncorr, 3), "psfpars_mfs should have shape (ncorr, 3)"
-            da = xr.DataArray(
-                pp[None], dims=("band", "corr", "bpar"), coords={"band": [0], "corr": ref.corr.values, "bpar": bpar}
-            )
-            beams_hdu = create_beams_table(da, cell2deg=cell_deg)
-            psfpars_mfs_timeid = pp[0]  # always Stokes I in fits header
+            beams_hdu = beams_table(pp[None], ref.corr.values, cell_deg)
+            psfpars_mfs_timeid = pp[0]  # first polarization in the primary header
 
         if do_mfs:
             freq_mfs = np.sum(freqs[:, None] * wsums) / wsum.sum()
@@ -375,6 +591,7 @@ def dt2fits(
                 radec,
                 freq_mfs,
                 unit=unit,
+                stokes=ref.corr.values,
                 ms_time=time_out,
                 time_is_unix=True,
                 gausspar=psfpars_mfs_timeid,
@@ -403,13 +620,8 @@ def dt2fits(
             psfparsf_timeid = None
             if all(psfpars_var in ds for ds in dst):
                 pp = np.stack([ds[psfpars_var].values for ds in dst], axis=0)  # (band, corr, 3)
-                da = xr.DataArray(
-                    pp,
-                    dims=("band", "corr", "bpar"),
-                    coords={"band": np.arange(nband), "corr": ref.corr.values, "bpar": bpar},
-                )
-                psfparsf_timeid = pp[:, 0]  # always Stokes I in fits header
-                cube_beams = create_beams_table(da, cell2deg=cell_deg)
+                psfparsf_timeid = pp[:, 0]  # first polarization in the primary header
+                cube_beams = beams_table(pp, ref.corr.values, cell_deg)
             hdr = set_wcs(
                 cell_deg,
                 cell_deg,
@@ -418,6 +630,7 @@ def dt2fits(
                 radec,
                 freqs,
                 unit=unit,
+                stokes=ref.corr.values,
                 ms_time=time_out,
                 time_is_unix=True,
                 gausspar=psfpars_mfs_timeid,
@@ -443,3 +656,70 @@ def dt2fits(
             )
 
     return column
+
+
+def beams_table(gausspars, corr, cell_deg):
+    """Build a BEAMS BinTableHDU from resolutions in pixel units.
+
+    Args:
+        gausspars: ``(nband, ncorr, 3)`` in pixels, pixels, radians.
+        corr: correlation labels, length ``ncorr``.
+        cell_deg: cell size in degrees, converting the axes to degrees.
+
+    Returns:
+        An astropy ``BinTableHDU`` named BEAMS.
+    """
+    gausspars = np.asarray(gausspars, dtype=float)
+    da = xr.DataArray(
+        gausspars,
+        dims=("band", "corr", "bpar"),
+        coords={
+            "band": np.arange(gausspars.shape[0]),
+            "corr": list(corr),
+            "bpar": ["BMAJ", "BMIN", "BPA"],
+        },
+    )
+    return create_beams_table(da, cell2deg=cell_deg)
+
+
+def write_fits(
+    data, name, meta, unit="Jy/beam", gausspar=None, gausspars=None, beams_hdu=None, extra_hdr=None, otype=np.float32
+):
+    """Render a (Y, X)-ordered array to FITS with the ``.dt``'s WCS conventions.
+
+    Used for the products the driver computes itself, which :func:`dt2fits`
+    cannot source from a stored band variable -- principally the MFS restored
+    images, which are not weighted sums of the per-band restored images.
+
+    Args:
+        data: ``(ncorr, ny, nx)`` or ``(nband, ncorr, ny, nx)``, (Y, X)-ordered.
+        name: output path.
+        meta: dict with ``cell_deg``, ``nx``, ``ny``, ``radec``, ``freq``,
+            ``time_out``, ``l0`` and ``m0``. ``freq`` is scalar for an MFS image
+            and an array for a cube. ``stokes`` gives the ordered polarization labels.
+        unit: BUNIT value.
+        gausspar: ``(3,)`` MFS beam in pixel units for the BMAJ/BMIN/BPA cards.
+        gausspars: ``(nband, 3)`` per-plane beams in pixel units.
+        beams_hdu: optional BEAMS table from :func:`beams_table`.
+        extra_hdr: extra header cards.
+        otype: output dtype.
+    """
+    hdr = set_wcs(
+        meta["cell_deg"],
+        meta["cell_deg"],
+        meta["nx"],
+        meta["ny"],
+        meta["radec"],
+        meta["freq"],
+        unit=unit,
+        ms_time=meta["time_out"],
+        stokes=meta.get("stokes"),
+        time_is_unix=True,  # the .dt carries unix seconds (wiki D13)
+        gausspar=gausspar,
+        gausspars=gausspars,
+        l0=meta["l0"],
+        m0=meta["m0"],
+    )
+    for key, value in (extra_hdr or {}).items():
+        hdr[key] = value
+    save_fits(data, name, hdr, overwrite=True, dtype=otype, beams_hdu=beams_hdu, yx_order=True)

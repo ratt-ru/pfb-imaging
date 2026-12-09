@@ -11,8 +11,9 @@ import xarray as xr
 from astropy.io import fits
 from numpy.testing import assert_allclose
 
+from pfb_imaging.utils.fits import write_fits_vars
 from pfb_imaging.utils.hci_actors import CubeWriterImpl
-from pfb_imaging.utils.hci_common import build_scaffold, write_fits_vars
+from pfb_imaging.utils.hci_common import build_scaffold
 
 NY = NX = 16
 
