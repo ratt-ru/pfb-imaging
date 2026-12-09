@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-09T17:28:25Z
-last_verified_commit: 513737d
+timestamp: 2026-12-09T17:38:43Z
+last_verified_commit: 3704642
 ---
 
 # MSv4 DataTree imager pipeline
@@ -156,8 +156,11 @@ The imager records the selected flag column in its scratch. Rebuild a pre-#419 s
 once to establish that identity.
 
 Visibility inputs use time, the shared dimension of the two baseline antenna coordinates,
-frequency and polarization, in that order. The calibrated Stokes
-kernels require XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands.
+frequency and polarization, in that order. The calibrated Stokes kernels require
+XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands. A weight column
+or an imager sigma column can omit frequency, polarization, or both. The workers
+broadcast along those axes after converting sigmas to inverse noise power.
+The pass-1 memory estimate allows for the contiguous weight spectrum used by the kernel.
 The planners check the dimension names and correlation labels before loading visibilities
 or replacing an output. The same checks guard direct worker calls.
 
@@ -172,8 +175,8 @@ observed-frame input expression before these operations. An expression can subtr
 different observed component. Specifying the same subtracted column again as the explicit
 model is an error, including when the two spellings resolve to the same variable in a data
 group. Use the plain observed column with `--model-column` for gain-aware subtraction.
-The imager fingerprints the gain
-term's metadata and chunk file paths, sizes and timestamps for scratch reuse.
+The imager fingerprints the gain term's metadata and chunk file paths, sizes and
+timestamps for scratch reuse.
 For a paired HCI dirty image the worker also calibrates the unsubtracted column. When that
 column is the observed input, it supplies both products from one MS read. Both products
 use the final selected samples, including gain flags and per-channel uv cuts.
