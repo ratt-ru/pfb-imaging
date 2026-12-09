@@ -27,8 +27,7 @@ WORKDIR /app
 
 COPY --from=uv /uv /uvx /usr/local/bin/
 
-# Any `git+` line in the `uv export` below would need git here; there are none
-# since meerkat-beams came from PyPI, so the image has no git.
+# uv needs git to fetch the locked codex-africanus and pfb-model-spec revisions.
 #
 # On arm64 some dependencies have no manylinux aarch64 wheel and are compiled
 # from sdist during the install below:
@@ -36,7 +35,7 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 #   python-lzf       tiny C extension -> C compiler         (via xarray-kat)
 # amd64 gets ducc0 as a wheel and needs only gcc, so cmake is arm64-only.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        gcc build-essential curl \
+        gcc build-essential curl git \
     && if [ "$TARGETARCH" = "arm64" ]; then \
          apt-get install -y --no-install-recommends cmake ninja-build pkg-config ; \
        fi \

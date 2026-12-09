@@ -583,12 +583,11 @@ def l1reweight_func(csum, rmsfactor=None, rms_comps=None, alpha=4):
     Args:
         csum: ``(nbasis, ...)`` band-summed coefficients ``sum_b Psi^T x_b``.
     """
-    mcomps = np.abs(csum)
-    # rms_comps can be per basis
-    if isinstance(rms_comps, np.ndarray):
-        return (1 + rmsfactor) / (1 + mcomps**alpha / rms_comps[:, None, None] ** alpha)
-    else:
-        return (1 + rmsfactor) / (1 + mcomps**alpha / rms_comps**alpha)
+    if np.ndim(rms_comps) == 1:
+        rms_comps = rms_comps[:, None, None]
+    # Divide before exponentiation so even a tiny scale gives unit SNR at |c| = rms.
+    with np.errstate(over="ignore"):
+        return (1 + rmsfactor) / (1 + (np.abs(csum) / rms_comps) ** alpha)
 
 
 def set_image_size(

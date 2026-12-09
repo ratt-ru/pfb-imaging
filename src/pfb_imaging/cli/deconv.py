@@ -177,6 +177,24 @@ def deconv(
             rich_help_panel="PFB",
         ),
     ] = 1.0,
+    robust_rms: Annotated[
+        bool,
+        typer.Option(
+            help="Estimate the coefficient rms (rms_comps) of the l1 reweighting robustly. "
+            "Use 1.4826 times the median absolute deviation in place of the standard deviation.",
+            rich_help_panel="PFB",
+        ),
+    ] = False,
+    coefficient_rms_per: Annotated[
+        Literal["basis", "level"],
+        typer.Option(
+            help="Choose the scale used for l1 reweighting of the band-summed update. "
+            "Basis shares one image estimate across bases. "
+            "Level estimates each wavelet detail orientation and the final approximation separately. "
+            "Use --debug to log each estimate.",
+            rich_help_panel="PFB",
+        ),
+    ] = "basis",
     eta: Annotated[
         float,
         typer.Option(
@@ -564,6 +582,8 @@ def deconv(
         alpha=alpha,
         hess_norm=hess_norm,
         rmsfactor=rmsfactor,
+        robust_rms=robust_rms,
+        coefficient_rms_per=coefficient_rms_per,
         eta=eta,
         eta_mode=eta_mode,
         eta_cap=eta_cap,

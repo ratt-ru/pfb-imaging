@@ -733,7 +733,7 @@ wheels = [
 [[package]]
 name = "codex-africanus"
 version = "0.4.5"
-source = { git = "https://github.com/ratt-ru/codex-africanus?branch=feat%2Faveraging-counts#6b0b5120572fb385c2b52e87b9fada65e932ae05" }
+source = { git = "https://github.com/ratt-ru/codex-africanus?branch=master#4fdfec6b0a0ddb15112d1231d427a591c3b9cefa" }
 dependencies = [
     { name = "appdirs" },
     { name = "decorator" },
@@ -4495,8 +4495,8 @@ test = [
 requires-dist = [
     { name = "arcae", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.0a14,<0.5.0" },
     { name = "astropy", marker = "python_full_version >= '3.11' and extra == 'full'" },
-    { name = "codex-africanus", extras = ["dask", "scipy", "astropy"], marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/ratt-ru/codex-africanus?branch=feat%2Faveraging-counts" },
-    { name = "codex-africanus", extras = ["python-casacore"], marker = "python_full_version >= '3.11' and extra == 'casacore'", git = "https://github.com/ratt-ru/codex-africanus?branch=feat%2Faveraging-counts" },
+    { name = "codex-africanus", extras = ["dask", "scipy", "astropy"], marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/ratt-ru/codex-africanus?branch=master" },
+    { name = "codex-africanus", extras = ["python-casacore"], marker = "python_full_version >= '3.11' and extra == 'casacore'", git = "https://github.com/ratt-ru/codex-africanus?branch=master" },
     { name = "ducc0", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.35.0" },
     { name = "hip-cargo", specifier = ">=0.5.0" },
     { name = "jax", extras = ["cpu"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.31" },
