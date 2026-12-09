@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-09T16:55:31Z
-last_verified_commit: 94c84c1
+timestamp: 2026-12-09T17:14:16Z
+last_verified_commit: f42bca7
 ---
 
 # MSv4 DataTree imager pipeline
@@ -164,6 +164,9 @@ correlations. Both readers subtract its prediction `J_p M J_qᴴ` from the obser
 then correct and convert the residual to Stokes. Legacy `--data-column A±B` computes an
 observed-frame input expression before these operations. The imager fingerprints the gain
 term's metadata and chunk file paths, sizes and timestamps for scratch reuse.
+For a paired HCI dirty image the worker also calibrates the unsubtracted column. When that
+column is the observed input, it supplies both products from one MS read. Both products
+use the final selected samples, including gain flags and per-channel uv cuts.
 
 For `--beam-model auto`, a fresh pass 1 resolves the receiver on each node’s full
 spectral window. The wizard for a receiver validates the selected frequency extent
