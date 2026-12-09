@@ -4,10 +4,12 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from pfb_imaging.deconv import DeconvSolver
+from pfb_imaging.deconv import DeconvSolver, presets
+from pfb_imaging.deconv.presets import make_sara
 from pfb_imaging.operators.psi import IdentityPsi
 from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
+from pfb_imaging.prox import l21
 from pfb_imaging.prox.l1 import L1
 
 
@@ -335,7 +337,6 @@ def test_presets_registry_builds_deconv_solvers():
 
 
 def test_make_sara_opt_backend_selects_solver():
-    from pfb_imaging.deconv.presets import make_sara
     from pfb_imaging.opt.forward_backward import ForwardBackward as FB  # noqa: N817
     from pfb_imaging.opt.primal_dual import PrimalDual as PD  # noqa: N817
 
@@ -393,7 +394,6 @@ def test_make_sara_sets_dictionary_nu():
     ~nbasis x too large and the backward solve can diverge (observed on
     multi-band runs at the first reweighted solve).
     """
-    from pfb_imaging.deconv.presets import make_sara
 
     bases = ["self", "db1", "db2", "db3"]
     geometry = {"nx": 16, "ny": 16, "nx_psf": 32, "ny_psf": 32}
@@ -476,7 +476,6 @@ _SMALL_GEOMETRY = {"nx": 16, "ny": 16, "nx_psf": 32, "ny_psf": 32}
 @pytest.mark.parametrize("robust_rms", [None, False, True])
 def test_make_sara_passes_robust_rms(robust_rms):
     """--robust-rms reaches L21; an opts dict without it keeps the std (#434)."""
-    from pfb_imaging.deconv.presets import make_sara
 
     opts = _small_opts() if robust_rms is None else _small_opts(robust_rms=robust_rms)
     model = np.zeros((1, 16, 16))
@@ -486,9 +485,6 @@ def test_make_sara_passes_robust_rms(robust_rms):
 
 
 def test_sara_level_scales_use_the_driver_dictionary(monkeypatch):
-    from pfb_imaging.deconv.presets import make_sara
-    from pfb_imaging.prox import l21
-
     opts = _small_opts(bases=["self", "db2"], nlevels=2, coefficient_rms_per="level", debug=True)
     model = np.random.default_rng(440).normal(size=(1, 16, 16))
     solver = make_sara(_delta_partitions(1, 16, 16), _SMALL_GEOMETRY, model.copy(), model.copy(), opts)
@@ -511,8 +507,6 @@ def test_sara_level_scales_use_the_driver_dictionary(monkeypatch):
     ],
 )
 def test_presets_warn_when_robust_rms_is_ignored(preset, overrides, warns, monkeypatch):
-    from pfb_imaging.deconv import presets
-
     warnings = []
     monkeypatch.setattr(presets.log, "warning", lambda msg, *a, **k: warnings.append(msg))
     model = np.zeros((1, 16, 16))
@@ -530,7 +524,6 @@ def test_make_sara_colocates_band_state(band_pool):
     pool and one process per band); a second pool sneaking in would silently
     double the worker count.
     """
-    from pfb_imaging.deconv.presets import make_sara
 
     nband = 2
     geometry = {"nx": 16, "ny": 16, "nx_psf": 32, "ny_psf": 32}
@@ -588,7 +581,6 @@ def test_build_hess_eta_is_fraction_of_total_wsum(monkeypatch):
     """--eta means a fraction of the TOTAL wsum: on the total-wsum-normalised
     band operators the Tikhonov term is a uniform eta*x, independent of how
     the data is split into bands (band-count / data-volume invariance)."""
-    import pfb_imaging.deconv.presets as presets
 
     captured = {}
 
@@ -645,7 +637,6 @@ def _gp_opts(**overrides):
 @pytest.mark.slow
 def test_build_hess_omits_the_frequency_prior_by_default(band_pool):
     """Callers that never ask for the prior must not have to supply freq_out."""
-    from pfb_imaging.deconv.presets import make_sara
 
     geometry = {"nx": 16, "ny": 16, "nx_psf": 32, "ny_psf": 32}  # no freq_out
     solver = make_sara(
@@ -662,7 +653,6 @@ def test_build_hess_omits_the_frequency_prior_by_default(band_pool):
 @pytest.mark.slow
 def test_build_hess_wires_the_frequency_prior_when_requested(band_pool):
     """gp_length_scale must reach HessTreeRay, not be silently dropped."""
-    from pfb_imaging.deconv.presets import make_sara
 
     nband = 3
     geometry = {
@@ -696,7 +686,6 @@ def test_build_hess_warns_when_the_prior_is_requested_but_undefinable(monkeypatc
     is said out loud. Captured off the module logger rather than caplog: the
     pfb root logger sets propagate = False, so caplog sees nothing.
     """
-    from pfb_imaging.deconv import presets
 
     warnings = []
     monkeypatch.setattr(presets.log, "warning", lambda msg, *a, **k: warnings.append(str(msg)))

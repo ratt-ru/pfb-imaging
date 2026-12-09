@@ -4,7 +4,7 @@ from functools import partial
 
 import numpy as np
 
-from pfb_imaging.operators import PsiOperator, require_protocol
+from pfb_imaging.operators import CoefficientIndex, GroupedCoefficients, PsiOperator, require_protocol
 from pfb_imaging.prox.prox_21m import dual_update_numba_fast, l21_dual_scale, prox_21m_numba
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.misc import l1reweight_func
@@ -51,7 +51,9 @@ def _coefficient_rms(values: np.ndarray, robust: bool, label: str) -> float:
     return 1.0
 
 
-def _group_weights(csum, scales, rmsfactor, alpha):
+def _group_weights(
+    csum: np.ndarray, scales: list[tuple[CoefficientIndex, float]], rmsfactor: float, alpha: float
+) -> np.ndarray:
     """Apply each scalar scale to its slice. Padding has zero model coefficient."""
     weights = np.full(csum.shape, 1.0 + rmsfactor)
     for index, scale in scales:
@@ -96,6 +98,8 @@ class L21:
         self.alpha = alpha
         if coefficient_rms_per not in ("basis", "level"):
             raise ValueError("coefficient_rms_per must be basis or level")
+        if coefficient_rms_per == "level":
+            require_protocol(psi, GroupedCoefficients, "psi")
         self.coefficient_rms_per = coefficient_rms_per
         self.debug = debug
         self.robust_rms = robust_rms

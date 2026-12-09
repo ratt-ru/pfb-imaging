@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import concurrent.futures as cf
 from collections import OrderedDict
 
@@ -7,6 +9,7 @@ import pywt
 from numba import typed, types
 from numba.experimental import jitclass
 
+from pfb_imaging.operators import CoefficientGroups
 from pfb_imaging.wavelets import (
     coeff_size,
     copyt,
@@ -138,7 +141,7 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
     }
 
 
-def _coefficient_groups(band, *, transposed=False):
+def _coefficient_groups(band: PsiBand | PsiBandNocopyt, *, transposed: bool = False) -> CoefficientGroups:
     """Yield (basis/row/column index, group name) from the analysis buffer layout.
 
     The low-pass quadrant feeds the next level. Only its final approximation
@@ -653,7 +656,7 @@ class Psi(object):
         else:
             self._executor = None
 
-    def coefficient_groups(self):
+    def coefficient_groups(self) -> CoefficientGroups:
         """Packed slices for coefficient rms estimation."""
         return _coefficient_groups(self.psib[0], transposed=True)
 
@@ -716,7 +719,7 @@ class PsiNocopyt(object):
         else:
             self._executor = None
 
-    def coefficient_groups(self):
+    def coefficient_groups(self) -> CoefficientGroups:
         """Packed slices for coefficient rms estimation."""
         return _coefficient_groups(self.psib[0])
 
@@ -796,7 +799,7 @@ class PsiNocopytRay:
         # float32 halves the worker-held dual (L21.dual_step); its update stays float64
         self.dual_dtype = np.dtype(dual_dtype)
 
-    def coefficient_groups(self):
+    def coefficient_groups(self) -> CoefficientGroups:
         """Packed slices for coefficient rms estimation."""
         self._init_sum()
         return _coefficient_groups(self._psib_sum)
@@ -884,6 +887,10 @@ class IdentityPsi:
         self.nbasis = 1
         self.nymax = nx
         self.nxmax = ny
+
+    def coefficient_groups(self) -> CoefficientGroups:
+        """Yield the single group covering the full image."""
+        yield (0, slice(None), slice(None)), "image"
 
     def dot(self, x, alphao):
         alphao[:, 0, :, :] = x

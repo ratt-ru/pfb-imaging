@@ -31,6 +31,7 @@ SOFTWARE.
 
 # defines operator protocols
 
+from collections.abc import Iterator
 from typing import Protocol, runtime_checkable
 
 
@@ -90,6 +91,19 @@ class PsiOperator(Protocol):
     def dot(self, x, alphao): ...
 
     def hdot(self, alpha, xo): ...
+
+
+CoefficientIndex = tuple[int, slice, slice]
+CoefficientGroups = Iterator[tuple[CoefficientIndex, str]]
+
+
+@runtime_checkable
+class GroupedCoefficients(Protocol):
+    """Optional dictionary capability for level- and orientation-specific scales."""
+
+    def coefficient_groups(self) -> CoefficientGroups:
+        """Yield the index and label of each unpadded group in a coefficient buffer."""
+        ...
 
 
 def _protocol_members(protocol) -> set:
