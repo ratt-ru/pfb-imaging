@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-07T15:37:58Z
-last_verified_commit: 91a9335
+timestamp: 2026-12-09T16:55:31Z
+last_verified_commit: 94c84c1
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2480,10 +2480,10 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `SCRATCH_SCHEMA`, the canonical pass-1 inputs (`pass1_inputs`: selection, columns,
   chunking, product, precision, averaging, BDA, `--max-field-of-view`, beam model, baseline
   groups, rephasing, `--target`, weighting mode, `--double-accum`,
-  `--weight-on-image-grid`; names sorted and `--freq-range` parsed, so equivalent spellings
-  match; `--flag-column` is not recorded because the imager never reads it), the MS-derived
-  values set-up needs (`scan_ms`), the counts grid,
-  the bands' channel extents and the beam axis. The next run compares, before any MS is
+  `--weight-on-image-grid`, `--flag-column`, `--model-column` and the resolved gain terms
+  and revisions), the MS-derived geometry from `scan_ms`, the counts grid, the bands'
+  channel extents and the beam axis. Sorting selection names and parsing `--freq-range`
+  make equivalent spellings match. The next run compares, before any MS is
   opened: inputs first, then the counts grid its own image settings imply. A match is
   reused; a mismatch is refused, listing every differing field. No record is a mismatch.
   `--rebuild-scratch` runs pass 1 again and replaces the scratch, whether or not it matches.
@@ -2844,12 +2844,19 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     sample. The MS weights are inverse complex noise powers. With unit gains and independent
     circular noise in XX and YY, each component of Stokes I has variance
     `v = (1/w_xx + 1/w_yy)/8`. The same propagation applies to each sum or difference
-    of two correlations. For an average with the imager's actual weights `a_i`, propagate
+    of two correlations. For DI gain correction, let `c_k` be the complex response of
+    a Stokes component to a unit perturbation of observed correlation `k` after applying
+    the inverse Jones pair. Its real and imaginary components each have variance
+    `0.5 sum_k |c_k|² / w_k`. A missing input weight with a nonzero coefficient gives
+    infinite uncertainty. Flagged or singular antenna solutions flag their baselines.
+    `tests/test_stokes2im.py::test_calibrated_residual_and_noise_from_a_real_gain_table`
+    checks all four Stokes against an independent matrix calculation. For an average with the imager's actual weights `a_i`, propagate
     `sum(a_i² v_i) / sum(a_i)²` through channel averaging and BDA by averaging the companion
     `a_i v_i` alongside each visibility with the same weights. Neither the chosen Stokes imaging weights nor the Briggs density
     changes. Before tapering, `|r|² / NOISE_SIGMA² ~ χ²₂` for a pure thermal residual.
     New scratches store the standard deviation even for a plain run so they can serve later L2 runs.
-    A schema-2 scratch remains usable for plain imaging and requires rebuilding for L2.
+    Rebuilding a schema-2 scratch supplies the propagated uncertainty for L2. A scratch
+    written before #419 also lacks the flag-selection record and needs a one-time rebuild.
     `g_ν = E[(ν + 2) / (ν + y)]`, `y ~ χ²₂`, is `τ`'s Gaussian mean
     (`l2reweight.gauss_mean_tau`; 1.062 at ν = 5), so `τ` averages 1 over clean data and
     reaches at most `(ν + 2) / (ν g_ν)` (1.32 at ν = 5). Without `--weight-column` or
@@ -2922,25 +2929,12 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   2 the Briggs denominator (`write_group_counts` already forms it) instead of the counts, so
   it needs no copy. Raised in the review of #354.
 
-- **`hci` has no antenna-dependent gain test.** Both end-to-end gain tests give every
-  antenna the same gain, so the phase cancels on each baseline: a swapped ant1/ant2, a
-  mis-ordered Jones antenna axis or a dropped conjugate would all pass. The reader's antenna
-  mapping is unit-tested (`tests/test_gains.py`) and `weight_data` recovers a known sky through random
-  per-antenna gains (`tests/test_weight_data.py`), but nothing checks the two
-  joined through `read_item`. **Follow-up:** at `image_item` level, corrupt an item's data
-  with random per-antenna complex gains (`g_p V g_q^H`), image it with those gains, and
-  compare with imaging the uncorrupted data without gains. Raised in the review of PR #358.
-
-- **`imager` does not apply gains.** The MSv4 rewrite never carried the MSv2
-  `stokes2vis` gain application across: `--gain-table` was validated, globbed and
-  logged into the options block and then dropped, so a calibrated-imaging run
-  produced uncalibrated images with nothing in the log to say so (#333). It is now
-  refused outright at the top of `imager()` -- an explicit `NotImplementedError`
-  before `init_ray` -- which fixes the silence but not the gap. Implementing it
-  means threading gains into `utils/stokes2vis.stokes_vis` the way
-  `utils/stokes2im` does for `hci`. The reader exists and needs neither dask-ms nor
-  python-casacore: `utils/gains.load_node_gains` reads a QuartiCal term with plain
-  xarray/zarr onto a node's `(time, frequency)` grid (D60).
+- **The HCI image-level gain tests use antenna-independent gains.** The real-table test in
+  `tests/test_stokes2im.py::test_calibrated_residual_and_noise_from_a_real_gain_table`
+  exercises the reader and Stokes conversion together with complex per-antenna solutions,
+  a reversed antenna axis, and missing or singular solutions. The image-level gain tests in
+  `tests/test_hci.py` cover time and channel alignment. A future image-level test could also
+  compare a calibrated dirty image to the same sky imaged with unity gains (#358).
 
 - **`HessTreeRay.cg`'s two branches have opposite `x0` aliasing.** The uncoupled branch
   allocates a fresh `out` and leaves `x0` untouched; the coupled branch hands `x0` to
