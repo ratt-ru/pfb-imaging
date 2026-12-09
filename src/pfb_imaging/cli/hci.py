@@ -189,7 +189,7 @@ def hci(
     flag_column: Annotated[
         str,
         typer.Option(
-            help="Column containing data flags. Must be the same across MSs",
+            help="Spectrum or row flag variable. FLAG selects the flag variable of each MSv4 data group.",
             rich_help_panel="Data Selection",
         ),
     ] = "FLAG",

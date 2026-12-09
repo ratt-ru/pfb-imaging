@@ -27,7 +27,7 @@ from pfb_imaging.utils.gains import load_node_gains
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
-from pfb_imaging.utils.msv4 import load_detached
+from pfb_imaging.utils.msv4 import load_detached, resolve_ms_column, sample_flags
 from pfb_imaging.utils.weighting import (
     _compute_counts,
     as_contiguous_readonly_view,
@@ -40,15 +40,15 @@ from pfb_imaging.utils.weighting import (
 
 @dataclass(frozen=True)
 class HciConfig:
-    """Per-image imaging options, resolved against the MSv4 schema by the driver."""
+    """Per-image imaging options. Column aliases refer to the selected data group."""
 
-    dc1: str  # resolved MSv4 variable name, e.g. "VISIBILITY"
+    dc1: str
     dc2: str | None
     operator: str | None  # "+" | "-" | None
-    model_column: str | None  # resolved
-    weight_column: str | None  # resolved ("WEIGHT" for WEIGHT_SPECTRUM)
+    model_column: str | None
+    weight_column: str | None
     sigma_column: str | None
-    flag_column: str  # "FLAG"
+    flag_column: str
     product: str
     precision: str  # "single" | "double"
     nx: int
@@ -126,30 +126,36 @@ def read_item(
         KeyError: if the node lacks a requested variable.
         ValueError: on an unknown operator or polarisation basis.
     """
-    needed = [cfg.dc1] + ([cfg.dc2] if cfg.dc2 else [])
-    for name in (cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
+    grp = node.ds.attrs["data_groups"][data_group]
+    dc1 = resolve_ms_column(cfg.dc1, grp)
+    dc2 = resolve_ms_column(cfg.dc2, grp)
+    model_column = resolve_ms_column(cfg.model_column, grp)
+    weight_column = resolve_ms_column(cfg.weight_column, grp)
+    flag_column = resolve_ms_column(cfg.flag_column, grp)
+    needed = [dc1] + ([dc2] if dc2 else [])
+    for name in (model_column, cfg.sigma_column if cfg.sigma_column else weight_column):
         if name is not None:
             needed.append(name)
-    needed += [cfg.flag_column, "UVW"]
+    needed += [flag_column, "UVW"]
     needed = list(dict.fromkeys(needed))
     missing = [n for n in needed if n not in node.ds.data_vars]
     if missing:
         raise KeyError(f"{node.path} has no {missing}; have {sorted(node.ds.data_vars)}")
     ds = load_detached(node.ds[needed].isel(region))
 
-    data = ds[cfg.dc1].values
-    if cfg.dc2 is not None:
+    data = ds[dc1].values
+    if dc2 is not None:
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
-        data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[cfg.dc2].values}, casting="same_kind")
-    model = ds[cfg.model_column].values if cfg.model_column else None
+        data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[dc2].values}, casting="same_kind")
+    model = ds[model_column].values if model_column else None
     if cfg.sigma_column is not None:
         weight = ne.evaluate("1.0/s**2", local_dict={"s": ds[cfg.sigma_column].values})
-    elif cfg.weight_column is not None:
-        weight = ds[cfg.weight_column].values
+    elif weight_column is not None:
+        weight = ds[weight_column].values
     else:
         weight = np.ones(data.shape, dtype=data.real.dtype)
-    flag = ds[cfg.flag_column].values.astype(bool)
+    flag = sample_flags(ds[flag_column], ds[dc1]).astype(bool)
     uvw = ds.UVW.values.astype(np.float64)
 
     # xarray-ms fills the regular grid with NaN where MSv2 had no row: flag and zero
@@ -186,7 +192,6 @@ def read_item(
     antpos = node["antenna_xds"].ANTENNA_POSITION.values
 
     # phase centre from the data group's field_and_source subtable, by field name
-    grp = node.ds.attrs["data_groups"][data_group]
     fns = node[grp["field_and_source"].rsplit("/", 1)[-1]].ds
     radec = np.array(fns.FIELD_PHASE_CENTER_DIRECTION.sel(field_name=field_name).values, dtype=np.float64).squeeze()
     radec[0] = radec[0] % (2 * np.pi)

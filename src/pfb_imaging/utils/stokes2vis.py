@@ -19,11 +19,18 @@ from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid, beam_on_image_grid
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
-from pfb_imaging.utils.msv4 import load_detached
+from pfb_imaging.utils.msv4 import load_detached, sample_flags
 from pfb_imaging.utils.weighting import as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
 
-def needed_variables(ds: xr.Dataset, dc1: str, dc2: str | None, sigma_column: str | None, weight_column: str | None):
+def needed_variables(
+    ds: xr.Dataset,
+    dc1: str,
+    dc2: str | None,
+    sigma_column: str | None,
+    weight_column: str | None,
+    flag_column: str = "FLAG",
+) -> list[str]:
     """The MS variables a pass-1 task loads, in load order.
 
     The single list :func:`stokes_vis` reads and the imager driver sizes each
@@ -35,6 +42,7 @@ def needed_variables(ds: xr.Dataset, dc1: str, dc2: str | None, sigma_column: st
         dc2: the second data column of ``dc1 +/- dc2``, or None.
         sigma_column: the sigma column, or None.
         weight_column: the weight column, used when there is no sigma column.
+        flag_column: resolved flag variable.
 
     Returns:
         Variable names, without duplicates.
@@ -46,7 +54,7 @@ def needed_variables(ds: xr.Dataset, dc1: str, dc2: str | None, sigma_column: st
         needed.append(sigma_column)
     elif weight_column is not None:
         needed.append(weight_column)
-    needed += ["FLAG", "UVW"]
+    needed += [flag_column, "UVW"]
     for name in ("EFFECTIVE_INTEGRATION_TIME", "INTEGRATION_TIME", "CHANNEL_WIDTH"):
         if name in ds.data_vars:
             needed.append(name)
@@ -255,6 +263,7 @@ def stokes_vis(
     beam_lm=None,
     nthreads=1,
     double_accum=True,
+    flag_column="FLAG",
 ):
     """
     MSv4 version of stokes2vis.
@@ -279,6 +288,7 @@ def stokes_vis(
         precision: "single" or "double" for output data and weights.
         sigma_column: name of column containing sigma values to convert to weights.
         weight_column: name of column containing weights to use instead of sigma.
+        flag_column: resolved spectrum or row flag variable.
         product: Stokes product. Can be any subset of IQUV.
         chan_average: number of channels to average together.
         bda_decorr: decorrelation threshold for baseline dependent averaging.
@@ -305,7 +315,7 @@ def stokes_vis(
     # from disk and holds them in memory even though only the selected
     # data/weight/flag columns are used. The small antenna_xds/field_and_source
     # subtables are loaded lazily on access below.
-    ds = load_detached(node_dt.ds[needed_variables(node_dt.ds, dc1, dc2, sigma_column, weight_column)])
+    ds = load_detached(node_dt.ds[needed_variables(node_dt.ds, dc1, dc2, sigma_column, weight_column, flag_column)])
     field_name = np.unique(ds.field_name.values).item()
     spw_name = ds.frequency.attrs["spectral_window_name"]
     scan_name = np.unique(ds.scan_name.values).item()
@@ -376,7 +386,7 @@ def stokes_vis(
     ant1 = ant1.ravel().astype(np.int32)
     ant2 = ant2.ravel().astype(np.int32)
     uvw = ds.UVW.values.reshape(nrow, 3)
-    flag = ds.FLAG.values.reshape(nrow, nchan, ncorr)
+    flag = sample_flags(ds[flag_column], ds[dc1]).reshape(nrow, nchan, ncorr)
 
     if sigma_column is not None:
         weight = ne.evaluate("1.0/sigma**2", local_dict={"sigma": getattr(ds, sigma_column).values})

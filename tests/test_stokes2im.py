@@ -60,6 +60,57 @@ def node(ms_name):
     return dt[sel.path], sel
 
 
+def test_selected_ms_flag_column_drives_both_readers_and_raw_counts(writable_ms, tmp_path):
+    from arcae.lib.arrow_tables import ms_descriptor
+
+    from pfb_imaging.utils.stokes2vis import needed_variables, stokes_vis
+
+    with arcae.table(writable_ms, readonly=False) as tab:
+        flags = np.ones_like(tab.getcol("FLAG"), dtype=bool)
+        tab.putcol("FLAG", flags)
+        tab.addcols({"MY_FLAGS": ms_descriptor("MAIN", complete=True)["FLAG"]}, None)
+        flags[:, 1:, :] = False
+        tab.putcol("MY_FLAGS", flags)
+
+    with xr.open_datatree(writable_ms, **get_engine(writable_ms)) as dt:
+        node = dt[select_vis_nodes(dt)[0].path].isel(time=slice(0, 1), frequency=slice(0, 3))
+        cfg = _cfg(flag_column="MY_FLAGS")
+        hci_flags = read_item(node, {}, cfg).flag
+        assert read_item(node, {}, _cfg()).flag.all()
+        assert hci_flags[:, :, 0].all() and not hci_flags[:, :, 1:].any()
+        assert "FLAG" not in needed_variables(node.ds, "VISIBILITY", None, None, None, "MY_FLAGS")
+        store = tmp_path / "custom.scratch"
+        _, _, piece = stokes_vis(
+            dc1="VISIBILITY",
+            flag_column="MY_FLAGS",
+            node_dt=node,
+            scratch_store=store,
+            bandid=0,
+            timeid=0,
+            msid=0,
+            max_blength=float(np.linalg.norm(node.ds.UVW.values, axis=-1).max()),
+            max_freq=float(node.ds.frequency.max()),
+            counts_nx=64,
+            counts_ny=64,
+            counts_cell=1e-8,
+            freq_nominal=float(node.ds.frequency.mean()),
+        )
+    with xr.open_zarr(store, group=f"band0000_time0000/{piece}", consolidated=False, chunks=None) as ds:
+        expected = ~hci_flags[0].any(axis=-1)
+        np.testing.assert_equal(ds.MASK.values, expected)
+        assert ds.COUNTS_VALUE.sum().item() == expected.sum()
+
+
+def test_row_flag_variable_is_broadcast_without_loading_the_standard_flags(node):
+    tree, _ = node
+    tree = tree.isel(time=slice(0, 1), frequency=slice(0, 2)).copy()
+    rows = np.zeros((1, tree.sizes["baseline_id"]), dtype=bool)
+    rows[0, 1] = True
+    tree["ROW_MASK"] = xr.DataArray(rows, dims=("time", "baseline_id"))
+    inp = read_item(tree, {}, _cfg(flag_column="ROW_MASK"))
+    np.testing.assert_equal(inp.flag, np.broadcast_to(rows[..., None, None], inp.flag.shape))
+
+
 def test_read_item_shapes_and_dtypes(node):
     tree, sel = node
     inp = read_item(tree, {"time": slice(0, 2), "frequency": slice(0, sel.nchan)}, _cfg())

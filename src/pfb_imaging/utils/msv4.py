@@ -112,6 +112,26 @@ def get_engine(
         raise ValueError(f"Unhandled MSv4 backend {backend!r} for {ms_path}")
 
 
+_GROUP_ALIASES = {"DATA": "correlated_data", "WEIGHT_SPECTRUM": "weight", "FLAG": "flag"}
+
+
+def resolve_ms_column(name: str | None, group: dict) -> str | None:
+    """Resolve an MSv2 option alias against the current node's data group."""
+    key = _GROUP_ALIASES.get(name)
+    return group[key] if key is not None else name
+
+
+def sample_flags(flags: xr.DataArray, data: xr.DataArray) -> np.ndarray:
+    """Return the selected spectrum or row flags on the visibility grid. Nonzero means flagged."""
+    if flags.dtype.kind not in "bui":
+        raise ValueError(f"Flag column {flags.name!r} must be boolean or integer, got {flags.dtype}")
+    if flags.dims == data.dims:
+        return flags.values
+    if flags.dims == data.dims[:2]:
+        return np.broadcast_to(flags.values[..., None, None], data.shape)
+    raise ValueError(f"Flag column {flags.name!r} has dimensions {flags.dims}; expected {data.dims} or {data.dims[:2]}")
+
+
 def wrapped_angle_diff(a, b):
     """Smallest absolute angular separation between two angles, in radians.
 

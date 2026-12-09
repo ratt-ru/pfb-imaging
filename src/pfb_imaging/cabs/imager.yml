@@ -115,8 +115,8 @@ cabs:
           rich_help_panel: Data Selection
       flag-column:
         info:
-          Column containing data flags.
-          Must be the same across MSs
+          Spectrum or row flag variable.
+          FLAG selects the flag variable of each MSv4 data group.
         default: FLAG
         metadata:
           rich_help_panel: Data Selection

@@ -40,6 +40,11 @@ def test_record_diffs_names_each_changed_input_and_the_counts_grid():
     assert "schema" in record_diffs(stale, old)[0]
 
 
+def test_flag_column_changes_invalidate_cached_sample_counts():
+    record = _record({"flag_column": "FLAG"})
+    assert record_diffs(record, {"flag_column": "MY_FLAGS"}) == ["flag_column: 'FLAG' -> 'MY_FLAGS'"]
+
+
 def test_pass1_inputs_are_json_canonical_and_a_beam_object_never_matches():
     a = pass1_inputs(ms=(Path("/x.ms"),), nband=np.int64(3), beam_model="L")
     assert a == {"ms": ["/x.ms"], "nband": 3, "beam_model": "L"}

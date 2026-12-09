@@ -55,6 +55,7 @@ from pfb_imaging.utils.msv4 import (
     get_engine,
     ignore_xarray_ms_warnings,
     load_detached,
+    resolve_ms_column,
     select_vis_nodes,
     wrapped_angle_diff,
 )
@@ -830,6 +831,7 @@ def scan_ms(
     check_telescope,
     phase_dir,
     channels_per_image,
+    flag_column="FLAG",
 ):
     """Read what set-up needs from the MSs: the extent of the data and the bands.
 
@@ -837,19 +839,17 @@ def scan_ms(
     and what a reused scratch skips: ``derived`` is stored in its record.
 
     Returns:
-        ``(derived, selected, all_freqs, vis_col, wgt_col)``: ``derived`` is
+        ``(derived, selected, all_freqs)``: ``derived`` is
         JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
         ``min_chan_width``, ``band_centres``, ``field_centres``, ``radec_new``,
         ``times``); ``selected`` caches each node for the pass-1 dispatch;
-        ``all_freqs`` every selected channel (the wizards' frequency check);
-        ``vis_col``/``wgt_col`` the data group's column names.
+        ``all_freqs`` every selected channel (the wizards' frequency check).
     """
     all_freqs = []
     all_chan_widths = []
     max_blength = 0.0
     # 3D: bounds |uv| after any rephasing, which max_blength (uv only) does not
     max_uvw = 0.0
-    vis_col = wgt_col = None
     selected = []  # cached (ims, node, freqs_node, times_node, chan0, field_radec) for the dispatch loop
     for ims, ms_name in enumerate(ms):
         dt_kwargs = get_engine(ms_name, partition_columns)
@@ -875,10 +875,11 @@ def scan_ms(
             freq_max=freq_max,
         ):
             node = dt[sel.path]
-            if vis_col is None:
-                vis_col = node.ds.attrs["data_groups"][data_group]["correlated_data"]
-            if wgt_col is None:
-                wgt_col = node.ds.attrs["data_groups"][data_group]["weight"]
+            flags = resolve_ms_column(flag_column, node.ds.attrs["data_groups"][data_group])
+            if flags not in node.ds.data_vars:
+                raise ValueError(
+                    f"Flag column {flags!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
+                )
             # chan0 indexes the *unsliced* node, which is also what the dispatch
             # loop applies its isel to
             ds = node.ds.isel(frequency=slice(sel.chan0, sel.chan0 + sel.nchan))
@@ -944,7 +945,7 @@ def scan_ms(
         "radec_new": None if radec_new is None else [float(v) for v in radec_new],
         "times": [float(times.min()), float(times.mean()), float(times.max())],
     }
-    return derived, selected, all_freqs, vis_col, wgt_col
+    return derived, selected, all_freqs
 
 
 def settled_free_resources(timeout: float = 10.0, poll: float = 0.1) -> dict:
@@ -1501,6 +1502,7 @@ def imager(
         # parsed, so "1.4e9:" and "1400000000:" agree; None for an open end
         freq_range=[None if np.isinf(f) else float(f) for f in (freq_min, freq_max)],
         data_column=data_column,
+        flag_column=flag_column,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,
@@ -1580,20 +1582,12 @@ def imager(
         dc2 = None
         operator = None
 
-    # The "DATA" sentinel resolves to the data group's correlated_data variable
-    # (e.g. "VISIBILITY" for the base group) via the data_groups mechanism rather
-    # than a hardcoded name; resolved from the first visibility node below.
-    # (sjperkins, PR #252 review.)
-    vis_col = None
-    # same for the weight column: "WEIGHT_SPECTRUM" is exposed as "WEIGHT" in the datatree
-    wgt_col = None
-
     # ---- the MS metadata, or a reused scratch's record of it ----
     if reuse:
         derived = record["derived"]
         selected = all_freqs = None
     else:
-        derived, selected, all_freqs, vis_col, wgt_col = scan_ms(
+        derived, selected, all_freqs = scan_ms(
             ms,
             partition_columns=partition_columns,
             data_group=data_group,
@@ -1602,18 +1596,11 @@ def imager(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            flag_column=flag_column,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
         )
-        # map the "DATA" sentinel to the data group's correlated_data variable
-        if dc1 == "DATA":
-            dc1 = vis_col
-        if dc2 == "DATA":
-            dc2 = vis_col
-        # map the "WEIGHT_SPECTRUM" sentinel to the data group's weight variable
-        if weight_column is not None and weight_column == "WEIGHT_SPECTRUM":
-            weight_column = wgt_col
     max_blength = float(derived["max_blength"])
     max_uvw = float(derived["max_uvw"])
     max_freq = float(derived["max_freq"])
@@ -1885,6 +1872,11 @@ def imager(
         band_extent = {}
         for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks in zip(selected, node_masks_list):
             scan_name = np.unique(node.ds.scan_name.load().values).item()
+            group = node.ds.attrs["data_groups"][data_group]
+            vis1 = resolve_ms_column(dc1, group)
+            vis2 = resolve_ms_column(dc2, group)
+            flags = resolve_ms_column(flag_column, group)
+            weights = resolve_ms_column(weight_column, group)
             nchan_node = freqs_node.size
             ntimes_node = times_node.size
             if integrations_per_image in (0, None, -1):
@@ -1922,7 +1914,7 @@ def imager(
                     for bg, bl_idx in node_masks.items():
                         subdt_bg = subdt if bl_idx is None else subdt.isel(baseline_id=bl_idx)
                         # lazy: nbytes comes from shapes and dtypes, nothing is read
-                        p1_vars = needed_variables(subdt_bg.ds, dc1, dc2, sigma_column, weight_column)
+                        p1_vars = needed_variables(subdt_bg.ds, vis1, vis2, sigma_column, weights, flags)
                         sizes = subdt_bg.ds.sizes
                         p1_bytes = pass1_task_bytes(
                             int(subdt_bg.ds[p1_vars].nbytes),
@@ -1935,8 +1927,8 @@ def imager(
                         p1_tasks.append(
                             (
                                 dict(
-                                    dc1=dc1,
-                                    dc2=dc2,
+                                    dc1=vis1,
+                                    dc2=vis2,
                                     operator=operator,
                                     node_dt=subdt_bg,
                                     scratch_store=scratch_url,
@@ -1946,7 +1938,8 @@ def imager(
                                     freq_nominal=band_centres[bandid],
                                     precision=precision,
                                     sigma_column=sigma_column,
-                                    weight_column=weight_column,
+                                    weight_column=weights,
+                                    flag_column=flags,
                                     product=product,
                                     chan_average=chan_average,
                                     bda_decorr=bda_decorr,

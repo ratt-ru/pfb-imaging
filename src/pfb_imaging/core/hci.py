@@ -34,7 +34,7 @@ from pfb_imaging.utils.hci_common import (
 )
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
-from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
+from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, resolve_ms_column, select_vis_nodes
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
 
@@ -565,15 +565,9 @@ def hci(
         operator = None
 
     # MSv2 column names -> the data group's MSv4 variables
-    grp = plan.nodes[(plan.items[0].ms_index, plan.items[0].node_path)].data_group
-    col_map = {"DATA": grp["correlated_data"], "WEIGHT_SPECTRUM": grp["weight"], "FLAG": grp["flag"]}
-
-    def resolve(name: str | None) -> str | None:
-        return None if name is None else col_map.get(name, name)
-
     wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
-        missing = [n for n in wanted if n is not None and resolve(n) not in pn.data_vars]
+        missing = [n for n in wanted if n is not None and resolve_ms_column(n, pn.data_group) not in pn.data_vars]
         if missing:
             log.error_and_raise(
                 f"{missing} not found in data group {data_group!r} of {ms[ims]} node {path}; "
@@ -690,13 +684,13 @@ def hci(
         write_transient_spectra(inject_transients, plan.all_times, plan.all_freqs)
 
     cfg = HciConfig(
-        dc1=resolve(dc1),
-        dc2=resolve(dc2),
+        dc1=dc1,
+        dc2=dc2,
         operator=operator,
-        model_column=resolve(model_column),
-        weight_column=resolve(weight_column),
+        model_column=model_column,
+        weight_column=weight_column,
         sigma_column=sigma_column,
-        flag_column=resolve(flag_column),
+        flag_column=flag_column,
         product=product,
         precision=precision,
         nx=nx,
