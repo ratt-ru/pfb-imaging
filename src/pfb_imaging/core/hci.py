@@ -18,26 +18,37 @@ import psutil
 import ray
 import xarray as xr
 from ducc0.misc import resize_thread_pool
+from rarg_python_patterns.multiton import Multiton
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
-from pfb_imaging.utils.hci_actors import CubeWriterImpl, HciWorkerImpl
+from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
+from pfb_imaging.utils.fits import write_fits_vars
+from pfb_imaging.utils.gains import gain_terms, node_gain_grid
+from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
     default_phase_dir,
     hci_beam_band,
     hci_beam_wizard,
     image_centre_deg,
-    write_fits_vars,
+    padded_axis_size,
     write_transient_spectra,
 )
+from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
-from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
-from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
+from pfb_imaging.utils.misc import check_gridder_epsilon, parse_sky_coords, set_image_size, to_mjd_time
+from pfb_imaging.utils.msv4 import (
+    get_engine,
+    ignore_xarray_ms_warnings,
+    parse_data_column,
+    resolve_ms_column,
+    select_vis_nodes,
+)
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
-from pfb_imaging.utils.uvw import UVWPlan, choose_uvw_plan
+from pfb_imaging.utils.uvw import UVWPlan, choose_uvw_plan, same_phase_centre
+from pfb_imaging.utils.weighting import UVSelection
 
 # module scope so the spawned planning processes, which re-import this module, filter too
 ignore_xarray_ms_warnings()
@@ -56,14 +67,15 @@ class WorkItem:
 
     ms_index: int
     node_path: str
-    time: slice  # full-node indices
+    time: slice | np.ndarray  # full-node indices in chronological order
     frequency: slice  # full-node indices (already offset by SelectedNode.chan0)
     time_index: int  # into the output TIME axis
     band_index: int  # into the output FREQ axis
     block: int  # time_index // images_per_chunk
+    beam_band: str | None = None
 
     @property
-    def region(self) -> dict[str, slice]:
+    def region(self) -> dict[str, slice | np.ndarray]:
         return {"time": self.time, "frequency": self.frequency}
 
 
@@ -76,7 +88,10 @@ class PlannedNode:
     antenna_names: tuple[str, ...]  # antenna_xds order, as the workers index gains
     times_unix: np.ndarray  # the node's time coordinate
     freqs: np.ndarray  # Hz, the selected channels: the union of the node's image regions
+    ncorr: int
     data_vars: frozenset[str]  # the node's data variables
+    beam_band: str | None
+    time_index: slice | np.ndarray | None  # selected integrations on the full time axis
     data_group: dict  # the node's entry for the requested data group, e.g. {"correlated_data": ...}
 
 
@@ -137,7 +152,9 @@ def _scan_tree(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
-    probe_uvw_engine: str | None = None,
+    auto_beam: bool = False,
+    quack: int = 0,
+    uvw_probe: tuple[str, np.ndarray] | None = None,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -151,13 +168,18 @@ def _scan_tree(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
+        chronological=True,
     ):
         node = dt[sel.path]
-        if probe_uvw_engine and ims not in scan.uvw_plans:
-            scan.uvw_plans[ims] = choose_uvw_plan(node, sel.field_radec, probe_uvw_engine)
-        tmjd = to_mjd_time(node.ds.time.values)
+        if quack or sel.time_order is not None:
+            node = node.isel(time=sel.time_index())
+        ds = node.ds
+        if uvw_probe and ims not in scan.uvw_plans and not same_phase_centre(sel.field_radec, uvw_probe[1]):
+            scan.uvw_plans[ims] = choose_uvw_plan(node, sel.field_radec, uvw_probe[0])
+        tmjd = to_mjd_time(ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
-        uvw = node.ds.UVW.values  # coordinates only; never a blanket node load
+        uvw = ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
             max_blength = max(max_blength, float(np.hypot(uvw[:, 0], uvw[:, 1]).max()))
@@ -171,9 +193,12 @@ def _scan_tree(
             str(sel.scan_name),
             str(sel.field_name),
             tuple(map(str, node["antenna_xds"].antenna_name.values)),
-            node.ds.time.values,
+            ds.time.values,
             freqs,
+            len(sel.corr_types),
             frozenset(node.ds.data_vars),
+            detect_beam_band(node) if auto_beam else None,
+            sel.time_index() if quack or sel.time_order is not None else None,
             dict(node.ds.attrs["data_groups"][data_group]),
         )
         ipi = tmjd.size if integrations_per_image in _WHOLE else integrations_per_image
@@ -186,7 +211,7 @@ def _scan_tree(
                     (
                         ims,
                         sel.path,
-                        slice(t0, t1),
+                        sel.time_index(t0, t1),
                         slice(sel.chan0 + f0, sel.chan0 + f1),
                         float(np.mean(tmjd[t0:t1])),
                         float(np.mean(freqs[f0:f1])),
@@ -206,10 +231,13 @@ def _scan_ms(ims: int, ms_name: str, kw: dict) -> _MsScan:
         dt.close()
 
 
-def _probe_uvw_ms(ms: str, path: str, field_dir: np.ndarray, engine: str) -> UVWPlan:
+def _probe_uvw_ms(
+    ms: str, path: str, field_dir: np.ndarray, engine: str, time_index: slice | np.ndarray | None
+) -> UVWPlan:
     """Preflight one MS when a mosaic tangent point emerged only after planning."""
     with xr.open_datatree(ms, **get_engine(ms)) as dt:
-        return choose_uvw_plan(dt[path], field_dir, engine)
+        node = dt[path] if time_index is None else dt[path].isel(time=time_index)
+        return choose_uvw_plan(node, field_dir, engine)
 
 
 def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
@@ -243,7 +271,7 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
             )
         seen.add((ti, bi))
         channel_width[bi] = fw
-        items.append(WorkItem(ims, path, ts, fs, ti, bi, ti // images_per_chunk))
+        items.append(WorkItem(ims, path, ts, fs, ti, bi, ti // images_per_chunk, nodes[(ims, path)].beam_band))
     items.sort(key=lambda it: (it.block, it.band_index, it.time_index))
     expected = Counter((it.band_index, it.block) for it in items)
     return HciPlan(
@@ -274,7 +302,9 @@ def plan_images(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
-    probe_uvw_engine: str | None = None,
+    auto_beam: bool = False,
+    quack: int = 0,
+    uvw_probe: tuple[str, np.ndarray] | None = None,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -290,7 +320,9 @@ def plan_images(
         scan_names: Scan names to keep; None keeps all.
         freq_min: Lower frequency bound in Hz, inclusive.
         freq_max: Upper frequency bound in Hz, inclusive.
-        probe_uvw_engine: Preflight the requested synthesis engine for explicit rephasing.
+        auto_beam: Identify the receiver on each full spectral window and attach it to every work item.
+        quack: Timestamps to discard at each scan edge before forming image regions.
+        uvw_probe: Requested synthesis engine and explicit target phase centre for preflight.
 
     Returns:
         The HciPlan.
@@ -310,8 +342,10 @@ def plan_images(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        auto_beam=auto_beam,
+        quack=quack,
     )
-    kw["probe_uvw_engine"] = probe_uvw_engine
+    kw["uvw_probe"] = uvw_probe
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
 
@@ -395,7 +429,6 @@ def hci(
     psf_relative_size: float | None = None,
     robustness: float | None = None,
     target: str | None = None,
-    l2_reweight_dof: int | None = None,
     eta: float = 1e-05,
     psf_out: bool = False,
     weight_grid_out: bool = False,
@@ -420,6 +453,12 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    dirty_column: str | None = None,
+    output_format: str = "legacy",
+    quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
     uvw_engine: str = "auto",
 ):
     """Produce high cadence residual images from MSv4 data.
@@ -470,6 +509,7 @@ def hci(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/hci_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
     if uvw_engine not in ("auto", "measures", "katpoint"):
         raise ValueError(f"Unknown --uvw-engine {uvw_engine!r}")
     phases = PhaseClock(log)
@@ -503,22 +543,16 @@ def hci(
     ms = msnames
     opts_dict["ms"] = ms
     if gain_table is not None:
-        # gains.qc/NET or gains.qc::NET; an unmatched pattern is kept so the count
-        # check below reports first and open_term then names the missing term
-        gainnames = []
-        for gt in map(str, gain_table):
-            gainnames += glob_uris(term_path(gt)) or [term_path(gt)]
-        gain_table = [g.removeprefix("file://") for g in gainnames]
+        gain_table = gain_terms(gain_table, len(ms))
         opts_dict["gain_table"] = gain_table
 
     log.log_options_dict(opts_dict, title="HCI options")
 
     # refusals before any I/O-heavy work
-    if weight_grid_out:
-        log.error_and_raise(
-            "--weight-grid-out is not supported by hci: the cube scaffold has no weight_grid",
-            NotImplementedError,
-        )
+    if output_format not in ("legacy", "xradio"):
+        log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
+    if weight_grid_out and robustness is None:
+        log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
         log.error_and_raise("Use the degrid app to populate a model column instead", NotImplementedError)
     if spatial_chunk < 1:
@@ -532,11 +566,6 @@ def hci(
             "--sigma-column is not supported by hci: xarray-ms does not expose SIGMA. Use --weight-column",
             NotImplementedError,
         )
-    if gain_table is not None:
-        if len(gain_table) != len(ms):
-            log.error_and_raise(f"Need one gain table per MS: got {len(gain_table)} for {len(ms)} MSs", ValueError)
-        for g in gain_table:
-            open_term(g)  # fail now, not in a worker
     try:
         beam_band = hci_beam_band(beam_model)
     except ValueError as e:
@@ -561,7 +590,7 @@ def hci(
         ms,
         nprocs=nplan,
         log=log,
-        probe_uvw_engine=uvw_engine if phase_dir else None,
+        uvw_probe=(uvw_engine, parse_sky_coords(phase_dir)) if phase_dir else None,
         integrations_per_image=integrations_per_image,
         channels_per_image=channels_per_image,
         images_per_chunk=images_per_chunk,
@@ -571,32 +600,17 @@ def hci(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        auto_beam=beam_band == "AUTO",
+        quack=quack,
     )
     phases.lap("Plan")
 
-    # crude column arithmetic
-    dc = data_column.replace(" ", "")
-    if "+" in dc:
-        dc1, dc2 = dc.split("+")
-        operator = "+"
-    elif "-" in dc:
-        dc1, dc2 = dc.split("-")
-        operator = "-"
-    else:
-        dc1 = dc
-        dc2 = None
-        operator = None
+    dc1, dc2, operator = parse_data_column(data_column)
 
     # MSv2 column names -> the data group's MSv4 variables
-    grp = plan.nodes[(plan.items[0].ms_index, plan.items[0].node_path)].data_group
-    col_map = {"DATA": grp["correlated_data"], "WEIGHT_SPECTRUM": grp["weight"], "FLAG": grp["flag"]}
-
-    def resolve(name: str | None) -> str | None:
-        return None if name is None else col_map.get(name, name)
-
-    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
-        missing = [n for n in wanted if n is not None and resolve(n) not in pn.data_vars]
+        missing = [n for n in wanted if n is not None and resolve_ms_column(n, pn.data_group) not in pn.data_vars]
         if missing:
             log.error_and_raise(
                 f"{missing} not found in data group {data_group!r} of {ms[ims]} node {path}; "
@@ -609,19 +623,21 @@ def hci(
         missing_ants = {}
         for (ims, path), pn in plan.nodes.items():
             try:
-                missing = check_node_grid(
+                grid = node_gain_grid(
                     gain_table[ims],
                     pn.scan_name,
                     pn.times_unix,
                     pn.freqs,
                     field_name=pn.field_name,
                     antenna_names=pn.antenna_names,
+                    wgt_mode=wgt_mode,
+                    ncorr=pn.ncorr,
                 )
             except ValueError as e:
                 log.error_and_raise(
                     f"Gain term {gain_table[ims]} does not apply to {ms[ims]} node {path}: {e}", ValueError
                 )
-            missing_ants.setdefault(ims, set()).update(missing)
+            missing_ants.setdefault(ims, set()).update(grid.missing)
         for ims, missing in missing_ants.items():
             if missing:
                 log.warning(f"Antennas {sorted(missing)} are not in {gain_table[ims]}; their data will be flagged")
@@ -660,12 +676,13 @@ def hci(
             ImportError,
         )
     if phase_dir is not None:
+        phase_ref = parse_sky_coords(phase_dir)
         # Explicit rephasing probed the already-open trees during planning. An implicit
         # mosaic centre is known only after combining the distinct fields across all MSs.
         missing = {}
         for (ims, path), field_dir in zip(plan.nodes, plan.field_radecs, strict=True):
-            if ims not in plan.uvw_plans:
-                missing.setdefault(ims, (ms[ims], path, field_dir, uvw_engine))
+            if ims not in plan.uvw_plans and not same_phase_centre(phase_ref, field_dir):
+                missing.setdefault(ims, (ms[ims], path, field_dir, uvw_engine, plan.nodes[(ims, path)].time_index))
         if len(missing) > 1 and nplan > 1:
             with ProcessPoolExecutor(min(nplan, len(missing)), mp_context=multiprocessing.get_context("spawn")) as ex:
                 pending = {ims: ex.submit(_probe_uvw_ms, *args) for ims, args in missing.items()}
@@ -679,6 +696,14 @@ def hci(
         plan.field_radecs[:, 0], plan.field_radecs[:, 1], phase_dir, target, plan.out_times
     )
 
+    auto_wizards = {}
+    if beam_band == "AUTO":
+        ranges = beam_frequency_ranges((node.beam_band, node.freqs) for node in plan.nodes.values())
+        for band, bounds in ranges.items():
+            wizard = hci_beam_wizard(band)
+            wizard.check_freqs(bounds)
+            auto_wizards[band] = Multiton(hci_beam_wizard, band)
+            del wizard
     # every refusal is behind us: only now may an existing cube go
     if fds_fs.exists(fds_url):
         log.info(f"Overwriting {output_dataset}")
@@ -702,7 +727,13 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
+        dirty_out=dirty_column is not None,
+        weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
+        if weight_grid_out
+        else None,
     )
+    if output_format == "xradio":
+        scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
     nband = plan.out_freqs.size
@@ -713,7 +744,7 @@ def hci(
     chunk = scaffold.cube.encoding.get("chunks") or tuple(c[0] for c in scaffold.cube.chunks)
     log.info(f"Cube chunks = {dict(zip(scaffold.cube.dims, chunk))}: {np.prod(chunk) * 4 / 2**20:.1f} MiB uncompressed")
 
-    per_image = nx * ny * (1 + (beam_model is not None)) + (nx_psf * ny_psf if psf_out else 0)
+    per_image = sum(np.prod(scaffold[v].shape[-2:]) for v in IMAGE_VARS if v in scaffold)
     est = max_simul_chunks * nband * images_per_chunk * per_image * nstokes * 4  # float32 slabs
     log.info(
         f"Writer holds up to {max_simul_chunks} time blocks of {images_per_chunk} images per band: "
@@ -728,13 +759,15 @@ def hci(
         write_transient_spectra(inject_transients, plan.all_times, plan.all_freqs)
 
     cfg = HciConfig(
-        dc1=resolve(dc1),
-        dc2=resolve(dc2),
+        dc1=dc1,
+        dc2=dc2,
         operator=operator,
-        model_column=resolve(model_column),
-        weight_column=resolve(weight_column),
+        model_column=model_column,
+        weight_column=weight_column,
+        dirty_column=dirty_column,
+        weight_grid_out=weight_grid_out,
         sigma_column=sigma_column,
-        flag_column=resolve(flag_column),
+        flag_column=flag_column,
         product=product,
         precision=precision,
         nx=nx,
@@ -743,6 +776,7 @@ def hci(
         psf_relative_size=psf_relative_size,
         phase_dir=phase_dir,
         target=target,
+        uv_selection=uv_selection,
         robustness=robustness,
         min_padding=min_padding,
         filter_counts_level=filter_counts_level,
@@ -756,7 +790,6 @@ def hci(
         cg_tol=cg_tol,
         cg_maxit=cg_maxit,
         psf_out=psf_out,
-        l2_reweight_dof=l2_reweight_dof,
         wgt_mode=wgt_mode,
         inject_transients=inject_transients,
         nthreads=nthreads,
@@ -777,7 +810,9 @@ def hci(
     actors = []
     try:
         beam_ref = None
-        if beam_model is not None:
+        if auto_wizards:
+            beam_ref = ray.put(auto_wizards)
+        elif beam_model is not None:
             log.info(f"Initialising a meerkat-beams BeamWizard for band {beam_band}")
             beam_ref = ray.put(hci_beam_wizard(beam_band))
             phases.lap("Beam wizard")

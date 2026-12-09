@@ -28,9 +28,16 @@ from pfb_imaging.utils.baselines import (
     preflight_baseline_groups,
     resolve_group_beam_cache,
 )
-from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
+from pfb_imaging.utils.beam import (
+    BEAM_DISH_DIAMETER,
+    beam_frequency_ranges,
+    beam_grid,
+    beam_wizard_options,
+    detect_beam_band,
+)
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
+from pfb_imaging.utils.gains import gain_revision, gain_terms, node_gain_grid
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -55,13 +62,15 @@ from pfb_imaging.utils.msv4 import (
     get_engine,
     ignore_xarray_ms_warnings,
     load_detached,
+    parse_data_column,
+    resolve_ms_column,
     select_vis_nodes,
     wrapped_angle_diff,
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.uvw import choose_uvw_plan
-from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, briggs_floor, write_group_counts
+from pfb_imaging.utils.uvw import choose_uvw_plan, same_phase_centre
+from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, UVSelection, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
 
@@ -70,7 +79,7 @@ log = pfb_logging.get_logger("IMAGER")
 
 
 def _partition_fits(
-    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam
+    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam, stokes=None
 ):
     """Write one partition's sanity-check FITS (dirty [+residual] [+psf] [+beam]).
 
@@ -98,6 +107,7 @@ def _partition_fits(
             l0=meta.get("l0", 0.0),
             m0=meta.get("m0", 0.0),
             ncorr=ncorr,
+            stokes=stokes,
         )
 
     # the group suffix is conditional: with grouping off there is one partition
@@ -692,6 +702,7 @@ def _grid_image_body(
                 cell_rad,
                 do_psf=do_psf,
                 do_beam=part_fits_beam,
+                stokes=corr,
             )
 
         dirty_sum += prod["DIRTY"]
@@ -829,8 +840,10 @@ def scan_ms(
     freq_min,
     freq_max,
     check_telescope,
+    quack: int = 0,
     phase_dir,
     channels_per_image,
+    columns=("FLAG",),
 ):
     """Read what set-up needs from the MSs: the extent of the data and the bands.
 
@@ -842,15 +855,14 @@ def scan_ms(
         JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
         ``min_chan_width``, ``band_centres``, ``field_centres``, ``radec_new``,
         ``times``); ``selected`` caches each node for the pass-1 dispatch;
-        ``all_freqs`` every selected channel (the wizards' frequency check);
-        ``vis_col``/``wgt_col`` the data group's column names.
+        ``all_freqs`` every selected channel (the wizards' frequency check). The last two entries
+        name the first group's data and weight columns.
     """
     all_freqs = []
     all_chan_widths = []
     max_blength = 0.0
     # 3D: bounds |uv| after any rephasing, which max_blength (uv only) does not
     max_uvw = 0.0
-    vis_col = wgt_col = None
     selected = []  # cached (ims, node, freqs_node, times_node, chan0, field_radec) for the dispatch loop
     for ims, ms_name in enumerate(ms):
         dt_kwargs = get_engine(ms_name, partition_columns)
@@ -874,12 +886,18 @@ def scan_ms(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
+            chronological=True,
         ):
             node = dt[sel.path]
-            if vis_col is None:
-                vis_col = node.ds.attrs["data_groups"][data_group]["correlated_data"]
-            if wgt_col is None:
-                wgt_col = node.ds.attrs["data_groups"][data_group]["weight"]
+            group = node.ds.attrs["data_groups"][data_group]
+            for name in columns:
+                if name is not None and (column := resolve_ms_column(name, group)) not in node.ds.data_vars:
+                    raise ValueError(
+                        f"Column {column!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
+                    )
+            if quack or sel.time_order is not None:
+                node = node.isel(time=sel.time_index())
             # chan0 indexes the *unsliced* node, which is also what the dispatch
             # loop applies its isel to
             ds = node.ds.isel(frequency=slice(sel.chan0, sel.chan0 + sel.nchan))
@@ -945,7 +963,8 @@ def scan_ms(
         "radec_new": None if radec_new is None else [float(v) for v in radec_new],
         "times": [float(times.min()), float(times.mean()), float(times.max())],
     }
-    return derived, selected, all_freqs, vis_col, wgt_col
+    group = selected[0][1].ds.attrs["data_groups"][data_group]
+    return derived, selected, all_freqs, group["correlated_data"], group["weight"]
 
 
 def settled_free_resources(timeout: float = 10.0, poll: float = 0.1) -> dict:
@@ -1090,7 +1109,9 @@ def pass1_inputs(**kwargs) -> dict:
             v = v.item()
         out[k] = v
     beam_model = out.get("beam_model")
-    if beam_model is not None and not isinstance(beam_model, str):
+    if isinstance(beam_model, str) and beam_model.lower() == "auto":
+        out["beam_model"] = "auto"
+    elif beam_model is not None and not isinstance(beam_model, str):
         out["beam_model"] = f"<{type(beam_model).__name__} object {uuid.uuid4().hex}>"
     return json.loads(json.dumps(out))
 
@@ -1171,7 +1192,7 @@ def counts_grid(max_uvw, max_freq, max_fov_rad, min_padding):
     return n, n, 1.0 / (n * du)
 
 
-def field_beam_axis(wizards, reach_deg, max_freq):
+def field_beam_axis(wizards, reach_deg, max_freq, groups=None):
     """The field-centred beam axis every pass-1 piece evaluates its beam on (#365, #354).
 
     It reaches ``reach_deg`` from the pointing (:func:`pointing_reach`), at the
@@ -1202,7 +1223,7 @@ def field_beam_axis(wizards, reach_deg, max_freq):
         dx = float(max(np.abs(np.diff(x)).max(), np.abs(np.diff(y)).max()))
         limit_deg = min(limit_deg, cover - 2.0 * dx)
     # the largest dish any of these beams describes bounds the error for all of them
-    dish = max(BEAM_DISH_DIAMETER.get(g, BEAM_DISH_DIAMETER["MPMP"]) for g in wizards)
+    dish = max(BEAM_DISH_DIAMETER.get(g, BEAM_DISH_DIAMETER["MPMP"]) for g in (wizards if groups is None else groups))
     cell = float(np.diff(beam_grid(max_freq, dish, 0.0))[0])
     axis_deg = min(reach_deg, limit_deg - np.sqrt(2.0) * cell)
     return beam_grid(max_freq, dish, axis_deg), axis_deg, limit_deg
@@ -1305,6 +1326,11 @@ def imager(
     fits_cubes: bool = True,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
+    model_column: str | None = None,
     uvw_engine: str = "auto",
 ):
     """
@@ -1328,6 +1354,7 @@ def imager(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/imager_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
     if uvw_engine not in ("auto", "measures", "katpoint"):
         raise ValueError(f"Unknown --uvw-engine {uvw_engine!r}")
 
@@ -1403,19 +1430,11 @@ def imager(
             ValueError,
         )
 
+    revisions = None
     if gain_table is not None:
-        # The MSv4 imager never carried the MSv2 path's gain application across:
-        # the option was validated, globbed and logged, and then dropped, so a
-        # calibrated-imaging run produced uncalibrated images silently (#333).
-        # Refuse until the gains are threaded into `stokes_vis` -- `pfb hci`
-        # does apply them, and is the MSv2-era path that still works.
-        log.error_and_raise(
-            "--gain-table is not implemented for pfb imager: the MSv4 path does not apply "
-            "gains, and accepting the option would produce uncalibrated images with no "
-            "warning (issue #333). Image a corrected-data column instead, or use pfb hci, "
-            "which does apply gains.",
-            NotImplementedError,
-        )
+        gain_table = gain_terms(gain_table, len(ms))
+        revisions = [gain_revision(spec) for spec in gain_table]
+        opts_dict["gain_table"] = gain_table
 
     if l2_reweight_dof is not None:
         if transfer_model_from is None:
@@ -1502,6 +1521,10 @@ def imager(
     # the counts grid, compared below once the record's data extent is known.
     inputs = pass1_inputs(
         ms=ms,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
+        quack=quack or None,  # missing in older scratch records with no trimming
         # selection is by membership, so the order names are given in is irrelevant
         field_names=None if field_names is None else sorted(field_names),
         spw_names=None if spw_names is None else sorted(spw_names),
@@ -1509,6 +1532,10 @@ def imager(
         # parsed, so "1.4e9:" and "1400000000:" agree; None for an open end
         freq_range=[None if np.isinf(f) else float(f) for f in (freq_min, freq_max)],
         data_column=data_column,
+        flag_column=flag_column,
+        model_column=model_column,
+        gain_table=gain_table,
+        gain_revisions=revisions,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,
@@ -1576,33 +1603,14 @@ def imager(
                 f"Run with --rebuild-scratch to run pass 1 again, or change the options back.",
                 RuntimeError,
             )
-    # crude column arithmetic
-    dc = data_column.replace(" ", "")
-    if "+" in dc:
-        dc1, dc2 = dc.split("+")
-        operator = "+"
-    elif "-" in dc:
-        dc1, dc2 = dc.split("-")
-        operator = "-"
-    else:
-        dc1 = dc
-        dc2 = None
-        operator = None
-
-    # The "DATA" sentinel resolves to the data group's correlated_data variable
-    # (e.g. "VISIBILITY" for the base group) via the data_groups mechanism rather
-    # than a hardcoded name; resolved from the first visibility node below.
-    # (sjperkins, PR #252 review.)
-    vis_col = None
-    # same for the weight column: "WEIGHT_SPECTRUM" is exposed as "WEIGHT" in the datatree
-    wgt_col = None
+    dc1, dc2, operator = parse_data_column(data_column)
 
     # ---- the MS metadata, or a reused scratch's record of it ----
     if reuse:
         derived = record["derived"]
         selected = all_freqs = None
     else:
-        derived, selected, all_freqs, vis_col, wgt_col = scan_ms(
+        derived, selected, all_freqs, _, _ = scan_ms(
             ms,
             partition_columns=partition_columns,
             data_group=data_group,
@@ -1611,18 +1619,29 @@ def imager(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            columns=(dc1, dc2, model_column, flag_column, sigma_column or weight_column),
+            quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
         )
-        # map the "DATA" sentinel to the data group's correlated_data variable
-        if dc1 == "DATA":
-            dc1 = vis_col
-        if dc2 == "DATA":
-            dc2 = vis_col
-        # map the "WEIGHT_SPECTRUM" sentinel to the data group's weight variable
-        if weight_column is not None and weight_column == "WEIGHT_SPECTRUM":
-            weight_column = wgt_col
+    gain_grids = []
+    if gain_table is not None and not reuse:
+        for ims, node, freqs_node, times_node, _chan0, _radec in selected:
+            grid = node_gain_grid(
+                gain_table[ims],
+                str(np.unique(node.ds.scan_name.values).item()),
+                times_node,
+                freqs_node,
+                str(np.unique(node.ds.field_name.values).item()),
+                node["antenna_xds"].antenna_name.values,
+                ncorr=node.ds.sizes["polarization"],
+                wgt_mode=wgt_mode,
+                revision=revisions[ims],
+            )
+            if grid.missing:
+                log.warning(f"Antennas {list(grid.missing)} missing from {gain_table[ims]} on {node.path} are flagged")
+            gain_grids.append(grid)
     max_blength = float(derived["max_blength"])
     max_uvw = float(derived["max_uvw"])
     max_freq = float(derived["max_freq"])
@@ -1639,11 +1658,7 @@ def imager(
 
     # A cached pass 1 needs no UVW synthesis. Target coordinates are resolved even on reuse.
     named_target = target is not None and len(target.split(",")) != 2
-    rephase = (
-        not reuse
-        and radec_new is not None
-        and not all(np.allclose(radec_new, fc, rtol=0, atol=1e-9) for fc in field_centres)
-    )
+    rephase = not reuse and radec_new is not None and not all(same_phase_centre(radec_new, fc) for fc in field_centres)
     if named_target and importlib.util.find_spec("pyrap") is None:
         log.error_and_raise(
             "A named --target needs python-casacore: install pfb-imaging[casacore]",
@@ -1653,7 +1668,7 @@ def imager(
     uvw_plans = {}
     if rephase:
         for ims, node, _, _, _, field_dir in selected:
-            if ims not in uvw_plans and not np.allclose(radec_new, field_dir, rtol=0, atol=1e-9):
+            if ims not in uvw_plans and not same_phase_centre(radec_new, field_dir):
                 uvw_plans[ims] = choose_uvw_plan(node, field_dir, uvw_engine)
                 log.info(f"UVW preflight for {ms[ims]}: {uvw_plans[ims]}")
 
@@ -1725,6 +1740,12 @@ def imager(
         # group would stage MdV-2026 products for a beam no task consumes.
         # Still strictly per node: different scans/SPWs can carry different antenna
         # subsets, so baseline_id indices are only valid for their own node.
+        node_bands = [beam_model] * len(selected)
+        if isinstance(beam_model, str) and beam_model.lower() == "auto":
+            node_bands = [detect_beam_band(node) for _, node, *_ in selected]
+            if baseline_groups:
+                for band in set(node_bands):
+                    preflight_baseline_groups(band, antenna_groups)
         node_masks_list = []
         for _ims, node, _f, _t, _c, _r in selected:
             if not baseline_groups:
@@ -1739,9 +1760,10 @@ def imager(
             log.info("Baseline groups present: " + ", ".join(present_groups))
             if beam_model is not None and not isinstance(beam_model, BeamWizard):
                 # may repoint MBEAMS_CACHE_DIR, so before the workers inherit it
-                missing = resolve_group_beam_cache(str(beam_model).upper(), present_groups)
-                if missing:
-                    log.error_and_raise(missing, RuntimeError)
+                for band in {str(band).upper() for band in node_bands}:
+                    missing = resolve_group_beam_cache(band, present_groups)
+                    if missing:
+                        log.error_and_raise(missing, RuntimeError)
                 env_vars["MBEAMS_CACHE_DIR"] = os.environ["MBEAMS_CACHE_DIR"]
 
         # MeerKAT band name -> BeamWizard from the meerkat-beams band cache (the
@@ -1760,32 +1782,29 @@ def imager(
             # does the same, D38). No image_name: detached mode, pass 1 supplies
             # explicit l/m/times/freq.
             groups = present_groups if baseline_groups else [None]
-            if baseline_groups:
-                log.info(f"Initialising a BeamWizard for each of {', '.join(present_groups)}")
-            else:
-                log.info("Assuming MeerKAT data and initialising BeamWizard")
-            kwargs = {
-                g: {"band": beam_model, "freq_extrapolation": BEAM_FREQ_EXTRAPOLATION}
-                | ({} if g is None else {"group": g})
-                for g in groups
-            }
-            wizards = {}
-            for g, kw in kwargs.items():
-                wizards[g] = BeamWizard(**kw)
-                # a piece's beam frequency is a weighted mean of its own channels,
-                # so every selected channel bounds what a worker can ask for (D59)
-                try:
-                    wizards[g].check_freqs(all_freqs)
-                except ValueError as e:
-                    log.error_and_raise(f"beam {g or beam_model}: {e}", ValueError)
-            if baseline_groups:
-                beam_refs = {g: Multiton(BeamWizard, **kw) for g, kw in kwargs.items()}
-            else:
-                beam_model = Multiton(BeamWizard, **kwargs[None])
+            bands = sorted(set(node_bands))
+            log.info(f"Preparing beam models for {', '.join(bands)}")
+            beam_refs = {}
+            frequency_ranges = {}
+            if len(bands) > 1:
+                frequency_ranges = beam_frequency_ranges((band, entry[2]) for band, entry in zip(node_bands, selected))
+            for band in bands:
+                frequencies = frequency_ranges.get(band, all_freqs)
+                for group in groups:
+                    kw = beam_wizard_options(band, group)
+                    wizard = BeamWizard(**kw)
+                    try:
+                        wizard.check_freqs(frequencies)
+                    except ValueError as e:
+                        log.error_and_raise(f"beam {group or band}: {e}", ValueError)
+                    wizards[(band, group)] = wizard
+                    beam_refs[(band, group)] = Multiton(BeamWizard, **kw)
+            del wizard
         elif isinstance(beam_model, BeamWizard):
-            wizards = {getattr(beam_model, "group", None): beam_model}
+            groups = [getattr(beam_model, "group", None)]
+            wizards = {groups[0]: beam_model}
         if wizards:
-            beam_lm, axis_deg, limit_deg = field_beam_axis(wizards, beam_reach_deg, max_freq)
+            beam_lm, axis_deg, limit_deg = field_beam_axis(wizards, beam_reach_deg, max_freq, groups)
             # a reuse checks later images against the same axis
             beam_axis = [float(axis_deg), float(limit_deg)]
             if axis_deg < beam_reach_deg:
@@ -1895,8 +1914,16 @@ def imager(
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
-        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks in zip(selected, node_masks_list):
+        for node_index, ((ims, node, freqs_node, times_node, chan0, _field_radec), node_masks, node_band) in enumerate(
+            zip(selected, node_masks_list, node_bands)
+        ):
             scan_name = np.unique(node.ds.scan_name.load().values).item()
+            group = node.ds.attrs["data_groups"][data_group]
+            vis1 = resolve_ms_column(dc1, group)
+            vis2 = resolve_ms_column(dc2, group)
+            model_var = resolve_ms_column(model_column, group)
+            flags = resolve_ms_column(flag_column, group)
+            weights = resolve_ms_column(weight_column, group)
             nchan_node = freqs_node.size
             ntimes_node = times_node.size
             if integrations_per_image in (0, None, -1):
@@ -1934,21 +1961,31 @@ def imager(
                     for bg, bl_idx in node_masks.items():
                         subdt_bg = subdt if bl_idx is None else subdt.isel(baseline_id=bl_idx)
                         # lazy: nbytes comes from shapes and dtypes, nothing is read
-                        p1_vars = needed_variables(subdt_bg.ds, dc1, dc2, sigma_column, weight_column)
+                        p1_vars = needed_variables(subdt_bg.ds, vis1, vis2, sigma_column, weights, flags, model_var)
                         sizes = subdt_bg.ds.sizes
+                        gain_cells = 0
+                        if gain_table is not None:
+                            grid = gain_grids[node_index]
+                            gain_cells = (
+                                min(sizes["time"], grid.ntime) * min(sizes["frequency"], grid.nfreq) * grid.nant
+                            )
                         p1_bytes = pass1_task_bytes(
                             int(subdt_bg.ds[p1_vars].nbytes),
                             counts_nx * counts_ny,
                             accum_itemsize,
                             ncorr=ncorr_out,
+                            gain_cells=gain_cells,
                             nvis=sizes["time"] * sizes["baseline_id"] * sizes["frequency"],
                             itemsize=itemsize,
                         )
                         p1_tasks.append(
                             (
                                 dict(
-                                    dc1=dc1,
-                                    dc2=dc2,
+                                    dc1=vis1,
+                                    dc2=vis2,
+                                    model_column=model_var,
+                                    gain_spec=gain_table[ims] if gain_table is not None else None,
+                                    gain_revision=revisions[ims] if revisions is not None else None,
                                     operator=operator,
                                     node_dt=subdt_bg,
                                     scratch_store=scratch_url,
@@ -1958,12 +1995,16 @@ def imager(
                                     freq_nominal=band_centres[bandid],
                                     precision=precision,
                                     sigma_column=sigma_column,
-                                    weight_column=weight_column,
+                                    weight_column=weights,
+                                    flag_column=flags,
                                     product=product,
+                                    uv_selection=uv_selection,
                                     chan_average=chan_average,
                                     bda_decorr=bda_decorr,
                                     max_field_of_view=max_field_of_view,
-                                    beam_model=beam_model if beam_refs is None else beam_refs[bg],
+                                    beam_model=beam_model
+                                    if beam_refs is None
+                                    else beam_refs[(node_band, bg if baseline_groups else None)],
                                     wgt_mode=wgt_mode,
                                     max_blength=max_blength,
                                     max_freq=max_freq,

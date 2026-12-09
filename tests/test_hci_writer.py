@@ -1,5 +1,6 @@
 """CubeWriterImpl: one write per slab, fill kept for missing images, hci's reductions."""
 
+import logging
 import pstats
 import random
 from collections import Counter
@@ -7,15 +8,17 @@ from collections import Counter
 import numpy as np
 import pytest
 import xarray as xr
+from astropy.io import fits
 from numpy.testing import assert_allclose
 
+from pfb_imaging.utils.fits import write_fits_vars
 from pfb_imaging.utils.hci_actors import CubeWriterImpl
 from pfb_imaging.utils.hci_common import build_scaffold
 
 NY = NX = 16
 
 
-def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128):
+def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128, dirty_out=False, weight_grid_shape=None):
     ds, _ = build_scaffold(
         5.0e9 + 8.0 * np.arange(ntime),
         1e9 + 1e7 * np.arange(nband),
@@ -32,6 +35,8 @@ def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128):
         spatial_chunk=spatial_chunk,
         images_per_chunk=ipc,
         obs_label=None,
+        dirty_out=dirty_out,
+        weight_grid_shape=weight_grid_shape,
     )
     path = str(tmp_path / "cube.zarr")
     ds.to_zarr(path, mode="w", compute=False)
@@ -124,17 +129,22 @@ def test_accumulate_matches_the_numpy_expression_bit_for_bit():
 
 def test_slab_is_written_in_concurrent_strips_with_gaps_filled(tmp_path):
     """Several Y strips per slab (spatial chunk 8 < NY 16), written by the thread pool."""
-    store = _store(tmp_path, ntime=4, ipc=4, spatial_chunk=8)
+    store = _store(tmp_path, ntime=4, ipc=4, spatial_chunk=8, dirty_out=True)
     w = CubeWriterImpl(store, {(0, 0): 3}, 4, np.array([1e6]), 10.0, write_threads=3)
     ramp = np.arange(NY * NX, dtype=np.float32).reshape(1, NY, NX)
     for t in (0, 1, 3):  # the plan has no image at time 2
         r = _result(t, 0, 0.0)
+        r["dirty"] = 2 * ramp + t
         r["cube"] = ramp + t
         out = w.add(r)
     assert out[0] == (0, 0)
     cube = xr.open_zarr(store).cube.values[0, 0]
     for t in (0, 1, 3):
         np.testing.assert_array_equal(cube[t], ramp[0] + t)
+    dirty = xr.open_zarr(store).dirty.values[0, 0]
+    for t in (0, 1, 3):
+        np.testing.assert_array_equal(dirty[t], 2 * ramp[0] + t)
+    assert np.isnan(dirty[2]).all()
     assert np.isnan(cube[2]).all()
     w.finalise()
 
@@ -274,3 +284,29 @@ def test_multiband_shuffled_with_missing_zero_weight_and_flagged_images(tmp_path
     den = sum(weight[k] ** 2 for k in kept)
     assert_allclose(ds.psf2.values[0], num / den, rtol=1e-6)
     assert_allclose(ds.channel_width.values, [1e6, 2e6, 3e6])
+
+
+def test_padded_grid_slab_and_fits_share_the_folded_uv_axes(tmp_path):
+    shape = (24, 36)
+    store = _store(tmp_path, ntime=3, nband=2, ipc=2, spatial_chunk=8, weight_grid_shape=shape)
+    w = CubeWriterImpl(store, {(1, 0): 1, (1, 1): 1}, 2, np.ones(2), 10.0)
+    image = np.arange(np.prod(shape), dtype=np.float32).reshape(1, *shape)
+    for t in (2, 0):
+        r = _result(t, 1, 1.0)
+        r["weight_grid"] = image + t
+        w.add(r)
+    w.finalise()
+    ds = xr.open_zarr(store)
+    assert ds.weight_grid.dims == ("STOKES", "FREQ", "TIME", "Y_PAD", "X_PAD")
+    assert np.isnan(ds.weight_grid[0, 0]).all()
+    np.testing.assert_array_equal(ds.weight_grid[0, 1, 2], image[0] + 2)
+    assert np.isnan(ds.weight_grid[0, 1, 1]).all()
+    write_fits_vars(store, ["weight_grid", "cube"], tmp_path, 2, logging.getLogger(__name__))
+    data, hdr = fits.getdata(tmp_path / "weight_grid.band0001.fits", header=True)
+    np.testing.assert_array_equal(data, ds.weight_grid[:, 1])
+    assert (hdr["CTYPE1"], hdr["CTYPE2"], hdr["BTYPE"]) == ("UU", "VV", "Briggs weight factor")
+    for axis, coord in ((1, ds.X_PAD), (2, ds.Y_PAD)):
+        assert hdr[f"CDELT{axis}"] == pytest.approx(1 / (coord.size * np.deg2rad(1e-3)))
+        pixels = np.arange(coord.size) + 1
+        assert_allclose(coord, hdr[f"CRVAL{axis}"] + (pixels - hdr[f"CRPIX{axis}"]) * hdr[f"CDELT{axis}"])
+    assert fits.getheader(tmp_path / "cube.band0001.fits")["CTYPE1"] == "RA---SIN"

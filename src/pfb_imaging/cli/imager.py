@@ -132,12 +132,20 @@ def imager(
         str,
         typer.Option(
             help="Data column to image. "
-            "Must be the same across MSs. "
-            "Simple arithmetic is supported ('CORRECTED_DATA-MODEL_DATA'). "
-            "When gains are present this column will be corrected.",
+            "Use --model-column to subtract a model. "
+            "Legacy sums and differences of two input columns are also accepted. "
+            "The gain table corrects these input correlations.",
             rich_help_panel="Data Selection",
         ),
     ] = "DATA",
+    model_column: Annotated[
+        str | None,
+        typer.Option(
+            help="Model visibility column in calibrated correlations. "
+            "With a gain table, its single direction corrupts this model before subtraction from the data.",
+            rich_help_panel="Data Selection",
+        ),
+    ] = None,
     data_group: Annotated[
         str,
         typer.Option(
@@ -175,7 +183,7 @@ def imager(
     flag_column: Annotated[
         str,
         typer.Option(
-            help="Column containing data flags. Must be the same across MSs",
+            help="Spectrum or row flag variable. FLAG selects the flag variable of each MSv4 data group.",
             rich_help_panel="Data Selection",
         ),
     ] = "FLAG",
@@ -183,8 +191,8 @@ def imager(
         list[URI] | None,
         typer.Option(
             parser=parse_upath,
-            help="Not implemented for imager and refused if set. "
-            "Image a corrected-data column, or use hci, which does apply gains.",
+            help="One direction-independent QuartiCal gain term per MS, as gains.qc/NET or gains.qc::NET. "
+            "Full Jones gains require four correlations and --wgt-mode l2.",
             rich_help_panel="Input",
         ),
     ] = None,
@@ -199,6 +207,13 @@ def imager(
             rich_help_panel="Input",
         ),
     ] = None,
+    quack: Annotated[
+        int,
+        typer.Option(
+            help="Discard this many timestamps from each end of every scan before forming images.",
+            rich_help_panel="Input",
+        ),
+    ] = 0,
     integrations_per_image: Annotated[
         int,
         typer.Option(
@@ -248,6 +263,7 @@ def imager(
         str | None,
         typer.Option(
             help="Beam model to use. "
+            "Use auto to select the MeerKAT receiver from each full spectral window. "
             "Either katbeam or a MeerKAT band name. "
             "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache.",
             rich_help_panel="Input",
@@ -363,6 +379,27 @@ def imager(
             rich_help_panel="Weighting",
         ),
     ] = "per-band-time",
+    uv_min: Annotated[
+        float | None,
+        typer.Option(
+            help="Minimum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_max: Annotated[
+        float | None,
+        typer.Option(
+            help="Maximum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_taper: Annotated[
+        float | None,
+        typer.Option(
+            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
     robustness: Annotated[
         float | None,
         typer.Option(
@@ -592,6 +629,7 @@ def imager(
         overwrite=overwrite,
         rebuild_scratch=rebuild_scratch,
         data_column=data_column,
+        model_column=model_column,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,
@@ -599,6 +637,7 @@ def imager(
         flag_column=flag_column,
         gain_table=gain_table,
         transfer_model_from=transfer_model_from,
+        quack=quack,
         integrations_per_image=integrations_per_image,
         channels_per_image=channels_per_image,
         concat_row=concat_row,
@@ -619,6 +658,9 @@ def imager(
         mem_limit=mem_limit,
         wgt_mode=wgt_mode,
         weight_grouping=weight_grouping,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
         robustness=robustness,
         weight_density=weight_density,
         field_of_view=field_of_view,

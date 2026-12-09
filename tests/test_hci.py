@@ -75,7 +75,7 @@ def _gain_term(path, node, gain_time, value, gain_freq=None):
 @pytest.mark.slow
 def test_hci_output_layout(ms_name, ms_meta, tmp_path):
     out = str(tmp_path / "cube.zarr")
-    hci_core([ms_name], out, images_per_chunk=4, **COMMON)
+    hci_core([ms_name], out, images_per_chunk=4, dirty_column="DATA", weight_grid_out=True, **COMMON)
     ds = xr.open_zarr(out)
     assert ds.cube.dims == ("STOKES", "FREQ", "TIME", "Y", "X")
     assert ds.cube_mean.dims == ("STOKES", "FREQ", "Y", "X")
@@ -84,6 +84,8 @@ def test_hci_output_layout(ms_name, ms_meta, tmp_path):
     assert (ds.sizes["FREQ"], ds.sizes["TIME"]) == (1, ms_meta.ntime)
     assert np.all(ds.channel_width.values > 0)
     assert ds.cube.encoding["chunks"] == (1, 1, 4, 64, 64)
+    np.testing.assert_array_equal(ds.dirty.values, ds.cube.values)
+    assert ds.weight_grid.shape[-2:] == (128, 128) and np.isfinite(ds.weight_grid.values).all()
     assert ds.rms.encoding["chunks"] == (1, 1, 4)
     for v in ("cube_mean", "psf", "psf2", "flag", "weight", "nonzero", "channel_width"):
         assert v in ds
@@ -161,9 +163,9 @@ def test_hci_refuses_off_grid_gains_before_ray(ms_name, tmp_path, monkeypatch):
         hci_core([ms_name], str(tmp_path / "x.zarr"), gain_table=[f"{tmp_path}/bad.qc::NET"], **COMMON)
 
 
-def test_hci_refuses_weight_grid_out(ms_name, tmp_path):
-    with pytest.raises(NotImplementedError, match="weight-grid-out"):
-        hci_core([ms_name], str(tmp_path / "x.zarr"), weight_grid_out=True, **COMMON)
+def test_hci_weight_grid_requires_robustness(ms_name, tmp_path):
+    with pytest.raises(ValueError, match="weight-grid-out requires --robustness"):
+        hci_core([ms_name], str(tmp_path / "x.zarr"), weight_grid_out=True, **(COMMON | {"robustness": None}))
 
 
 @pytest.mark.slow

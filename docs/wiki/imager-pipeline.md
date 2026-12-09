@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-07T15:37:58Z
-last_verified_commit: 91a9335
+timestamp: 2026-12-09T16:55:31Z
+last_verified_commit: 94c84c1
 ---
 
 # MSv4 DataTree imager pipeline
@@ -148,6 +148,28 @@ scan and pass 1 entirely and goes straight to the counts reduction, replacing th
 `--overwrite` governs only the `.dt`, which is refused before anything runs when it exists
 without it.
 
+Both `imager` and `hci` resolve `DATA`, `WEIGHT_SPECTRUM` and `FLAG` against each node's
+selected MSv4 data group. An explicit `--flag-column` selects a spectrum or a row mask
+broadcast over channels and correlations. A row flagged only through the hidden MSv2
+`FLAG_ROW` is still subject to the xarray-ms limitation in `docs/msv4_issues.md` §7.
+The imager records the selected flag column in its scratch. Rebuild a pre-#419 scratch
+once to establish that identity.
+
+With `--gain-table`, each MS takes one direction-independent QuartiCal term. Gain time
+and frequency axes must align with the selected samples or broadcast from a single
+solution. Antennas match by name. A missing antenna, flagged solution, or singular Jones
+matrix flags affected samples before gridding or averaging. A full Jones term requires
+all four correlations and `--wgt-mode l2`. `--model-column` names a model in calibrated
+correlations. Both readers subtract its prediction `J_p M J_qᴴ` from the observed data,
+then correct and convert the residual to Stokes. Legacy `--data-column A±B` computes an
+observed-frame input expression before these operations. The imager fingerprints the gain
+term's metadata and chunk file paths, sizes and timestamps for scratch reuse.
+
+For `--beam-model auto`, a fresh pass 1 resolves the receiver on each node’s full
+spectral window. The wizard for a receiver validates the selected frequency extent
+of its own windows. Each piece carries the recipe for its receiver and baseline
+group. Reuse skips that metadata scan and all wizard construction (D25, D67).
+
 1. **Pass 1** (`utils/stokes2vis.stokes_vis`, one Ray task per fine piece): load the
    node subset, column arithmetic (`dc1 [+|-] dc2`), Stokes conversion via `weight_data`,
    channel-average/BDA, the piece's **effective frequency** (natural-weight-weighted mean
@@ -185,6 +207,12 @@ without it.
    scans/SPWs can carry different antenna subsets, so `baseline_id` indices are
    only valid for the node they came from. Groups with no baselines are omitted
    rather than written as empty partitions.
+
+   Both imaging commands evaluate the inclusive wavelength limits (`--uv-min`, `--uv-max`)
+   and inner taper (`--uv-taper`, Gaussian sigma in wavelengths) at each raw channel's
+   projected baseline after rephasing (#418). Cut samples drop out of the image and its density
+   grid. The taper scales the Stokes weights before density weighting and averaging.
+   The original hand precisions supply the imager's propagated noise.
 
    **The beam grid** is sized once by the driver, in `core/imager.field_beam_axis` (katbeam
    uses the same cell and reach, uncapped, and rotates coordinates for its rotation average,
@@ -359,7 +387,13 @@ needs — no longer lives in `core/imager.py`. It moved to
 and `wrapped_angle_diff`, both shared with `degrid`: the imager's node loop
 selects through `select_vis_nodes` (name-based selection, the frequency window
 and `chan0`, so the two front ends cannot drift; commit `08a5697`) and adds its
-own imaging geometry, channel widths and rephasing barycentre on top, and its
+own imaging geometry, channel widths and rephasing barycentre on top. Both imaging commands
+apply `--quack N` to the distinct timestamps of each selected scan before dividing it into
+image regions. A scan with at most 2N timestamps drops out. Both planners group integrations
+in chronological order (#212). Ordered MSv4 nodes keep contiguous time slices. Permuted nodes
+carry the original indices of each chronological block through to the visibility and gain reads.
+For an existing imager scratch made from an unordered MS before #212, use `--rebuild-scratch`
+once to regenerate its time bins. The imager's
 transfer tangent-point check (D52) uses `wrapped_angle_diff`.
 
 `degrid` also shares the baseline-group machinery in `utils/baselines.py`

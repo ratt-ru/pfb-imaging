@@ -43,6 +43,32 @@ def test_record_diffs_names_each_changed_input_and_the_counts_grid():
     assert "schema" in record_diffs(stale, old)[0]
 
 
+def test_flag_column_changes_invalidate_cached_sample_counts():
+    record = _record({"flag_column": "FLAG"})
+    assert record_diffs(record, {"flag_column": "MY_FLAGS"}) == ["flag_column: 'FLAG' -> 'MY_FLAGS'"]
+
+
+def test_quack_trims_imager_reads_and_track_geometry(ms_name):
+    kw = dict(
+        partition_columns=None,
+        data_group="base",
+        field_names=None,
+        spw_names=None,
+        scan_names=None,
+        freq_min=0,
+        freq_max=np.inf,
+        check_telescope=False,
+        phase_dir=None,
+        channels_per_image=-1,
+    )
+    _, original, *_ = imager_mod.scan_ms([ms_name], **kw)
+    derived, trimmed, *_ = imager_mod.scan_ms([ms_name], quack=3, **kw)
+    times = original[0][3][3:-3]
+    np.testing.assert_array_equal(trimmed[0][1].time.values, times)
+    np.testing.assert_array_equal(trimmed[0][3], times)
+    np.testing.assert_array_equal(derived["times"], [times.min(), times.mean(), times.max()])
+
+
 def test_pass1_inputs_are_json_canonical_and_a_beam_object_never_matches():
     a = pass1_inputs(ms=(Path("/x.ms"),), nband=np.int64(3), beam_model="L")
     assert a == {"ms": ["/x.ms"], "nband": 3, "beam_model": "L"}

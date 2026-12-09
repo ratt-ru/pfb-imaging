@@ -1,44 +1,36 @@
 """Cube scaffold, FITS export, beams and transients for pfb hci. Must not import dask-ms or pyrap."""
 
-from pathlib import Path
-
 import dask.array as da
 import numpy as np
 import xarray as xr
 import yaml
 from astropy import units
 from astropy.coordinates import SkyCoord
-from astropy.io import fits
 from astropy.time import Time
-from astropy.wcs import WCS
+from ducc0.fft import good_size
 from meerkat_beams.utils import BeamWizard
 
 from pfb_imaging import pfb_version
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid
+from pfb_imaging.utils.beam import BEAM_BANDS_HZ, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid, beam_wizard_options
+from pfb_imaging.utils.fits import hci_fits_header, hci_uv_header
 from pfb_imaging.utils.misc import radec_barycentre
 from pfb_imaging.utils.transients import generate_transient_spectra
 
 log = pfb_logging.get_logger("HCI")
 
-# FITS axis keywords that must be removed/renumbered when changing dimensionality
-FITS_AXIS_KEYWORDS = ("CTYPE", "CRVAL", "CRPIX", "CDELT", "CUNIT", "NAXIS")
-
-# FITS Stokes parameter indices (FITS standard)
-STOKES_FITS_INDEX = {"I": 1, "Q": 2, "U": 3, "V": 4}
-
 # meerkat-beams band names --beam-model accepts (D25)
-MEERKAT_BEAM_BANDS = ("U", "L", "S0", "S4")
+MEERKAT_BEAM_BANDS = tuple(BEAM_BANDS_HZ)
 
 
 def hci_beam_band(beam_model: str | None) -> str | None:
     """Validate ``--beam-model`` as a meerkat-beams band name, as imager and degrid take it.
 
     Args:
-        beam_model: a band name (case-insensitive), or None for no beam correction.
+        beam_model: a band name or auto (case-insensitive), or None for no beam correction.
 
     Returns:
-        The upper-cased band, or None.
+        The upper-cased band, AUTO, or None.
 
     Raises:
         ValueError: if beam_model is not one of ``MEERKAT_BEAM_BANDS``. katbeam is refused
@@ -47,9 +39,9 @@ def hci_beam_band(beam_model: str | None) -> str | None:
     if beam_model is None:
         return None
     band = str(beam_model).upper()
-    if band not in MEERKAT_BEAM_BANDS:
+    if band != "AUTO" and band not in MEERKAT_BEAM_BANDS:
         raise ValueError(
-            f"--beam-model must be a meerkat-beams band, one of {', '.join(MEERKAT_BEAM_BANDS)}; got {beam_model!r}"
+            f"--beam-model must be a meerkat-beams band ({', '.join(MEERKAT_BEAM_BANDS)}) or auto; got {beam_model!r}"
         )
     return band
 
@@ -64,86 +56,7 @@ def hci_beam_wizard(band: str) -> BeamWizard:
     the same lambda/D frequency extrapolation as imager and degrid
     (``BEAM_FREQ_EXTRAPOLATION``), so band-edge channels do not raise.
     """
-    return BeamWizard(band=band, freq_extrapolation=BEAM_FREQ_EXTRAPOLATION)
-
-
-def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
-    """Build an ordered FITS header from the stored 5-axis header.
-
-    Drops the specified axes, renumbers the remaining ones, explicitly sets
-    the STOKES axis from the coordinate values, and ensures mandatory
-    keywords appear first (required by StreamingHDU).
-
-    Args:
-        base_hdr: dict of FITS header keyword-value pairs (from attrs["fits_header"]).
-        data_shape: tuple of the target array shape in numpy order
-            e.g. (STOKES, TIME, Y, X) or (STOKES, FREQ, Y, X).
-        stokes_params: list of Stokes parameter strings e.g. ["I"] or ["I", "Q"].
-        drop_axes: set of 1-based FITS axis numbers to drop from the 5-axis header.
-
-    Returns:
-        astropy.io.fits.Header with correct ordering and keywords.
-    """
-    hdr = base_hdr.copy()
-    orig_naxis = hdr["NAXIS"]
-    ndim = len(data_shape)
-    # FITS shape is reversed from numpy shape
-    fits_shape = data_shape[::-1]
-
-    # remove WCSAXES early — we'll set it at the end
-    hdr.pop("WCSAXES", None)
-
-    # collect which original axes survive (1-based, in order)
-    kept_axes = [ax for ax in range(1, orig_naxis + 1) if ax not in drop_axes]
-
-    # build the new axis keywords: new axis i gets old axis kept_axes[i-1]
-    # first, collect the new values
-    new_axis_kws = {}
-    for new_ax, old_ax in enumerate(kept_axes, 1):
-        for kw in FITS_AXIS_KEYWORDS:
-            old_key = f"{kw}{old_ax}"
-            if old_key in hdr:
-                new_axis_kws[f"{kw}{new_ax}"] = hdr[old_key]
-
-    # remove all old axis keywords
-    for ax in range(1, orig_naxis + 1):
-        for kw in FITS_AXIS_KEYWORDS:
-            hdr.pop(f"{kw}{ax}", None)
-
-    # set NAXIS and NAXISn
-    hdr["NAXIS"] = ndim
-    for i, size in enumerate(fits_shape, 1):
-        new_axis_kws[f"NAXIS{i}"] = size
-
-    # find which new axis is STOKES and set it explicitly
-    stokes_rvals = [STOKES_FITS_INDEX[s] for s in stokes_params]
-    stokes_delta = stokes_rvals[1] - stokes_rvals[0] if len(stokes_rvals) > 1 else 1
-    stokes_ax = ndim  # STOKES is always the last (slowest) FITS axis
-    new_axis_kws[f"CTYPE{stokes_ax}"] = "STOKES"
-    new_axis_kws[f"CRPIX{stokes_ax}"] = 1
-    new_axis_kws[f"CRVAL{stokes_ax}"] = stokes_rvals[0]
-    new_axis_kws[f"CDELT{stokes_ax}"] = stokes_delta
-    new_axis_kws[f"CUNIT{stokes_ax}"] = ""
-
-    # build ordered header: mandatory keywords first
-    mandatory = ["SIMPLE", "BITPIX", "NAXIS"] + [f"NAXIS{i}" for i in range(1, ndim + 1)]
-    ordered = {}
-    for kw in mandatory:
-        if kw in hdr:
-            ordered[kw] = hdr.pop(kw)
-        elif kw in new_axis_kws:
-            ordered[kw] = new_axis_kws.pop(kw)
-
-    # then the rest of the original header (EXTEND, BSCALE, BZERO, etc.)
-    ordered.update(hdr)
-
-    # then the WCS axis keywords
-    ordered.update(new_axis_kws)
-
-    # set WCSAXES at the end
-    ordered["WCSAXES"] = ndim
-
-    return fits.Header(ordered)
+    return BeamWizard(**beam_wizard_options(band))
 
 
 def default_phase_dir(out_ra: np.ndarray, out_dec: np.ndarray) -> str | None:
@@ -236,6 +149,14 @@ def image_centre_deg(
     return out_ra_deg, out_dec_deg
 
 
+def padded_axis_size(size: int, min_padding: float) -> int:
+    """Return the even FFT-friendly size of an HCI weighting grid axis."""
+    padded = good_size(int(min_padding * size))
+    while padded % 2:
+        padded = good_size(padded + 1)
+    return padded
+
+
 def build_scaffold(
     out_times: np.ndarray,
     out_freqs: np.ndarray,
@@ -252,6 +173,8 @@ def build_scaffold(
     spatial_chunk: int = 128,
     images_per_chunk: int = 16,
     obs_label: str | None = None,
+    dirty_out: bool = False,
+    weight_grid_shape: tuple[int, int] | None = None,
 ) -> tuple[xr.Dataset, dict]:
     """Lazy scaffold of the hci output cube and its attrs (no I/O).
 
@@ -269,16 +192,20 @@ def build_scaffold(
             variables to the PSF; a 128-pixel PSF must not cap a 3840-pixel cube's chunks.
         images_per_chunk: TIME chunk.
         obs_label: Optional OBSLABEL header card.
+        dirty_out: Add a per-image dirty cube.
+        weight_grid_shape: Optional padded (ny, nx) grid of Briggs weight factors.
 
     Returns:
         (dataset, attrs). The dataset is dask-backed and empty; the caller writes it
         with ``to_zarr(..., compute=False)``.
     """
-    n_stokes = len(set(product))
+    stokes = sorted(set(product))
+    n_stokes = len(stokes)
     n_times = out_times.size
     n_freqs = out_freqs.size
 
     # guard against chunk sizes larger than the image (or PSF) size
+    grid_chunks = (1, 1, images_per_chunk, spatial_chunk, spatial_chunk)
     psf_chunk = int(min(spatial_chunk, nx_psf, ny_psf))
     spatial_chunk = int(min(spatial_chunk, nx, ny))
 
@@ -294,45 +221,7 @@ def build_scaffold(
 
     ra_dim = "RA--SIN"
     dec_dim = "DEC--SIN"
-    if out_freqs.size > 1:
-        delta_freq = np.diff(out_freqs).min()
-    else:
-        delta_freq = 1
-    if out_times.size > 1:
-        delta_time = np.diff(out_times).min()
-    else:
-        delta_time = 1
-
-    # construct reference header
-    w = WCS(naxis=5)
-    w.wcs.ctype = ["RA---SIN", "DEC--SIN", "INTEGRATION", "FREQ", "STOKES"]
-    w.wcs.cdelt = [-cell_deg, cell_deg, delta_time, delta_freq, 1]
-    w.wcs.cunit = ["deg", "deg", "s", "Hz", ""]
-    w.wcs.crval = [out_ra_deg[0], out_dec_deg[0], out_times[0], out_freqs[0], 1]
-    w.wcs.crpix = [1 + nx // 2, 1 + ny // 2, 1, 1, 1]
-    w.wcs.equinox = 2000.0
-    wcs_hdr = w.to_header()
-
-    # the order does seem to matter here,
-    # especially when using with StreamingHDU
-    hdr = fits.Header()
-    hdr["SIMPLE"] = (True, "conforms to FITS standard")
-    hdr["BITPIX"] = (-32, "array data type")
-    hdr["NAXIS"] = (5, "number of array dimensions")
-    data_shape = (nx, ny, n_times, n_freqs, n_stokes)
-    for i, size in enumerate(data_shape, 1):
-        hdr[f"NAXIS{i}"] = (size, f"length of data axis {i}")
-
-    hdr["EXTEND"] = True
-    hdr["BSCALE"] = 1.0
-    hdr["BZERO"] = 0.0
-    hdr["BUNIT"] = "Jy/beam"
-    hdr["EQUINOX"] = 2000.0
-    hdr["BTYPE"] = "Intensity"
-    hdr.update(wcs_hdr)
-    hdr["TIMESCAL"] = delta_time
-    if obs_label is not None:
-        hdr["OBSLABEL"] = obs_label
+    hdr = hci_fits_header(out_times, out_freqs, out_ra_deg[0], out_dec_deg[0], stokes, nx, ny, cell_deg, obs_label)
 
     # if we don't pass these into stokes2im they get overwritten
     attrs = {
@@ -406,13 +295,16 @@ def build_scaffold(
         },
         coords={
             "TIME": (("TIME",), out_times),
-            "STOKES": (("STOKES",), list(sorted(set(product)))),
+            "STOKES": (("STOKES",), stokes),
             "FREQ": (("FREQ",), out_freqs),
             "X": (("X",), out_ras),
             "Y": (("Y",), out_decs),
         },
         attrs=attrs,
     )
+
+    if dirty_out:
+        dummy_ds["dirty"] = xr.zeros_like(dummy_ds.cube)
 
     if beam:
         dummy_ds["beam_weight"] = (
@@ -437,67 +329,21 @@ def build_scaffold(
             da.empty((n_stokes, ny_psf, nx_psf), chunks=(1, psf_chunk, psf_chunk), dtype=np.float32),
         )
 
+    if weight_grid_shape is not None:
+        ny_pad, nx_pad = weight_grid_shape
+        for dim, size, name in (("X_PAD", nx_pad, "U"), ("Y_PAD", ny_pad, "V")):
+            spacing = 1.0 / (size * np.deg2rad(cell_deg))
+            # The kernel floors signed, folded uv coordinates into cells. Label their centres.
+            coords = (np.arange(size) - size // 2 + 0.5) * spacing
+            dummy_ds.coords[dim] = (dim, coords, {"units": "wavelengths", "long_name": f"Folded {name} cell centre"})
+        grid_hdr = hci_uv_header(hdr, nx_pad, ny_pad, np.deg2rad(cell_deg))
+        dummy_ds["weight_grid"] = (
+            ("STOKES", "FREQ", "TIME", "Y_PAD", "X_PAD"),
+            da.empty((n_stokes, n_freqs, n_times, ny_pad, nx_pad), chunks=grid_chunks, dtype=np.float32),
+            {"fits_header": list(grid_hdr.items())},
+        )
+
     return dummy_ds, attrs
-
-
-def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, images_per_chunk: int, log) -> None:
-    """Stream the requested cube variables to per-band FITS files.
-
-    Args:
-        store: Output zarr store.
-        fits_vars: Variables to export (``cube``, ``psf``, ``beam_weight``, ``weight_grid``, ``cube_mean``).
-        fits_output_folder: Destination directory (must exist).
-        images_per_chunk: TIME read granularity.
-        log: Logger.
-    """
-    # reopen with chunking aligned to zarr layout for efficient streaming
-    cds = xr.open_zarr(store, chunks={"TIME": images_per_chunk})
-    stokes_params = list(cds.coords["STOKES"].values)
-    # reconstruct the base header from stored attrs
-    base_hdr = dict(cds.attrs["fits_header"])
-    for var in fits_vars:
-        match var:
-            case "cube" | "psf" | "beam_weight" | "weight_grid":
-                if cds.get(var, None) is None:
-                    log.warning(f"{var} not found in dataset, skipping FITS export")
-                    continue
-                cube = cds.get(var).data  # (STOKES, FREQ, TIME, Y, X)
-                n_stokes, n_freqs, n_time, ny, nx = cube.shape
-
-                # --- per-band time cubes via StreamingHDU ---
-                # target shape per band: (STOKES, TIME, Y, X)
-                # FITS axes: NAXIS1=X, NAXIS2=Y, NAXIS3=TIME, NAXIS4=STOKES
-                # drop FITS axis 4 (FREQ) from the 5-axis header
-                band_shape = (n_stokes, n_time, ny, nx)
-                for f in range(n_freqs):
-                    band_hdr = make_fits_header(base_hdr, band_shape, stokes_params, drop_axes={4})
-
-                    filename = fits_output_folder / f"{var}.band{f:04d}.fits"
-                    if Path(filename).exists():
-                        Path(filename).unlink()
-                    log.info(f"Streaming {var} band {f} to {filename}")
-
-                    shdu = fits.StreamingHDU(str(filename), band_hdr)
-                    for s in range(n_stokes):
-                        for t in range(0, n_time, images_per_chunk):
-                            tend = min(t + images_per_chunk, n_time)
-                            chunk = cube[s, f, t:tend, :, :].compute()
-                            shdu.write(chunk)
-                    shdu.close()
-            case "cube_mean":
-                # --- mean image (small enough to write at once) ---
-                # target shape: (STOKES, FREQ, Y, X)
-                # drop FITS axis 3 (TIME/INTEGRATION) from the 5-axis header
-                cube_mean = cds.cube_mean.data  # (STOKES, FREQ, Y, X)
-                mean_hdr = make_fits_header(base_hdr, cube_mean.shape, stokes_params, drop_axes={3})
-
-                mean_filename = fits_output_folder / "cube_mean.fits"
-                log.info(f"Writing mean image to {mean_filename}")
-                mean_data = cube_mean.compute()
-                hdu = fits.PrimaryHDU(mean_data, mean_hdr)
-                hdu.writeto(str(mean_filename), overwrite=True)
-
-        log.info("FITS export complete")
 
 
 def write_transient_spectra(inject_transients: str, all_times: np.ndarray, all_freqs: np.ndarray) -> None:

@@ -287,3 +287,15 @@ def test_a_table_without_array_dimensions_is_refused_clearly(tmp_path):
     zattrs.write_text("{}")
     with pytest.raises(ValueError, match="older"):
         open_term(spec)
+
+
+def test_gain_revision_tracks_changes_to_existing_chunks(tmp_path):
+    from pfb_imaging.utils.gains import gain_revision
+
+    root = tmp_path / "NET"
+    root.mkdir()
+    chunk = root / "0"
+    chunk.write_bytes(b"one")
+    first = gain_revision(str(root))
+    chunk.write_bytes(b"second")
+    assert gain_revision(str(root)) != first

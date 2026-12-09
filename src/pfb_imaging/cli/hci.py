@@ -151,9 +151,9 @@ def hci(
         str,
         typer.Option(
             help="Data column to image. "
-            "Must be the same across MSs. "
-            "Simple arithmetic is supported ('CORRECTED_DATA-MODEL_DATA'). "
-            "When gains are present this column will be corrected.",
+            "Use --model-column to subtract a model. "
+            "Legacy sums and differences of two input columns are also accepted. "
+            "The gain table corrects these input correlations.",
             rich_help_panel="Data Selection",
         ),
     ] = "DATA",
@@ -167,7 +167,16 @@ def hci(
     model_column: Annotated[
         str | None,
         typer.Option(
-            help="Model column to subtract from corrected data column. Useful to avoid high time res degridding.",
+            help="Model visibility column in calibrated correlations. "
+            "With a gain table, its single direction corrupts this model before subtraction from the data.",
+            rich_help_panel="Data Selection",
+        ),
+    ] = None,
+    dirty_column: Annotated[
+        str | None,
+        typer.Option(
+            help="Also write a dirty cube from this visibility column without model subtraction. "
+            "Both products share flags, weights, gains and the PSF.",
             rich_help_panel="Data Selection",
         ),
     ] = None,
@@ -189,7 +198,7 @@ def hci(
     flag_column: Annotated[
         str,
         typer.Option(
-            help="Column containing data flags. Must be the same across MSs",
+            help="Spectrum or row flag variable. FLAG selects the flag variable of each MSv4 data group.",
             rich_help_panel="Data Selection",
         ),
     ] = "FLAG",
@@ -230,6 +239,13 @@ def hci(
             rich_help_panel="Performance",
         ),
     ] = 128,
+    quack: Annotated[
+        int,
+        typer.Option(
+            help="Discard this many timestamps from each end of every scan before forming images.",
+            rich_help_panel="Input",
+        ),
+    ] = 0,
     integrations_per_image: Annotated[
         int,
         typer.Option(
@@ -266,6 +282,7 @@ def hci(
         str | None,
         typer.Option(
             help="Primary beam, as a meerkat-beams band name. "
+            "Use auto to select the MeerKAT receiver from each full spectral window. "
             "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache. "
             "katbeam is not supported here.",
             rich_help_panel="Input",
@@ -316,6 +333,27 @@ def hci(
             rich_help_panel="Imaging",
         ),
     ] = None,
+    uv_min: Annotated[
+        float | None,
+        typer.Option(
+            help="Minimum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_max: Annotated[
+        float | None,
+        typer.Option(
+            help="Maximum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_taper: Annotated[
+        float | None,
+        typer.Option(
+            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
     robustness: Annotated[
         float | None,
         typer.Option(
@@ -338,17 +376,6 @@ def hci(
             },
         ),
     ] = None,
-    l2_reweight_dof: Annotated[
-        float | None,
-        typer.Option(
-            help="The degrees of freedom parameter for L2 reweighting. "
-            "The default (None) means no reweighting. "
-            "A sensible value for this parameter depends on the level of RFI in the data. "
-            "Small values result in aggressive reweighting. "
-            "This should be avoided if the model is still incomplete.",
-            rich_help_panel="Weighting",
-        ),
-    ] = None,
     eta: Annotated[
         float,
         typer.Option(
@@ -357,6 +384,13 @@ def hci(
             rich_help_panel="Imaging",
         ),
     ] = 1e-05,
+    output_format: Annotated[
+        Literal["legacy", "xradio"],
+        typer.Option(
+            help="Store the cube in the legacy HCI layout or the XRadio 0.0.2 image layout.",
+            rich_help_panel="Output",
+        ),
+    ] = "legacy",
     psf_out: Annotated[
         bool,
         typer.Option(
@@ -367,7 +401,8 @@ def hci(
     weight_grid_out: Annotated[
         bool,
         typer.Option(
-            help="Not supported by hci and refused. The cube scaffold has no weight_grid.",
+            help="Write the Briggs weight factors on the padded uv grid. "
+            "Requires --robustness and adds a padded image per Stokes, band and time.",
             rich_help_panel="Output",
         ),
     ] = False,
@@ -497,7 +532,7 @@ def hci(
         typer.Option(
             parser=parse_list_str,
             help="Write these variables to fits. "
-            "Options are 'cube', 'cube_mean', 'psf' and 'beam_weight'. "
+            "Options are 'cube', 'dirty', 'cube_mean', 'psf', 'beam_weight' and 'weight_grid'. "
             "Variables are written per band.",
             rich_help_panel="Output",
         ),
@@ -591,6 +626,7 @@ def hci(
         data_column=data_column,
         data_group=data_group,
         model_column=model_column,
+        dirty_column=dirty_column,
         weight_column=weight_column,
         sigma_column=sigma_column,
         flag_column=flag_column,
@@ -598,6 +634,7 @@ def hci(
         max_simul_chunks=max_simul_chunks,
         images_per_chunk=images_per_chunk,
         spatial_chunk=spatial_chunk,
+        quack=quack,
         integrations_per_image=integrations_per_image,
         channels_per_image=channels_per_image,
         channels_per_bin=channels_per_bin,
@@ -609,10 +646,13 @@ def hci(
         nx=nx,
         ny=ny,
         psf_relative_size=psf_relative_size,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
         robustness=robustness,
         target=target,
-        l2_reweight_dof=l2_reweight_dof,
         eta=eta,
+        output_format=output_format,
         psf_out=psf_out,
         weight_grid_out=weight_grid_out,
         natural_grad=natural_grad,

@@ -19,7 +19,7 @@ def _cfg():
         cell_rad=np.deg2rad(5e-3), psf_relative_size=None, phase_dir=None, target=None, robustness=None,
         min_padding=2.0, filter_counts_level=10.0, npix_super=0, channels_per_bin=-1, epsilon=1e-7,
         do_wgridding=True, double_accum=True, natural_grad=False, eta=1e-5, cg_tol=1e-3, cg_maxit=150,
-        psf_out=False, l2_reweight_dof=None, wgt_mode="l2", inject_transients=None, nthreads=1,
+        psf_out=False, wgt_mode="l2", inject_transients=None, nthreads=1,
     )  # fmt: skip
 
 

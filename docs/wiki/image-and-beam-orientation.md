@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-11-30T21:30:00Z
-last_verified_commit: e494df8
+timestamp: 2026-12-09T17:02:24Z
+last_verified_commit: 8b542eb
 ---
 
 # Image and beam orientation conventions (hci)
@@ -20,7 +20,7 @@ re-run the pinning test (`tests/test_beam_orientation.py`, see Status) before "f
 | Object | Index order | Axis directions |
 |--------|-------------|-----------------|
 | ducc wgridder images (`vis2dirty`/`dirty2vis` view of the image) | `arr[ix, iy]`, shape `(nx, ny)` | `ix`: l **descending** (East at low `ix`, RA descending); `iy`: m **ascending** (Dec ascending) |
-| hci cube / FITS data (`cube` dims `(STOKES, FREQ, TIME, Y, X)`; legacy `save_fits` writes `(..., ny, nx)`); **all `image_item` working arrays** (`residual`, `psf`, `pbeam`) | `arr[iy, ix]` | `X` coord `out_ras` descending (header `CDELT1 = -cell`); `Y` coord `out_decs` ascending (`CDELT2 = +cell`) |
+| Legacy hci cube / FITS data (`cube` dims `(STOKES, FREQ, TIME, Y, X)`; legacy `save_fits` writes `(..., ny, nx)`); **all sky-image working arrays** (`residual`, `dirty`, `psf`, `pbeam`) | `arr[iy, ix]` | `X` coord `out_ras` descending (header `CDELT1 = -cell`); `Y` coord `out_decs` ascending (`CDELT2 = +cell`) |
 | `BeamWizard.get_rotation_averaged_beam` maps (meerkat-beams ≥ `616906b`) and `bds` variables (dims `(..., Y, X)`) | `arr[iy, ix]` — FITS convention | direction follows the l/m grid handed in (or the wizard's image grid, which inherits the header's `CDELT` signs) |
 
 The wgridder image and the cube/FITS layer are exactly each other's transpose
@@ -32,6 +32,25 @@ transposed views (`dirty=buf.T` — ducc accepts strided output; verified to
 `fitcleanbeam` (shared with the imager and restore paths, PA convention defined
 by its input axes); `image_item` calls it with `yx_order=True`, which adapts via
 an internal zero-copy view and returns bitwise-identical parameters.
+
+With `--output-format xradio`, the cube writes
+`(time, frequency, polarization, l, m)`. Its `l` axis follows FITS X and its
+`m` axis follows FITS Y. Workers and reductions still use the same image order.
+The writer maps slices into the stored axis order and transposes the corresponding
+views on writes and on flagged-plane readback. Each slab still writes once.
+The native layout's metadata and pixels match breifast's
+`conform(from_legacy(ds))`, including MJD seconds and the first band's channel
+width. `tests/test_hci_xradio.py` checks rectangular images, time gaps,
+flagging, FITS export and, in a joint breifast environment, the reader oracle.
+The 0.0.2 schema accepts PSFs on the sky grid. Breifast retains off-grid
+PSFs and padded UV products as extra dimensions, which its schema checker
+reports (#412).
+
+The optional `weight_grid` is in Fourier space (#360). Its padded axes
+`(Y_PAD, X_PAD)` are folded `(v, u)` cell centres in wavelengths. Their spacings
+are `1 / (ny_pad * cell_rad)` and `1 / (nx_pad * cell_rad)`.
+The nearest-cell kernel floors its coordinates, which puts zero on a bin edge.
+FITS uses linear `UU` and `VV` axes for this product.
 
 ## 2. Measured ground truth for the wgridder image
 
@@ -48,14 +67,14 @@ assignment (`out_ras` descending along `ix`, `out_decs` ascending along `iy`)
 and the legacy `save_fits` transpose (`(..., nx, ny) → (..., ny, nx)`, no flips,
 `CDELT1 = -cell`) label the sky correctly — long validated in production.
 
-The hci reference header (`utils/hci_common.py::build_scaffold`):
+The hci reference header (`utils/fits.py::hci_fits_header`):
 `CTYPE = [RA---SIN, DEC--SIN, ...]`, `CDELT = [-cell_deg, +cell_deg, ...]`,
 `CRPIX = [1 + nx//2, 1 + ny//2, ...]`, `CRVAL = radec_new` (the rephased/
 barycentre target, **not** the per-scan pointing).
 
 ## 3. BeamWizard semantics that matter here
 
-* `hci_beam_wizard` builds a **BDS-only** `BeamWizard(band=<--beam-model>,
+* `hci_beam_wizard` builds a **BDS-only** `BeamWizard(band=<resolved band>,
   freq_extrapolation="scale")`, as imager and degrid do, so it has no default
   pointing and every call passes one (design-decisions.md D69). Until #402/#417
   it attached the hci scaffold, which made the wizard's pointing default to the
@@ -199,7 +218,7 @@ single-precision threading noise ~1e-7; `psf_pa` exactly). The interim
 no-reprojection state (`a516530`, the jagged-gain sampling experiment for
 breifast#208 — which ruled out coarse sampling as the cause) is gone. So is the
 zarr-beam branch, along with its hack and the pre-D19 reproject bugs: `hci`'s
-`--beam-model` accepts only a meerkat-beams band name (design-decisions.md D25),
+`--beam-model` selects a meerkat-beams band explicitly or per window with `auto` (design-decisions.md D25),
 after which `utils/beam.reproject_and_interp_beam` was removed as dead code.
 
 hci's placement against the cube's own pixel convention, rephased and with a
@@ -225,7 +244,7 @@ channel. Both paths now give 0.7472, and the same run gives 1.0015-1.0038
 to settle.
 
 Sources: `src/pfb_imaging/utils/hci_common.py` (`beam_for_band`,
-`beam_gain_for_source`, `build_scaffold` -- the scaffold header),
+`beam_gain_for_source`, `build_scaffold`), `utils/fits.py` (`hci_fits_header` for the scaffold),
 `src/pfb_imaging/utils/stokes2im.py` (`image_item`), `src/pfb_imaging/utils/beam.py`,
 `src/pfb_imaging/utils/beam.py` (`beam_on_image_grid`), meerkat-beams
 `utils.beam_on_grid`,

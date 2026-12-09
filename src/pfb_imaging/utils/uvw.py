@@ -7,6 +7,12 @@ import numpy as np
 import xarray as xr
 
 from pfb_imaging.utils.misc import to_mjd_time
+from pfb_imaging.utils.msv4 import wrapped_angle_diff
+
+
+def same_phase_centre(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two RA/Dec pairs coincide to the imaging tolerance of one nanoradian."""
+    return bool(np.all(wrapped_angle_diff(a, b) <= 1e-9))
 
 
 def baseline_antennas(node: xr.DataTree) -> tuple[np.ndarray, np.ndarray]:
