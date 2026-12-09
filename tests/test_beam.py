@@ -182,6 +182,7 @@ def test_hci_mixed_spw_plans_and_workers_route_the_selected_channels(mixed_beam_
     p = plan_ms(
         [mixed_beam_ms],
         auto_beam=True,
+        uvw_probe=("katpoint", np.array([0.5, -0.4])),
         quack=1,
         freq_min=1.2e9,
         freq_max=2.2e9,
@@ -193,12 +194,18 @@ def test_hci_mixed_spw_plans_and_workers_route_the_selected_channels(mixed_beam_
     for node in p.nodes.values():
         np.testing.assert_array_equal(node.freqs, expected[node.beam_band])
 
-    def probe(inp, cfg, beam, nx_psf, ny_psf, clock):
+    def probe(inp, cfg, beam, nx_psf, ny_psf, clock, uvw_plan):
+        assert uvw_plan is p.uvw_plans[0]
         return {"band": beam, "freqs": inp.freq}
 
     monkeypatch.setattr(hci_actors, "image_item", probe)
     w = HciWorkerImpl(
-        [mixed_beam_ms], _cfg(), 128, 128, beam_model={band: SimpleNamespace(instance=band) for band in expected}
+        [mixed_beam_ms],
+        _cfg(),
+        128,
+        128,
+        beam_model={band: SimpleNamespace(instance=band) for band in expected},
+        uvw_plans=p.uvw_plans,
     )
     observed = {band: [] for band in expected}
     try:
