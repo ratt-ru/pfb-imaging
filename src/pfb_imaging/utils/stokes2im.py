@@ -72,7 +72,7 @@ class HciConfig:
     wgt_mode: str
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
-    dirty_column: str | None = None
+    dirty: bool = False  # also image the data before any model subtraction
     weight_grid_out: bool = False
 
 
@@ -96,7 +96,7 @@ class ItemData:
     field_name: str
     spw_name: str
     scan_name: str
-    dirty: np.ndarray | None = None  # separate dirty input only when it differs from data
+    dirty: np.ndarray | None = None  # dc1 alone, read only when --data-column subtracts dc2
 
 
 def read_item(
@@ -128,7 +128,7 @@ def read_item(
         ValueError: on an unknown operator or polarisation basis.
     """
     needed = [cfg.dc1] + ([cfg.dc2] if cfg.dc2 else [])
-    for name in (cfg.dirty_column, cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
+    for name in (cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
         if name is not None:
             needed.append(name)
     needed += [cfg.flag_column, "UVW"]
@@ -139,12 +139,12 @@ def read_item(
     ds = load_detached(node.ds[needed].isel(region))
 
     data = ds[cfg.dc1].values
+    # the dirty image is the data before anything is subtracted: dc1 of 'dc1-dc2'
+    dirty = data if cfg.dirty and cfg.operator == "-" else None
     if cfg.dc2 is not None:
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
         data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[cfg.dc2].values}, casting="same_kind")
-    separate_dirty = cfg.dirty_column is not None and (cfg.dirty_column != cfg.dc1 or cfg.dc2 is not None)
-    dirty = ds[cfg.dirty_column].values if separate_dirty else None
     model = ds[cfg.model_column].values if cfg.model_column else None
     if cfg.sigma_column is not None:
         weight = ne.evaluate("1.0/s**2", local_dict={"s": ds[cfg.sigma_column].values})
@@ -163,6 +163,9 @@ def read_item(
     bad |= ~np.isfinite(uvw).all(axis=-1)[:, :, None, None]
     flag |= bad
     data = np.where(bad, 0, data)
+    # A nonfinite dc1 makes dc1 - dc2 nonfinite, so the shared mask already covers it.
+    if dirty is not None:
+        dirty = np.where(bad, 0, dirty)
     weight = np.where(bad, 0, weight)
     uvw = np.nan_to_num(uvw)
 
@@ -205,17 +208,6 @@ def read_item(
         flag |= np.transpose(gf, (0, 2, 1))[:, :, :, None]
     else:
         jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
-
-    if dirty is not None:
-        nonfinite = ~np.isfinite(dirty)
-        if nonfinite.any():
-            usable = ~flag.any(axis=-1) & (ant1 != ant2)[None, :, None] & (weight != 0).any(axis=-1)
-            if (nonfinite.any(axis=-1) & usable).any():
-                raise ValueError(
-                    f"{node.path} {region}: --dirty-column {cfg.dirty_column} is non-finite "
-                    "on a sample used by the primary image"
-                )
-            dirty = np.where(nonfinite, 0, dirty)
 
     return ItemData(
         data=data,
@@ -436,7 +428,7 @@ def image_item(
         )
         dirty_vis = dirty_stokes.reshape(ns, nrow, nchan)
         del dirty_stokes, dirty_weights, dirty_input
-    elif cfg.dirty_column is not None and model_vis is not None:
+    elif cfg.dirty and model_vis is not None:
         dirty_vis = data  # model subtraction below produces a new array
     del stokes_args
 
@@ -674,7 +666,7 @@ def image_item(
     gausspars = np.asarray(fitcleanbeam(psf, level=0.5, pixsize=cell_deg, yx_order=True), dtype=np.float64)
 
     out = {"cube": residual.astype(np.float32)}
-    if cfg.dirty_column is not None:
+    if cfg.dirty:
         out["dirty"] = dirty.astype(np.float32) if dirty_vis is not None else out["cube"]
     if weight_grid is not None:
         out["weight_grid"] = weight_grid

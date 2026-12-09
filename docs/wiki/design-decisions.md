@@ -2222,16 +2222,20 @@ update it (and this page's `last_verified_commit`) in the same session.
   `--field-names`/`--spw-names`/`--scan-names`; `--temp-dir` and `--check-ants` gone;
   `--sigma-column` and `--transfer-model-from` refused; gain flags honoured;
   `FLAG_ROW` not (D60's list of differences is the full one).
-- **Optional HCI products.** `--dirty-column` writes the unsubtracted column as `dirty` in
-  the same pass (#414). A dirty-only nonfinite sample on the primary image’s usable baselines raises. The two cubes share their sample mask,
-  imaging weights, PSF and beam correction. Only the main cube feeds RMS flagging and the mean.
-  `--weight-grid-out` with `--robustness` writes `1 / D`, the reciprocal of the divisor
-  `counts_to_weights` applied, on the padded uv grid (#360). It is 0 on cells that held no
-  weighted sample. At robustness -2 the factor is `1 / density`, so it scales inversely with the
-  weights. Folding fills only one half of v, so only that half (`ny_pad // 2` rows) is stored.
-  Its `(V, U)` coordinates label physical, folded u and v (image-and-beam-orientation.md §1).
-  The writer adds one float32 plane per dirty image and one half-padded plane per weight grid
-  to its slab estimate.
+- **Optional HCI products.** Both are off by default; most runs need only the residual.
+  `--dirty` computes and writes the data before any model subtraction as `dirty` in the same
+  pass (#414): `A` of `--data-column A-B` (already loaded for the difference), or the
+  Stokes data before `--model-column` is subtracted (no extra read). With nothing subtracted it
+  is the residual itself, with a warning and no extra gridding. A nonfinite `A` makes `A-B`
+  nonfinite, so the residual's mask covers it. The two cubes share their sample mask, imaging
+  weights, PSF, beam correction and BEAMS table. Only the main
+  cube feeds RMS flagging and the mean. `--weight-grid-out` with `--robustness` writes
+  `1 / D`, the reciprocal of the divisor `counts_to_weights` applied, on the padded uv grid
+  (#360). It is 0 on cells that held no weighted sample. At robustness -2 the factor is
+  `1 / density`, so it scales inversely with the weights. Folding fills only one half of v,
+  so only that half (`ny_pad // 2` rows) is stored. Its `(V, U)` coordinates label physical,
+  folded u and v (image-and-beam-orientation.md §1). The writer adds one float32 plane per
+  dirty image and one half-padded plane per weight grid to its slab estimate.
 - **Tests:** the legacy suite's shared-behaviour tests were ported onto the MSv4 command
   (transient injection and its astrometry, rephasing, `--target`, moving targets,
   channels-per-bin invariance, weighting modes, the FITS-header and beam units). The two

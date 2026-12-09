@@ -171,14 +171,6 @@ def hci(
             rich_help_panel="Data Selection",
         ),
     ] = None,
-    dirty_column: Annotated[
-        str | None,
-        typer.Option(
-            help="Also write a dirty cube from this visibility column without model subtraction. "
-            "Both products share flags, weights, gains and the PSF.",
-            rich_help_panel="Data Selection",
-        ),
-    ] = None,
     weight_column: Annotated[
         str | None,
         typer.Option(
@@ -358,6 +350,16 @@ def hci(
         bool,
         typer.Option(
             help="Whether to produce output PSF's or not.",
+            rich_help_panel="Output",
+        ),
+    ] = False,
+    dirty: Annotated[
+        bool,
+        typer.Option(
+            help="Also compute and write a dirty cube from the data before any model subtraction. "
+            "That is A in --data-column A-B, or the data column before --model-column. "
+            "Off by default. "
+            "Both cubes share flags, weights, gains and the PSF.",
             rich_help_panel="Output",
         ),
     ] = False,
@@ -587,7 +589,6 @@ def hci(
         data_column=data_column,
         data_group=data_group,
         model_column=model_column,
-        dirty_column=dirty_column,
         weight_column=weight_column,
         sigma_column=sigma_column,
         flag_column=flag_column,
@@ -610,6 +611,7 @@ def hci(
         target=target,
         eta=eta,
         psf_out=psf_out,
+        dirty=dirty,
         weight_grid_out=weight_grid_out,
         natural_grad=natural_grad,
         inject_transients=inject_transients,

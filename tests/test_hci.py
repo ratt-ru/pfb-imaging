@@ -75,7 +75,7 @@ def _gain_term(path, node, gain_time, value, gain_freq=None):
 @pytest.mark.slow
 def test_hci_output_layout(ms_name, ms_meta, tmp_path):
     out = str(tmp_path / "cube.zarr")
-    hci_core([ms_name], out, images_per_chunk=4, dirty_column="DATA", weight_grid_out=True, **COMMON)
+    hci_core([ms_name], out, images_per_chunk=4, weight_grid_out=True, **COMMON)
     ds = xr.open_zarr(out)
     assert ds.cube.dims == ("STOKES", "FREQ", "TIME", "Y", "X")
     assert ds.cube_mean.dims == ("STOKES", "FREQ", "Y", "X")
@@ -84,7 +84,7 @@ def test_hci_output_layout(ms_name, ms_meta, tmp_path):
     assert (ds.sizes["FREQ"], ds.sizes["TIME"]) == (1, ms_meta.ntime)
     assert np.all(ds.channel_width.values > 0)
     assert ds.cube.encoding["chunks"] == (1, 1, 4, 64, 64)
-    np.testing.assert_array_equal(ds.dirty.values, ds.cube.values)
+    assert "dirty" not in ds  # opt-in through --dirty
     assert ds.weight_grid.dims == ("STOKES", "FREQ", "TIME", "V", "U")
     assert ds.weight_grid.shape[-2:] == (64, 128) and np.isfinite(ds.weight_grid.values).all()
     assert ds.rms.encoding["chunks"] == (1, 1, 4)
@@ -92,6 +92,31 @@ def test_hci_output_layout(ms_name, ms_meta, tmp_path):
         assert v in ds
     assert np.isfinite(ds.cube.values).all()
     assert ds.TIME.values[0] > 4e9  # MJD seconds, as the retired dask hci
+
+
+@pytest.mark.slow
+def test_hci_dirty_matches_a_run_on_the_first_column(ms_name, sky_truth, tmp_path):
+    """--dirty with 'A-B' reads A separately through the workers, writer and FITS export."""
+    plain, paired = str(tmp_path / "plain.zarr"), str(tmp_path / "paired.zarr")
+    hci_core([ms_name], plain, **COMMON)
+    # DATA-DATA leaves a zero residual, so only the dirty cube sees sky_truth's DATA
+    hci_core(
+        [ms_name],
+        paired,
+        data_column="DATA-DATA",
+        dirty=True,
+        fits_vars=["dirty"],
+        fits_output_folder=str(tmp_path / "fits"),
+        **COMMON,
+    )
+    reference, ds = xr.open_zarr(plain), xr.open_zarr(paired)
+    assert np.abs(reference.cube.values).max() > 0
+    assert_allclose(ds.dirty.values, reference.cube.values, rtol=0, atol=1e-6 * np.abs(reference.cube.values).max())
+    assert np.all(ds.cube.values == 0)
+    assert_allclose(ds.weight.values, reference.weight.values)
+    with fits.open(tmp_path / "fits" / "dirty.band0000.fits") as hdul:
+        assert_allclose(hdul[0].data, ds.dirty.values[:, 0])
+        assert hdul[0].header["CASAMBM"] and hdul["BEAMS"].header["NCHAN"] == ds.sizes["TIME"]
 
 
 @pytest.mark.slow

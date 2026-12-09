@@ -182,11 +182,11 @@ def test_model_column_is_subtracted_like_the_column_difference(writable_ms):
     region = {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}
     cfg_m = _cfg(dc1="CORRECTED_DATA", model_column="MODEL_DATA", robustness=None, psf_out=False)
     cfg_d = _cfg(dc1="CORRECTED_DATA", dc2="MODEL_DATA", operator="-", robustness=None, psf_out=False)
-    cfg_m = replace(cfg_m, dirty_column=cfg_m.dc1)
-    cfg_d = replace(cfg_d, dirty_column=cfg_d.dc1)
+    cfg_m = replace(cfg_m, dirty=True)
+    cfg_d = replace(cfg_d, dirty=True)
     with_model = image_item(read_item(tree, region, cfg_m), cfg_m, None, 128, 128)
     difference = image_item(read_item(tree, region, cfg_d), cfg_d, None, 128, 128)
-    cfg_dirty = replace(cfg_m, dirty_column=None, model_column=None)
+    cfg_dirty = replace(cfg_m, dirty=False, model_column=None)
     dirty_ref = image_item(read_item(tree, region, cfg_dirty), cfg_dirty, None, 128, 128)["cube"]
     assert np.abs(dirty_ref).max() > 0
     for paired in (with_model, difference):
@@ -195,7 +195,7 @@ def test_model_column_is_subtracted_like_the_column_difference(writable_ms):
     assert_allclose(with_model["cube"], difference["cube"], rtol=0, atol=1e-6 * np.abs(difference["cube"]).max())
 
 
-def test_dirty_column_shares_the_psf_and_keeps_the_unsubtracted_data(node, monkeypatch):
+def test_dirty_shares_the_psf_and_keeps_the_unsubtracted_data(node, monkeypatch):
     from ducc0 import wgridder
 
     tree, _ = node
@@ -215,18 +215,19 @@ def test_dirty_column_shares_the_psf_and_keeps_the_unsubtracted_data(node, monke
     assert "dirty" not in reference and np.abs(reference["cube"]).max() > 0
     assert len(calls) == 4  # two subbands, each with one PSF and one image
     calls.clear()
-    paired = image_item(replace(inp, model=0.25 * inp.data), replace(cfg, dirty_column=cfg.dc1), None, 128, 128)
+    paired = image_item(replace(inp, model=0.25 * inp.data), replace(cfg, dirty=True), None, 128, 128)
     assert len(calls) == 6
     assert_allclose(paired["dirty"], reference["cube"], rtol=0, atol=1e-6)
     assert_allclose(paired["cube"], 0.75 * reference["cube"], rtol=0, atol=1e-6)
     assert_allclose(paired["weight"], reference["weight"])
 
-    separate = image_item(replace(inp, dirty=-2 * inp.data), replace(cfg, dirty_column="OTHER"), None, 128, 128)
+    # read_item supplies a separate dirty input (dc1) when --data-column subtracts dc2
+    separate = image_item(replace(inp, dirty=-2 * inp.data), replace(cfg, dirty=True), None, 128, 128)
     assert_allclose(separate["cube"], reference["cube"], rtol=0, atol=1e-6)
     assert_allclose(separate["dirty"], -2 * reference["cube"], rtol=0, atol=1e-6)
 
     calls.clear()
-    aliased = image_item(inp, replace(cfg, dirty_column=cfg.dc1), None, 128, 128)
+    aliased = image_item(inp, replace(cfg, dirty=True), None, 128, 128)
     assert aliased["dirty"] is aliased["cube"] and len(calls) == 4
 
 
@@ -263,24 +264,26 @@ def test_weight_grid_labels_each_sample_by_its_folded_uv(node, robustness):
         assert 0 < grid[0, iv, iu] < 1
 
 
-def test_dirty_only_nonfinite_never_changes_the_primary_mask(node):
+def test_dirty_reads_the_first_column_under_the_shared_mask(node):
+    """With 'A-B', --dirty reads A alone; a sample bad in B is masked in both images."""
     tree, _ = node
     region = {"time": slice(0, 1), "frequency": slice(0, 1)}
     cfg = _cfg(weight_column=None)
     base = read_item(tree, region, cfg)
     cross = np.flatnonzero((base.ant1 != base.ant2) & ~base.flag[0, :, 0].any(axis=-1))[:2]
     assert len(cross) == 2
-    data = tree.ds[cfg.dc1].copy(data=tree.ds[cfg.dc1].values.copy())
-    flags = tree.ds[cfg.flag_column].copy(data=tree.ds[cfg.flag_column].values.copy())
-    data.values[0, cross, 0] = np.nan
-    flags.values[0, cross, 0] = True
-    tree["DIRTY_INPUT"] = data
-    tree["FLAG"] = flags
-    cfg = replace(cfg, dirty_column="DIRTY_INPUT")
-    inp = read_item(tree, region, cfg)
-    assert np.isfinite(inp.dirty).all()
-    np.testing.assert_array_equal(inp.flag, read_item(tree, region, replace(cfg, dirty_column=None)).flag)
-    flags.values[0, cross[0], 0] = False
-    tree["FLAG"] = flags
-    with pytest.raises(ValueError, match="DIRTY_INPUT is non-finite"):
-        read_item(tree, region, cfg)
+    other = tree.ds[cfg.dc1].copy(data=0.25 * tree.ds[cfg.dc1].values)
+    other.values[0, cross[0], 0, 0] = np.nan
+    tree["OTHER"] = other
+    cfg = replace(cfg, dc2="OTHER", operator="-")
+    plain = read_item(tree, region, cfg)
+    assert plain.dirty is None
+    inp = read_item(tree, region, replace(cfg, dirty=True))
+    np.testing.assert_array_equal(inp.flag, plain.flag)
+    # read_item flags per correlation; image_item masks the whole sample
+    assert inp.flag[0, cross[0], 0, 0] and not inp.flag[0, cross[1], 0].any()
+    first = tree.ds[cfg.dc1].isel(region).values
+    good = ~inp.flag
+    np.testing.assert_array_equal(inp.dirty[good], first[good])
+    np.testing.assert_allclose(inp.data[good], 0.75 * first[good], rtol=1e-6)
+    assert np.isfinite(inp.dirty).all() and inp.dirty[0, cross[0], 0, 0] == 0

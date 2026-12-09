@@ -380,6 +380,7 @@ def hci(
     target: str | None = None,
     eta: float = 1e-05,
     psf_out: bool = False,
+    dirty: bool = False,
     weight_grid_out: bool = False,
     natural_grad: bool = False,
     inject_transients: str | None = None,
@@ -402,7 +403,6 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
-    dirty_column: str | None = None,
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -561,6 +561,8 @@ def hci(
         dc1 = dc
         dc2 = None
         operator = None
+    if dirty and operator != "-" and model_column is None:
+        log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
 
     # MSv2 column names -> the data group's MSv4 variables
     grp = plan.nodes[(plan.items[0].ms_index, plan.items[0].node_path)].data_group
@@ -569,7 +571,7 @@ def hci(
     def resolve(name: str | None) -> str | None:
         return None if name is None else col_map.get(name, name)
 
-    wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
         missing = [n for n in wanted if n is not None and resolve(n) not in pn.data_vars]
         if missing:
@@ -656,7 +658,7 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
-        dirty_out=dirty_column is not None,
+        dirty_out=dirty,
         weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
         if weight_grid_out
         else None,
@@ -707,7 +709,7 @@ def hci(
         dc2=resolve(dc2),
         operator=operator,
         model_column=resolve(model_column),
-        dirty_column=resolve(dirty_column),
+        dirty=dirty,
         weight_grid_out=weight_grid_out,
         weight_column=resolve(weight_column),
         sigma_column=sigma_column,
