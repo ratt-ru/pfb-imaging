@@ -368,6 +368,27 @@ def imager(
             rich_help_panel="Weighting",
         ),
     ] = "per-band-time",
+    uv_min: Annotated[
+        float | None,
+        typer.Option(
+            help="Minimum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_max: Annotated[
+        float | None,
+        typer.Option(
+            help="Maximum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_taper: Annotated[
+        float | None,
+        typer.Option(
+            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
     robustness: Annotated[
         float | None,
         typer.Option(
@@ -624,6 +645,9 @@ def imager(
         mem_limit=mem_limit,
         wgt_mode=wgt_mode,
         weight_grouping=weight_grouping,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
         robustness=robustness,
         weight_density=weight_density,
         field_of_view=field_of_view,

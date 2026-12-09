@@ -37,6 +37,7 @@ from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
+from pfb_imaging.utils.weighting import UVSelection
 
 # module scope so the spawned planning processes, which re-import this module, filter too
 ignore_xarray_ms_warnings()
@@ -409,6 +410,9 @@ def hci(
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
     quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -458,6 +462,7 @@ def hci(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/hci_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
     phases = PhaseClock(log)
 
     if nthreads is None:
@@ -713,6 +718,7 @@ def hci(
         psf_relative_size=psf_relative_size,
         phase_dir=phase_dir,
         target=target,
+        uv_selection=uv_selection,
         robustness=robustness,
         min_padding=min_padding,
         filter_counts_level=filter_counts_level,

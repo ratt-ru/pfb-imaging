@@ -7,12 +7,14 @@ import numpy as np
 import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
+from scipy.constants import c as lightspeed
 
 from pfb_imaging.core.hci import plan_images
 from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
+from pfb_imaging.utils.weighting import UVSelection
 
 
 def _cfg(**over):
@@ -90,6 +92,28 @@ def test_image_item_fully_flagged_returns_zero_weight(node):
     # a zero-weight image stores NaN beam parameters, as the retired dask hci did
     for key in ("psf_maj", "psf_min", "psf_pa"):
         assert out[key].shape == (1,) and np.isnan(out[key]).all()
+
+
+def test_uv_selection_matches_flagged_and_tapered_input_under_briggs(node):
+    tree, sel = node
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}, _cfg())
+    r = np.linalg.norm(inp.uvw[..., :2], axis=-1)[..., None] * inp.freq / lightspeed
+    lo, hi = np.quantile(r, [0.25, 0.75])
+    sigma = np.median(r)
+    reject = (r < lo) | (r > hi)
+    assert reject.any() and (~reject).any()
+    rng = np.random.default_rng(418)
+    inp = dataclasses.replace(inp, data=rng.normal(size=inp.data.shape).astype(inp.data.dtype))
+    reference = dataclasses.replace(
+        inp,
+        flag=inp.flag | reject[..., None],
+        weight=inp.weight * -np.expm1(-0.5 * (r / sigma) ** 2)[..., None],
+    )
+    want = image_item(reference, _cfg(), None, 128, 128)
+    got = image_item(inp, _cfg(uv_selection=UVSelection(lo, hi, sigma)), None, 128, 128)
+    assert got["weight"][0] > 0
+    for key in ("cube", "psf", "weight"):
+        assert_allclose(got[key], want[key], rtol=1e-6, atol=1e-7)
 
 
 def test_worker_telemetry_times_the_read_and_each_imaging_section(ms_name, node, tmp_path, monkeypatch):

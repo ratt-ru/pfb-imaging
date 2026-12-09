@@ -323,6 +323,27 @@ def hci(
             rich_help_panel="Imaging",
         ),
     ] = None,
+    uv_min: Annotated[
+        float | None,
+        typer.Option(
+            help="Minimum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_max: Annotated[
+        float | None,
+        typer.Option(
+            help="Maximum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_taper: Annotated[
+        float | None,
+        typer.Option(
+            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
     robustness: Annotated[
         float | None,
         typer.Option(
@@ -615,6 +636,9 @@ def hci(
         nx=nx,
         ny=ny,
         psf_relative_size=psf_relative_size,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
         robustness=robustness,
         target=target,
         l2_reweight_dof=l2_reweight_dof,

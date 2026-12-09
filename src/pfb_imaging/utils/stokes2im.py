@@ -29,6 +29,7 @@ from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
 from pfb_imaging.utils.weighting import (
+    UVSelection,
     _compute_counts,
     as_contiguous_readonly_view,
     box_sum_counts,
@@ -74,6 +75,7 @@ class HciConfig:
     wgt_mode: str
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
+    uv_selection: UVSelection = UVSelection()
 
 
 @dataclass
@@ -373,6 +375,7 @@ def image_item(
         x0 = 0.0
         y0 = 0.0
 
+    taper = cfg.uv_selection.flag_samples(uvw, freq, flag)
     vis4, wgt4 = weight_data(
         as_contiguous_readonly_view(data.reshape(ntime_i, nbl, nchan, ncorr)),
         as_contiguous_readonly_view(weight.reshape(ntime_i, nbl, nchan, ncorr)),
@@ -469,6 +472,9 @@ def image_item(
 
     data = data.astype(complex_type)
     weight = weight.astype(real_type)
+    if taper is not None:
+        weight *= taper[None, :, :]
+        del taper
     if cfg.robustness is not None:
         # we need to compute the weights on the padded grid
         # but we don't have control over the optimal gridding

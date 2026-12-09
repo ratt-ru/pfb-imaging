@@ -60,7 +60,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, briggs_floor, write_group_counts
+from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, UVSelection, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
 
@@ -1305,6 +1305,9 @@ def imager(
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
     quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
 ):
     """
     Initialise Stokes data products for imaging
@@ -1327,6 +1330,7 @@ def imager(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/imager_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
 
     # One core budget and one memory budget, shared out afresh by each pass
     # (utils/memplan, D68). Locally they size the cluster; on an existing
@@ -1499,6 +1503,9 @@ def imager(
     # the counts grid, compared below once the record's data extent is known.
     inputs = pass1_inputs(
         ms=ms,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
         quack=quack or None,  # missing in older scratch records with no trimming
         # selection is by membership, so the order names are given in is irrelevant
         field_names=None if field_names is None else sorted(field_names),
@@ -1955,6 +1962,7 @@ def imager(
                                     sigma_column=sigma_column,
                                     weight_column=weight_column,
                                     product=product,
+                                    uv_selection=uv_selection,
                                     chan_average=chan_average,
                                     bda_decorr=bda_decorr,
                                     max_field_of_view=max_field_of_view,

@@ -235,6 +235,24 @@ cabs:
         dtype: Optional[float]
         metadata:
           rich_help_panel: Imaging
+      uv-min:
+        info:
+          Minimum projected baseline in wavelengths at each channel (inclusive).
+        dtype: Optional[float]
+        metadata:
+          rich_help_panel: Imaging
+      uv-max:
+        info:
+          Maximum projected baseline in wavelengths at each channel (inclusive).
+        dtype: Optional[float]
+        metadata:
+          rich_help_panel: Imaging
+      uv-taper:
+        info:
+          Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).
+        dtype: Optional[float]
+        metadata:
+          rich_help_panel: Imaging
       robustness:
         info:
           Robustness factor for Briggs weighting.

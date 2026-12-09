@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-09T00:00:00Z
-last_verified_commit: fdd98b8
+timestamp: 2026-12-09T16:25:00Z
+last_verified_commit: 280c435
 ---
 
 # MSv4 DataTree imager pipeline
@@ -185,6 +185,12 @@ without it.
    scans/SPWs can carry different antenna subsets, so `baseline_id` indices are
    only valid for the node they came from. Groups with no baselines are omitted
    rather than written as empty partitions.
+
+   Both imaging commands evaluate the inclusive wavelength limits (`--uv-min`, `--uv-max`)
+   and inner taper (`--uv-taper`, Gaussian sigma in wavelengths) at each raw channel's
+   projected baseline after rephasing (#418). Cut samples drop out of the image and its density
+   grid. The taper scales the Stokes weights before density weighting and averaging.
+   The original hand precisions supply the imager's propagated noise.
 
    **The beam grid** is sized once by the driver, in `core/imager.field_beam_axis` (katbeam
    uses the same cell and reach, uncapped, and rotates coordinates for its rotation average,
