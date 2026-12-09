@@ -144,6 +144,11 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
             if old_key in hdr:
                 new_axis_kws[f"{kw}{new_ax}"] = hdr[old_key]
 
+    # A cropped or padded PSF has the same sky centre on its own pixel grid.
+    # Preserve any subpixel offset in the input WCS (including a Fourier grid).
+    for axis in (1, 2):
+        new_axis_kws[f"CRPIX{axis}"] += fits_shape[axis - 1] // 2 - hdr[f"NAXIS{axis}"] // 2
+
     # remove all old axis keywords
     for ax in range(1, orig_naxis + 1):
         for kw in FITS_AXIS_KEYWORDS:
@@ -185,11 +190,11 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
 
 
 def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, images_per_chunk: int, log) -> None:
-    """Stream the requested cube variables to per-band FITS files.
+    """Stream the requested cube variables to FITS files.
 
     Args:
         store: Output zarr store.
-        fits_vars: Variables to export (``cube``, ``dirty``, ``psf``, ``beam_weight``, ``weight_grid``, ``cube_mean``).
+        fits_vars: Names of the cube variables to export.
         fits_output_folder: Destination directory (must exist).
         images_per_chunk: TIME read granularity.
         log: Logger.
@@ -229,6 +234,14 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                             chunk = cube[s, f, t:tend, :, :].compute()
                             shdu.write(chunk)
                     shdu.close()
+            case "psf2":
+                if var not in cds:
+                    log.warning(f"{var} not found in dataset, skipping FITS export")
+                    continue
+                data = cds[var]
+                hdr = make_fits_header(base_hdr, data.shape, stokes_params, drop_axes={3, 4})
+                hdr["BUNIT"] = "1"
+                fits.PrimaryHDU(data.values, hdr).writeto(fits_output_folder / "psf2.fits", overwrite=True)
             case "cube_mean":
                 # --- mean image (small enough to write at once) ---
                 # target shape: (STOKES, FREQ, Y, X)
