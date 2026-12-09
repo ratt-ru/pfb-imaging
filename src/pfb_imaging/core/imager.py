@@ -60,6 +60,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
+from pfb_imaging.utils.uvw import choose_uvw_plan
 from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
@@ -1060,6 +1061,10 @@ def record_diffs(
     if record.get("schema") not in (2, SCRATCH_SCHEMA):
         return [f"its schema is {record.get('schema')}, this pfb-imaging writes {SCRATCH_SCHEMA}"]
     old = record["inputs"]
+    # For an unrephased scratch every engine has the same output. Rephased
+    # scratch predating engine preflight must be rebuilt once.
+    if "uvw_engine" in inputs and record.get("derived", {}).get("radec_new") is None:
+        old = {**old, "uvw_engine": inputs["uvw_engine"]}
     diffs = [f"{k}: {old.get(k)!r} -> {v!r}" for k, v in inputs.items() if old.get(k) != v]
     diffs += [f"{k}: {old[k]!r} (no longer an input)" for k in old if k not in inputs]
     if not diffs and counts is not None and record["counts"] != counts:
@@ -1300,6 +1305,7 @@ def imager(
     fits_cubes: bool = True,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    uvw_engine: str = "auto",
 ):
     """
     Initialise Stokes data products for imaging
@@ -1322,6 +1328,8 @@ def imager(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/imager_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    if uvw_engine not in ("auto", "measures", "katpoint"):
+        raise ValueError(f"Unknown --uvw-engine {uvw_engine!r}")
 
     # One core budget and one memory budget, shared out afresh by each pass
     # (utils/memplan, D68). Locally they size the cluster; on an existing
@@ -1516,6 +1524,7 @@ def imager(
         baseline_groups=baseline_groups,
         antenna_groups=antenna_groups,
         phase_dir=phase_dir,
+        uvw_engine=uvw_engine,
         target=target,
         wgt_mode=wgt_mode,
         double_accum=double_accum,
@@ -1628,22 +1637,25 @@ def imager(
     # tangent point of the output image grid
     grid_radec = radec_new if radec_new is not None else field_centres[0]
 
-    # pyrap (the casacore extra) resolves a named --target here on the driver, and
-    # rephases in every pass-1 task whose field is off the new centre (a reused
-    # scratch runs no pass 1). Name the missing extra before either starts, as hci
-    # does, instead of a bare ModuleNotFoundError from inside a Ray task (#404).
+    # A cached pass 1 needs no UVW synthesis. Target coordinates are resolved even on reuse.
     named_target = target is not None and len(target.split(",")) != 2
     rephase = (
         not reuse
         and radec_new is not None
         and not all(np.allclose(radec_new, fc, rtol=0, atol=1e-9) for fc in field_centres)
     )
-    if (named_target or rephase) and importlib.util.find_spec("pyrap") is None:
+    if named_target and importlib.util.find_spec("pyrap") is None:
         log.error_and_raise(
-            "Rephasing (--phase-dir, or several fields) and a named --target need python-casacore: "
-            "install pfb-imaging[casacore]",
+            "A named --target needs python-casacore: install pfb-imaging[casacore]",
             ImportError,
         )
+
+    uvw_plans = {}
+    if rephase:
+        for ims, node, _, _, _, field_dir in selected:
+            if ims not in uvw_plans and not np.allclose(radec_new, field_dir, rtol=0, atol=1e-9):
+                uvw_plans[ims] = choose_uvw_plan(node, field_dir, uvw_engine)
+                log.info(f"UVW preflight for {ms[ims]}: {uvw_plans[ims]}")
 
     def target_offset(time_out):
         """(l0, m0) of --target w.r.t. the tangent point, at time_out (unix s)."""
@@ -1961,6 +1973,7 @@ def imager(
                                     baseline_group=bg,
                                     data_group=data_group,
                                     radec_new=radec_new,
+                                    uvw_plan=uvw_plans.get(ims),
                                     target=target,
                                     beam_lm=beam_lm,
                                     double_accum=double_accum,

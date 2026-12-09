@@ -259,7 +259,7 @@ def test_hci_refuses_rephasing_without_casacore_before_ray(ms_name, tmp_path, mo
     )
     monkeypatch.setattr(hci_module, "init_ray", lambda *a, **k: pytest.fail("Ray was started"))
     with pytest.raises(ImportError, match="python-casacore"):
-        hci_core([ms_name], str(tmp_path / "x.zarr"), phase_dir="00:20:00,-30:00:00", **COMMON)
+        hci_core([ms_name], str(tmp_path / "x.zarr"), phase_dir="00:20:00,-30:00:00", uvw_engine="measures", **COMMON)
 
 
 # ---- ported from the retired dask hci's tests ----

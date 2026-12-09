@@ -37,6 +37,7 @@ from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
+from pfb_imaging.utils.uvw import UVWPlan, choose_uvw_plan
 
 # module scope so the spawned planning processes, which re-import this module, filter too
 ignore_xarray_ms_warnings()
@@ -93,6 +94,7 @@ class HciPlan:
     max_freq: float
     all_times: np.ndarray  # unique MJD integration times over the selection (transients)
     all_freqs: np.ndarray  # unique channel frequencies of the selected nodes' full spws (transients)
+    uvw_plans: dict[int, UVWPlan] = field(default_factory=dict)
     nodes: dict[tuple[int, str], PlannedNode] = field(default_factory=dict)  # (ms_index, path) -> node
 
 
@@ -105,6 +107,7 @@ class _MsScan:
     all_times: list = field(default_factory=list)
     all_freqs: list = field(default_factory=list)
     nodes: dict = field(default_factory=dict)
+    uvw_plans: dict[int, UVWPlan] = field(default_factory=dict)
     max_blength: float = 0.0
     max_freq: float = 0.0
 
@@ -134,6 +137,7 @@ def _scan_tree(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    probe_uvw_engine: str | None = None,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -149,6 +153,8 @@ def _scan_tree(
         freq_max=freq_max,
     ):
         node = dt[sel.path]
+        if probe_uvw_engine and ims not in scan.uvw_plans:
+            scan.uvw_plans[ims] = choose_uvw_plan(node, sel.field_radec, probe_uvw_engine)
         tmjd = to_mjd_time(node.ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
         uvw = node.ds.UVW.values  # coordinates only; never a blanket node load
@@ -200,11 +206,19 @@ def _scan_ms(ims: int, ms_name: str, kw: dict) -> _MsScan:
         dt.close()
 
 
+def _probe_uvw_ms(ms: str, path: str, field_dir: np.ndarray, engine: str) -> UVWPlan:
+    """Preflight one MS when a mosaic tangent point emerged only after planning."""
+    with xr.open_datatree(ms, **get_engine(ms)) as dt:
+        return choose_uvw_plan(dt[path], field_dir, engine)
+
+
 def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
     """Merge per-MS scans, in MS order, into the plan."""
     raw, radecs, all_times, all_freqs, nodes = [], [], [], [], {}
     max_blength, max_freq = 0.0, 0.0
+    uvw_plans = {}
     for sc in scans:
+        uvw_plans.update(sc.uvw_plans)
         raw += sc.raw
         radecs += sc.radecs
         all_times += sc.all_times
@@ -244,6 +258,7 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         all_times=np.unique(np.concatenate(all_times)),
         all_freqs=np.unique(np.concatenate(all_freqs)),
         nodes=nodes,
+        uvw_plans=uvw_plans,
     )
 
 
@@ -259,6 +274,7 @@ def plan_images(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    probe_uvw_engine: str | None = None,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -274,6 +290,7 @@ def plan_images(
         scan_names: Scan names to keep; None keeps all.
         freq_min: Lower frequency bound in Hz, inclusive.
         freq_max: Upper frequency bound in Hz, inclusive.
+        probe_uvw_engine: Preflight the requested synthesis engine for explicit rephasing.
 
     Returns:
         The HciPlan.
@@ -294,6 +311,7 @@ def plan_images(
         freq_min=freq_min,
         freq_max=freq_max,
     )
+    kw["probe_uvw_engine"] = probe_uvw_engine
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
 
@@ -402,6 +420,7 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    uvw_engine: str = "auto",
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -451,6 +470,8 @@ def hci(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/hci_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    if uvw_engine not in ("auto", "measures", "katpoint"):
+        raise ValueError(f"Unknown --uvw-engine {uvw_engine!r}")
     phases = PhaseClock(log)
 
     if nthreads is None:
@@ -535,10 +556,12 @@ def hci(
 
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
+    nplan = min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0)))
     plan = plan_ms(
         ms,
-        nprocs=min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0))),
+        nprocs=nplan,
         log=log,
+        probe_uvw_engine=uvw_engine if phase_dir else None,
         integrations_per_image=integrations_per_image,
         channels_per_image=channels_per_image,
         images_per_chunk=images_per_chunk,
@@ -630,13 +653,28 @@ def hci(
             "set --psf-relative-size 2",
             ValueError,
         )
-    # rephasing and --target resolve coordinates with pyrap in the workers: fail now, not after Ray starts
-    if (phase_dir is not None or target is not None) and importlib.util.find_spec("pyrap") is None:
+    # Target resolution imports the optional astrometry runtime.
+    if target is not None and importlib.util.find_spec("pyrap") is None:
         log.error_and_raise(
-            "Rephasing (--phase-dir, or several pointings) and --target need python-casacore: "
-            "install pfb-imaging[casacore]",
+            "--target needs python-casacore: install pfb-imaging[casacore]",
             ImportError,
         )
+    if phase_dir is not None:
+        # Explicit rephasing probed the already-open trees during planning. An implicit
+        # mosaic centre is known only after combining the distinct fields across all MSs.
+        missing = {}
+        for (ims, path), field_dir in zip(plan.nodes, plan.field_radecs, strict=True):
+            if ims not in plan.uvw_plans:
+                missing.setdefault(ims, (ms[ims], path, field_dir, uvw_engine))
+        if len(missing) > 1 and nplan > 1:
+            with ProcessPoolExecutor(min(nplan, len(missing)), mp_context=multiprocessing.get_context("spawn")) as ex:
+                pending = {ims: ex.submit(_probe_uvw_ms, *args) for ims, args in missing.items()}
+                plan.uvw_plans.update((ims, future.result()) for ims, future in pending.items())
+        else:
+            for ims, args in missing.items():
+                plan.uvw_plans[ims] = _probe_uvw_ms(*args)
+        for ims, uvw_plan in plan.uvw_plans.items():
+            log.info(f"UVW preflight for {ms[ims]}: {uvw_plan}")
     out_ra_deg, out_dec_deg = image_centre_deg(
         plan.field_radecs[:, 0], plan.field_radecs[:, 1], phase_dir, target, plan.out_times
     )
@@ -749,7 +787,9 @@ def hci(
         )
         actors.append(writer)
         workers = [
-            ray.remote(num_cpus=1e-2)(HciWorkerImpl).remote(ms, cfg, nx_psf, ny_psf, data_group, gain_table, beam_ref)
+            ray.remote(num_cpus=1e-2)(HciWorkerImpl).remote(
+                ms, cfg, nx_psf, ny_psf, data_group, gain_table, beam_ref, plan.uvw_plans
+            )
             for _ in range(nworkers)
         ]
         actors += workers

@@ -1,0 +1,120 @@
+"""Select a UVW synthesis convention from the recorded MS coordinates."""
+
+import importlib.util
+from dataclasses import dataclass
+
+import numpy as np
+import xarray as xr
+
+from pfb_imaging.utils.misc import to_mjd_time
+
+
+def baseline_antennas(node: xr.DataTree) -> tuple[np.ndarray, np.ndarray]:
+    """Map both baseline coordinates into this partition's antenna table."""
+    names = node["antenna_xds"].antenna_name.values
+    order = np.argsort(names)
+    names = names[order]
+    a1 = order[np.searchsorted(names, node.baseline_antenna1_name.values)].astype(np.int32)
+    a2 = order[np.searchsorted(names, node.baseline_antenna2_name.values)].astype(np.int32)
+    return a1, a2
+
+
+def _synthesize(
+    engine: str, stations: np.ndarray, times: np.ndarray, a1: np.ndarray, a2: np.ndarray, radec: np.ndarray
+) -> np.ndarray:
+    """Row UVW in metres, with UTC Unix seconds at this interface."""
+    if engine == "measures":
+        # Deferred: measures is supplied by the optional python-casacore extra.
+        from pfb_imaging.utils.astrometry import synthesize_uvw
+
+        return synthesize_uvw(stations, to_mjd_time(times), a1, a2, radec)
+    # Deferred: only UVW synthesis with katpoint needs its ephemeris runtime.
+    import katpoint
+
+    lat, lon, height = katpoint.ecef_to_lla(*stations[0])
+    reference = katpoint.Antenna("reference", lat, lon, height)
+    enu = np.array(katpoint.ecef_to_enu(lat, lon, height, *stations.T)).T
+    unique, inverse = np.unique(times, return_inverse=True)
+    target = katpoint.construct_radec_target(*radec)
+    basis = target.uvw_basis(unique, antenna=reference)
+    # One projection per station/time; the CASA baseline order is station 1 minus station 2.
+    station_uvw = np.einsum("ijt,aj->tai", basis, enu)
+    return station_uvw[inverse, a1] - station_uvw[inverse, a2]
+
+
+@dataclass(frozen=True)
+class UVWPlan:
+    """Engine selected for one MS and whether it reproduced the recorded UVW."""
+
+    engine: str = "measures"
+    direct: bool = False
+
+    def rephase(
+        self,
+        recorded: np.ndarray,
+        stations: np.ndarray,
+        times: np.ndarray,
+        a1: np.ndarray,
+        a2: np.ndarray,
+        old_dir: np.ndarray,
+        new_dir: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the new sampling coordinates and line-of-sight delay in metres."""
+        new = _synthesize(self.engine, stations, times, a1, a2, new_dir)
+        if self.direct:
+            # Preserve MS padding so the row filter can discard its missing baselines.
+            new[~np.isfinite(recorded).all(axis=1)] = np.nan
+            return new, new[:, 2:] - recorded[:, 2:]
+        delta = new - _synthesize(self.engine, stations, times, a1, a2, old_dir)
+        return recorded + delta, delta[:, 2:]
+
+
+def choose_uvw_plan(node: xr.DataTree, field_dir: np.ndarray, requested: str) -> UVWPlan:
+    """Compare available engines on up to three times and twelve real baselines per time.
+
+    Direct substitution requires agreement on every sampled row to one micrometre
+    plus one part in 10^8 of its 3-D length. Otherwise retain the recorded sampling
+    and apply the best engine's old-to-new differential rotation.
+    """
+    if requested not in ("auto", "katpoint", "measures"):
+        raise ValueError(f"Unknown --uvw-engine {requested!r}")
+    engines = ["measures", "katpoint"] if requested == "auto" else [requested]
+    if "measures" in engines and importlib.util.find_spec("pyrap") is None:
+        if requested == "measures":
+            raise ImportError("--uvw-engine measures needs python-casacore: install pfb-imaging[casacore]")
+        engines.remove("measures")
+
+    a1, a2 = baseline_antennas(node)
+    stations = node["antenna_xds"].ANTENNA_POSITION.values
+    ti = np.unique(np.linspace(0, node.sizes["time"] - 1, 3, dtype=int))
+    coord = node.UVW.isel(time=ti).values
+    lengths = np.linalg.norm(coord, axis=-1)
+    it, ib = np.nonzero(np.isfinite(lengths) & (lengths > 1) & (a1 != a2))
+    if not it.size:
+        return UVWPlan("katpoint" if requested == "auto" else requested)
+    # Cover the range of lengths, including the longest measured spacing at each time.
+    picks = []
+    for t in np.unique(it):
+        group = np.flatnonzero(it == t)
+        by_length = group[np.argsort(lengths[t, ib[group]])]
+        picks.extend(by_length[np.linspace(0, len(group) - 1, min(len(group), 12), dtype=int)])
+    it, ib = it[picks], ib[picks]
+    recorded = coord[it, ib]
+    times = node.time.values[ti[it]]
+    scores = {}
+    for engine in engines:
+        try:
+            synth = _synthesize(engine, stations, times, a1[ib], a2[ib], field_dir)
+        except (ImportError, RuntimeError):
+            if engine == "measures" and requested == "auto":
+                continue  # an installed but unusable optional measures runtime
+            raise
+        error = np.linalg.norm(synth - recorded, axis=1)
+        if np.isfinite(error).all():
+            scores[engine] = float(np.max(error / (1e-6 + 1e-8 * lengths[it, ib])))
+    if not scores:
+        raise ValueError(
+            f"No usable --uvw-engine {requested} prediction on {node.path}; check station positions and times"
+        )
+    best = min(scores, key=scores.get)
+    return UVWPlan(best, scores[best] <= 1)

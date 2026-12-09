@@ -410,17 +410,19 @@ def hci(
             rich_help_panel="Imaging",
         ),
     ] = 2.0,
+    uvw_engine: Annotated[
+        Literal["auto", "measures", "katpoint"],
+        typer.Option(
+            help="UVW synthesis engine used when rephasing. Auto compares available engines against the recorded UVW.",
+            rich_help_panel="Imaging",
+        ),
+    ] = "auto",
     phase_dir: Annotated[
         str | None,
         typer.Option(
             help="Rephase visibilities to this phase center. "
             "Should be a string in the format 'HH:MM:SS,DD:MM:SS' (note the , delimiter)",
             rich_help_panel="Imaging",
-        ),
-        StimelaMeta(
-            metadata={
-                "requires_extra": "casacore",
-            },
         ),
     ] = None,
     epsilon: Annotated[
@@ -618,6 +620,7 @@ def hci(
         filter_counts_level=filter_counts_level,
         npix_super=npix_super,
         min_padding=min_padding,
+        uvw_engine=uvw_engine,
         phase_dir=phase_dir,
         epsilon=epsilon,
         do_wgridding=do_wgridding,

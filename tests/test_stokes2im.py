@@ -3,15 +3,19 @@
 import dataclasses
 
 import arcae
+import katpoint
 import numpy as np
 import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
+from scipy.constants import c as lightspeed
 
 from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
+from pfb_imaging.utils.misc import parse_sky_coords
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
+from pfb_imaging.utils.uvw import UVWPlan
 
 
 def _cfg(**over):
@@ -58,6 +62,33 @@ def node(ms_name):
     dt = xr.open_datatree(ms_name, **get_engine(ms_name))
     sel = select_vis_nodes(dt)[0]
     return dt[sel.path], sel
+
+
+def test_katpoint_rephasing_centres_a_unit_point_source(node):
+    tree, sel = node
+    phase_dir = "00:20:00,-30:00:00"
+    cfg = _cfg(phase_dir=phase_dir, robustness=None)
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}, cfg)
+    antennas = [katpoint.Antenna(str(i), *katpoint.ecef_to_lla(*p)) for i, p in enumerate(inp.antpos)]
+
+    def uvw(radec):
+        target = katpoint.construct_radec_target(*radec)
+        station = np.asarray(target.uvw(antennas, timestamp=tree.time.values[0], antenna=antennas[0])).T
+        return station[inp.ant1] - station[inp.ant2]
+
+    old = uvw(inp.radec)
+    new = uvw(parse_sky_coords(phase_dir))
+    fringe = np.exp(2j * np.pi * (new[:, 2] - old[:, 2])[:, None] * inp.freq / lightspeed)
+    # Unity parallel hands at the new centre, predicted independently on the original phase centre.
+    data = np.zeros_like(inp.data)
+    data[0, :, :, 0] = fringe
+    data[0, :, :, -1] = fringe
+    for direct in (False, True):
+        observed = dataclasses.replace(inp, data=data, uvw=old[None] + (0.0 if direct else 0.03))
+        result = image_item(observed, cfg, None, 128, 128, uvw_plan=UVWPlan("katpoint", direct))
+        assert result["weight"][0] > 0
+        assert result["cube"][0, 64, 64] == pytest.approx(1.0, abs=2e-6)
+        np.testing.assert_allclose(result["cube"], result["psf"], atol=2e-6)
 
 
 def test_read_item_shapes_and_dtypes(node):

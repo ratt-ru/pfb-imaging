@@ -272,6 +272,13 @@ def imager(
             rich_help_panel="Imaging",
         ),
     ] = None,
+    uvw_engine: Annotated[
+        Literal["auto", "measures", "katpoint"],
+        typer.Option(
+            help="UVW synthesis engine used when rephasing. Auto compares available engines against the recorded UVW.",
+            rich_help_panel="Imaging",
+        ),
+    ] = "auto",
     phase_dir: Annotated[
         str | None,
         typer.Option(
@@ -279,11 +286,6 @@ def imager(
             "Should be a string in the format 'HH:MM:SS,DD:MM:SS' (note the , delimiter). "
             "Defaults to the barycentre of the selected fields when more than one field is selected.",
             rich_help_panel="Imaging",
-        ),
-        StimelaMeta(
-            metadata={
-                "requires_extra": "casacore",
-            },
         ),
     ] = None,
     target: Annotated[
@@ -606,6 +608,7 @@ def imager(
         beam_model=beam_model,
         baseline_groups=baseline_groups,
         antenna_groups=antenna_groups,
+        uvw_engine=uvw_engine,
         phase_dir=phase_dir,
         target=target,
         chan_average=chan_average,

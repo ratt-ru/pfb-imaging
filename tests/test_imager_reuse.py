@@ -33,6 +33,9 @@ def test_record_diffs_names_each_changed_input_and_the_counts_grid():
     diffs = record_diffs(_record(old), old, {"nx": 4, "ny": 4, "cell": 0.5})
     assert len(diffs) == 1 and diffs[0].startswith("counts grid:") and "--cell-size" in diffs[0]
     assert "no validity record" in record_diffs(None, old)[0]
+    assert record_diffs(_record(old), {**old, "uvw_engine": "auto"}) == []
+    rephased = {**_record(old), "derived": {"radec_new": [1.0, 0.5]}}
+    assert record_diffs(rephased, {**old, "uvw_engine": "auto"}) == ["uvw_engine: None -> 'auto'"]
     old_counts = dict(_record(old), schema=2)
     assert record_diffs(old_counts, old) == []
     assert "NOISE_SIGMA" in record_diffs(old_counts, old, need_noise_sigma=True)[0]

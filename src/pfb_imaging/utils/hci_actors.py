@@ -18,6 +18,7 @@ from rarg_python_patterns.multiton import Multiton
 from pfb_imaging.utils.memprof import ActorCapture, SectionClock, cpu_seconds, task_memory
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
+from pfb_imaging.utils.uvw import UVWPlan
 
 # module scope so the Ray workers, which import this module to build the actors, filter too
 ignore_xarray_ms_warnings()
@@ -327,6 +328,7 @@ class HciWorkerImpl:
         data_group: str = "base",
         gain_specs: list[str | None] | None = None,
         beam_model=None,
+        uvw_plans: dict[int, UVWPlan] | None = None,
     ) -> None:
         self._dts = [Multiton(xr.open_datatree, name, **get_engine(name)) for name in msnames]
         self._cfg = cfg
@@ -335,6 +337,7 @@ class HciWorkerImpl:
         self._data_group = data_group
         self._gain_specs = gain_specs or [None] * len(msnames)
         self._beam_model = beam_model
+        self._uvw_plans = uvw_plans or {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hci-read")
         self._pending = None  # (key, Future[ItemData])
         # opt-in cProfile/memray (PFB_CPROFILE_DIR, PFB_MEMRAY_DIR); written by close
@@ -387,7 +390,15 @@ class HciWorkerImpl:
             if next_item is not None:
                 self._pending = (_key(next_item), self._executor.submit(self._read, next_item))
             sections = SectionClock(IMAGE_SECTIONS)
-            result = image_item(inp, self._cfg, self._beam_model, self._nx_psf, self._ny_psf, clock=sections)
+            result = image_item(
+                inp,
+                self._cfg,
+                self._beam_model,
+                self._nx_psf,
+                self._ny_psf,
+                clock=sections,
+                uvw_plan=self._uvw_plans.get(item.ms_index),
+            )
             result["time_index"] = item.time_index
             result["band_index"] = item.band_index
             del inp

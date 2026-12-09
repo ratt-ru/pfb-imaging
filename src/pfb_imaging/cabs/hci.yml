@@ -317,6 +317,17 @@ cabs:
         default: 2.0
         metadata:
           rich_help_panel: Imaging
+      uvw-engine:
+        info:
+          UVW synthesis engine used when rephasing.
+          Auto compares available engines against the recorded UVW.
+        choices:
+        - auto
+        - measures
+        - katpoint
+        default: auto
+        metadata:
+          rich_help_panel: Imaging
       phase-dir:
         info:
           Rephase visibilities to this phase center.
@@ -324,7 +335,6 @@ cabs:
         dtype: Optional[str]
         metadata:
           rich_help_panel: Imaging
-          requires_extra: casacore
       epsilon:
         info:
           Gridder accuracy.
