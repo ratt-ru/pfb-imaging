@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-09T17:14:16Z
-last_verified_commit: f42bca7
+timestamp: 2026-12-09T17:28:25Z
+last_verified_commit: 513737d
 ---
 
 # MSv4 DataTree imager pipeline
@@ -155,6 +155,11 @@ broadcast over channels and correlations. A row flagged only through the hidden 
 The imager records the selected flag column in its scratch. Rebuild a pre-#419 scratch
 once to establish that identity.
 
+Visibility inputs use `(time, baseline_id, frequency, polarization)`. The calibrated Stokes
+kernels require XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands.
+The planners check the dimension names and correlation labels before loading visibilities
+or replacing an output. The same checks guard direct worker calls.
+
 With `--gain-table`, each MS takes one direction-independent QuartiCal term. Gain time
 and frequency axes must align with the selected samples or broadcast from a single
 solution. Antennas match by name. A missing antenna, flagged solution, or singular Jones
@@ -162,7 +167,11 @@ matrix flags affected samples before gridding or averaging. A full Jones term re
 all four correlations and `--wgt-mode l2`. `--model-column` names a model in calibrated
 correlations. Both readers subtract its prediction `J_p M J_qᴴ` from the observed data,
 then correct and convert the residual to Stokes. Legacy `--data-column A±B` computes an
-observed-frame input expression before these operations. The imager fingerprints the gain
+observed-frame input expression before these operations. An expression can subtract a
+different observed component. Specifying the same subtracted column again as the explicit
+model is an error, including when the two spellings resolve to the same variable in a data
+group. Use the plain observed column with `--model-column` for gain-aware subtraction.
+The imager fingerprints the gain
 term's metadata and chunk file paths, sizes and timestamps for scratch reuse.
 For a paired HCI dirty image the worker also calibrates the unsubtracted column. When that
 column is the observed input, it supplies both products from one MS read. Both products
