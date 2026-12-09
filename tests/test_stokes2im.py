@@ -1,5 +1,7 @@
 """stokes2im: one image's read and imaging -- zero-weight images, section timing, refusals."""
 
+from dataclasses import replace
+
 import arcae
 import numpy as np
 import pytest
@@ -177,7 +179,49 @@ def test_model_column_is_subtracted_like_the_column_difference(writable_ms):
     region = {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}
     cfg_m = _cfg(dc1="CORRECTED_DATA", model_column="MODEL_DATA", robustness=None, psf_out=False)
     cfg_d = _cfg(dc1="CORRECTED_DATA", dc2="MODEL_DATA", operator="-", robustness=None, psf_out=False)
+    cfg_m = replace(cfg_m, dirty_column=cfg_m.dc1)
+    cfg_d = replace(cfg_d, dirty_column=cfg_d.dc1)
     with_model = image_item(read_item(tree, region, cfg_m), cfg_m, None, 128, 128)
     difference = image_item(read_item(tree, region, cfg_d), cfg_d, None, 128, 128)
+    cfg_dirty = replace(cfg_m, dirty_column=None, model_column=None)
+    dirty_ref = image_item(read_item(tree, region, cfg_dirty), cfg_dirty, None, 128, 128)["cube"]
+    assert np.abs(dirty_ref).max() > 0
+    for paired in (with_model, difference):
+        assert_allclose(paired["dirty"], dirty_ref, rtol=0, atol=1e-6 * np.abs(dirty_ref).max())
     assert np.abs(with_model["cube"]).max() > 0
     assert_allclose(with_model["cube"], difference["cube"], rtol=0, atol=1e-6 * np.abs(difference["cube"]).max())
+
+
+def test_dirty_column_shares_the_psf_and_keeps_the_unsubtracted_data(node, monkeypatch):
+    from ducc0 import wgridder
+
+    tree, _ = node
+    cfg = _cfg(robustness=None, channels_per_bin=2)
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, 4)}, cfg)
+    inp = replace(inp, data=np.ones_like(inp.data), flag=np.zeros_like(inp.flag))
+    calls = []
+    grid = wgridder.vis2dirty
+
+    def counted_grid(**kwargs):
+        calls.append(kwargs["vis"].shape)
+        return grid(**kwargs)
+
+    monkeypatch.setattr(wgridder, "vis2dirty", counted_grid)
+
+    reference = image_item(inp, cfg, None, 128, 128)
+    assert "dirty" not in reference and np.abs(reference["cube"]).max() > 0
+    assert len(calls) == 4  # two subbands, each with one PSF and one image
+    calls.clear()
+    paired = image_item(replace(inp, model=0.25 * inp.data), replace(cfg, dirty_column=cfg.dc1), None, 128, 128)
+    assert len(calls) == 6
+    assert_allclose(paired["dirty"], reference["cube"], rtol=0, atol=1e-6)
+    assert_allclose(paired["cube"], 0.75 * reference["cube"], rtol=0, atol=1e-6)
+    assert_allclose(paired["weight"], reference["weight"])
+
+    separate = image_item(replace(inp, dirty=-2 * inp.data), replace(cfg, dirty_column="OTHER"), None, 128, 128)
+    assert_allclose(separate["cube"], reference["cube"], rtol=0, atol=1e-6)
+    assert_allclose(separate["dirty"], -2 * reference["cube"], rtol=0, atol=1e-6)
+
+    calls.clear()
+    aliased = image_item(inp, replace(cfg, dirty_column=cfg.dc1), None, 128, 128)
+    assert aliased["dirty"] is aliased["cube"] and len(calls) == 4

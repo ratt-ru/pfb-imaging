@@ -15,7 +15,7 @@ from pfb_imaging.utils.hci_common import build_scaffold
 NY = NX = 16
 
 
-def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128):
+def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128, dirty_out=False):
     ds, _ = build_scaffold(
         5.0e9 + 8.0 * np.arange(ntime),
         1e9 + 1e7 * np.arange(nband),
@@ -32,6 +32,7 @@ def _store(tmp_path, ntime=5, nband=1, ipc=2, psf_out=True, spatial_chunk=128):
         spatial_chunk=spatial_chunk,
         images_per_chunk=ipc,
         obs_label=None,
+        dirty_out=dirty_out,
     )
     path = str(tmp_path / "cube.zarr")
     ds.to_zarr(path, mode="w", compute=False)
@@ -124,17 +125,22 @@ def test_accumulate_matches_the_numpy_expression_bit_for_bit():
 
 def test_slab_is_written_in_concurrent_strips_with_gaps_filled(tmp_path):
     """Several Y strips per slab (spatial chunk 8 < NY 16), written by the thread pool."""
-    store = _store(tmp_path, ntime=4, ipc=4, spatial_chunk=8)
+    store = _store(tmp_path, ntime=4, ipc=4, spatial_chunk=8, dirty_out=True)
     w = CubeWriterImpl(store, {(0, 0): 3}, 4, np.array([1e6]), 10.0, write_threads=3)
     ramp = np.arange(NY * NX, dtype=np.float32).reshape(1, NY, NX)
     for t in (0, 1, 3):  # the plan has no image at time 2
         r = _result(t, 0, 0.0)
+        r["dirty"] = 2 * ramp + t
         r["cube"] = ramp + t
         out = w.add(r)
     assert out[0] == (0, 0)
     cube = xr.open_zarr(store).cube.values[0, 0]
     for t in (0, 1, 3):
         np.testing.assert_array_equal(cube[t], ramp[0] + t)
+    dirty = xr.open_zarr(store).dirty.values[0, 0]
+    for t in (0, 1, 3):
+        np.testing.assert_array_equal(dirty[t], 2 * ramp[0] + t)
+    assert np.isnan(dirty[2]).all()
     assert np.isnan(cube[2]).all()
     w.finalise()
 

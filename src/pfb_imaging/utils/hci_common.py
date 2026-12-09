@@ -252,6 +252,7 @@ def build_scaffold(
     spatial_chunk: int = 128,
     images_per_chunk: int = 16,
     obs_label: str | None = None,
+    dirty_out: bool = False,
 ) -> tuple[xr.Dataset, dict]:
     """Lazy scaffold of the hci output cube and its attrs (no I/O).
 
@@ -269,6 +270,7 @@ def build_scaffold(
             variables to the PSF; a 128-pixel PSF must not cap a 3840-pixel cube's chunks.
         images_per_chunk: TIME chunk.
         obs_label: Optional OBSLABEL header card.
+        dirty_out: Add a per-image dirty cube.
 
     Returns:
         (dataset, attrs). The dataset is dask-backed and empty; the caller writes it
@@ -414,6 +416,9 @@ def build_scaffold(
         attrs=attrs,
     )
 
+    if dirty_out:
+        dummy_ds["dirty"] = xr.zeros_like(dummy_ds.cube)
+
     if beam:
         dummy_ds["beam_weight"] = (
             ("STOKES", "FREQ", "TIME", "Y", "X"),
@@ -445,7 +450,7 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
 
     Args:
         store: Output zarr store.
-        fits_vars: Variables to export (``cube``, ``psf``, ``beam_weight``, ``weight_grid``, ``cube_mean``).
+        fits_vars: Variables to export (``cube``, ``dirty``, ``psf``, ``beam_weight``, ``weight_grid``, ``cube_mean``).
         fits_output_folder: Destination directory (must exist).
         images_per_chunk: TIME read granularity.
         log: Logger.
@@ -457,7 +462,7 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
     base_hdr = dict(cds.attrs["fits_header"])
     for var in fits_vars:
         match var:
-            case "cube" | "psf" | "beam_weight" | "weight_grid":
+            case "cube" | "dirty" | "psf" | "beam_weight" | "weight_grid":
                 if cds.get(var, None) is None:
                     log.warning(f"{var} not found in dataset, skipping FITS export")
                     continue

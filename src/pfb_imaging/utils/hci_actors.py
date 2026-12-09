@@ -22,7 +22,7 @@ from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
 # module scope so the Ray workers, which import this module to build the actors, filter too
 ignore_xarray_ms_warnings()
 
-_IMAGE_VARS = ("cube", "beam_weight", "psf")
+_IMAGE_VARS = ("cube", "dirty", "beam_weight", "psf")
 _SCALAR_VARS = ("weight", "rms", "nonzero", "psf_maj", "psf_min", "psf_pa")
 _TIME_VARS = ("orig_phase_dir_ra", "orig_phase_dir_dec")
 

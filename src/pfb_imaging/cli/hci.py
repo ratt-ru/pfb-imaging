@@ -171,6 +171,14 @@ def hci(
             rich_help_panel="Data Selection",
         ),
     ] = None,
+    dirty_column: Annotated[
+        str | None,
+        typer.Option(
+            help="Also write a dirty cube from this visibility column without model subtraction. "
+            "Both products share flags, weights, gains and the PSF.",
+            rich_help_panel="Data Selection",
+        ),
+    ] = None,
     weight_column: Annotated[
         str | None,
         typer.Option(
@@ -484,7 +492,7 @@ def hci(
         typer.Option(
             parser=parse_list_str,
             help="Write these variables to fits. "
-            "Options are 'cube', 'cube_mean', 'psf' and 'beam_weight'. "
+            "Options are 'cube', 'dirty', 'cube_mean', 'psf' and 'beam_weight'. "
             "Variables are written per band.",
             rich_help_panel="Output",
         ),
@@ -578,6 +586,7 @@ def hci(
         data_column=data_column,
         data_group=data_group,
         model_column=model_column,
+        dirty_column=dirty_column,
         weight_column=weight_column,
         sigma_column=sigma_column,
         flag_column=flag_column,

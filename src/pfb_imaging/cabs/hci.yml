@@ -88,6 +88,13 @@ cabs:
         dtype: Optional[str]
         metadata:
           rich_help_panel: Data Selection
+      dirty-column:
+        info:
+          Also write a dirty cube from this visibility column without model subtraction.
+          Both products share flags, weights, gains and the PSF.
+        dtype: Optional[str]
+        metadata:
+          rich_help_panel: Data Selection
       weight-column:
         info:
           Column containing natural weights.
@@ -385,7 +392,7 @@ cabs:
       fits-vars:
         info:
           Write these variables to fits.
-          Options are 'cube', 'cube_mean', 'psf' and 'beam_weight'.
+          Options are 'cube', 'dirty', 'cube_mean', 'psf' and 'beam_weight'.
           Variables are written per band.
         dtype: Optional[List[str]]
         metadata:

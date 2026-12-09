@@ -401,6 +401,7 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    dirty_column: str | None = None,
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -570,7 +571,7 @@ def hci(
     def resolve(name: str | None) -> str | None:
         return None if name is None else col_map.get(name, name)
 
-    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
         missing = [n for n in wanted if n is not None and resolve(n) not in pn.data_vars]
         if missing:
@@ -663,6 +664,7 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
+        dirty_out=dirty_column is not None,
     )
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
@@ -674,7 +676,9 @@ def hci(
     chunk = scaffold.cube.encoding.get("chunks") or tuple(c[0] for c in scaffold.cube.chunks)
     log.info(f"Cube chunks = {dict(zip(scaffold.cube.dims, chunk))}: {np.prod(chunk) * 4 / 2**20:.1f} MiB uncompressed")
 
-    per_image = nx * ny * (1 + (beam_model is not None)) + (nx_psf * ny_psf if psf_out else 0)
+    per_image = nx * ny * (1 + (beam_model is not None) + (dirty_column is not None)) + (
+        nx_psf * ny_psf if psf_out else 0
+    )
     est = max_simul_chunks * nband * images_per_chunk * per_image * nstokes * 4  # float32 slabs
     log.info(
         f"Writer holds up to {max_simul_chunks} time blocks of {images_per_chunk} images per band: "
@@ -693,6 +697,7 @@ def hci(
         dc2=resolve(dc2),
         operator=operator,
         model_column=resolve(model_column),
+        dirty_column=resolve(dirty_column),
         weight_column=resolve(weight_column),
         sigma_column=sigma_column,
         flag_column=resolve(flag_column),
