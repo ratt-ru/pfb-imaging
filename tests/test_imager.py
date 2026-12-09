@@ -910,15 +910,8 @@ def test_imager_effective_freq_uneven_bands(ms_name, tmp_path):
         assert_allclose(dt[name].ds.attrs["freq_out"], (w * f).sum() / w.sum(), rtol=1e-10)
 
 
-def test_gain_table_is_refused_before_ray_init(ms_name, tmp_path, monkeypatch):
-    """--gain-table is refused, not silently ignored (#333).
-
-    The MSv4 imager never carried the MSv2 path's gain application across, so a
-    calibrated-imaging run produced uncalibrated images with nothing in the log
-    to say so. Refusing is the interim contract until the gains are threaded
-    into `stokes_vis`; the monkeypatch pins that it happens before a cluster is
-    stood up, so the failure costs nothing.
-    """
+def test_missing_gain_table_is_refused_before_ray_init(ms_name, tmp_path, monkeypatch):
+    """Quantify a gain-table error before any cluster or scratch exists."""
     import pfb_imaging.core.imager as imager_mod
 
     def _boom(*a, **kw):
@@ -926,7 +919,7 @@ def test_gain_table_is_refused_before_ray_init(ms_name, tmp_path, monkeypatch):
 
     monkeypatch.setattr(imager_mod, "init_ray", _boom)
 
-    with pytest.raises(NotImplementedError, match="--gain-table"):
+    with pytest.raises(FileNotFoundError, match="No gain term"):
         imager_core(
             [Path(ms_name)],
             str(tmp_path / "nope"),

@@ -298,3 +298,21 @@ def test_explicit_model_column_subtracts_before_imager_stokes_conversion(ms_name
     with xr.open_zarr(store, group=f"band0000_time0000/{piece}", consolidated=False, chunks=None) as ds:
         assert ds.MASK.values.all()
         np.testing.assert_allclose(ds.VIS.values, 2 + 1j)
+
+
+@pytest.mark.parametrize("poltype, corr", [("linear", ["I", "Q"]), ("circular", ["I", "V"])])
+def test_two_hand_gain_variance_broadcasts_and_ignores_missing_hands_only_at_zero_weight(poltype, corr):
+    from pfb_imaging.utils.stokes2vis import _calibrated_weighted_variance
+
+    # One time/frequency solution, two unequal diagonal gains on each antenna.
+    gains = np.array([[[[[1 + 1j, 2]], [[3, 4j]]]]])
+    gains = np.broadcast_to(gains, (1, 1, 2, 1, 2))
+    hands = np.full((2, 1, 3, 2), [0.25, 0.5])
+    imw = np.ones((2, 3, 2))
+    hands[1, 0, 1, 0] = 0
+    imw[1, 1, 1] = 0
+    actual = _calibrated_weighted_variance(hands, imw, gains, np.array([0]), np.array([1]), corr, poltype)
+    variance = (1 / (0.25 * 2 * 9) + 1 / (0.5 * 4 * 16)) / 8
+    expected = np.full_like(actual, variance)
+    expected[1, 1] = [np.inf, 0]
+    np.testing.assert_allclose(actual, expected)

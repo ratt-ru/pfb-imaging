@@ -31,6 +31,7 @@ from pfb_imaging.utils.baselines import (
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
+from pfb_imaging.utils.gains import gain_revision, gain_terms, node_gain_grid
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -1399,19 +1400,11 @@ def imager(
             ValueError,
         )
 
+    revisions = None
     if gain_table is not None:
-        # The MSv4 imager never carried the MSv2 path's gain application across:
-        # the option was validated, globbed and logged, and then dropped, so a
-        # calibrated-imaging run produced uncalibrated images silently (#333).
-        # Refuse until the gains are threaded into `stokes_vis` -- `pfb hci`
-        # does apply them, and is the MSv2-era path that still works.
-        log.error_and_raise(
-            "--gain-table is not implemented for pfb imager: the MSv4 path does not apply "
-            "gains, and accepting the option would produce uncalibrated images with no "
-            "warning (issue #333). Image a corrected-data column instead, or use pfb hci, "
-            "which does apply gains.",
-            NotImplementedError,
-        )
+        gain_table = gain_terms(gain_table, len(ms))
+        revisions = [gain_revision(spec) for spec in gain_table]
+        opts_dict["gain_table"] = gain_table
 
     if l2_reweight_dof is not None:
         if transfer_model_from is None:
@@ -1507,6 +1500,8 @@ def imager(
         data_column=data_column,
         flag_column=flag_column,
         model_column=model_column,
+        gain_table=gain_table,
+        gain_revisions=revisions,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,
@@ -1594,6 +1589,23 @@ def imager(
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
         )
+    gain_grids = {}
+    if gain_table is not None and not reuse:
+        for ims, node, freqs_node, times_node, _chan0, _radec in selected:
+            grid = node_gain_grid(
+                gain_table[ims],
+                str(np.unique(node.ds.scan_name.values).item()),
+                times_node,
+                freqs_node,
+                str(np.unique(node.ds.field_name.values).item()),
+                node["antenna_xds"].antenna_name.values,
+                ncorr=node.ds.sizes["polarization"],
+                wgt_mode=wgt_mode,
+                revision=revisions[ims],
+            )
+            if grid.missing:
+                log.warning(f"Antennas {list(grid.missing)} missing from {gain_table[ims]} on {node.path} are flagged")
+            gain_grids[ims, node.path] = grid
     max_blength = float(derived["max_blength"])
     max_uvw = float(derived["max_uvw"])
     max_freq = float(derived["max_freq"])
@@ -1910,11 +1922,18 @@ def imager(
                         # lazy: nbytes comes from shapes and dtypes, nothing is read
                         p1_vars = needed_variables(subdt_bg.ds, vis1, vis2, sigma_column, weights, flags, model_var)
                         sizes = subdt_bg.ds.sizes
+                        gain_cells = 0
+                        if gain_table is not None:
+                            grid = gain_grids[ims, node.path]
+                            gain_cells = (
+                                min(sizes["time"], grid.ntime) * min(sizes["frequency"], grid.nfreq) * grid.nant
+                            )
                         p1_bytes = pass1_task_bytes(
                             int(subdt_bg.ds[p1_vars].nbytes),
                             counts_nx * counts_ny,
                             accum_itemsize,
                             ncorr=ncorr_out,
+                            gain_cells=gain_cells,
                             nvis=sizes["time"] * sizes["baseline_id"] * sizes["frequency"],
                             itemsize=itemsize,
                         )
@@ -1924,6 +1943,8 @@ def imager(
                                     dc1=vis1,
                                     dc2=vis2,
                                     model_column=model_var,
+                                    gain_spec=gain_table[ims] if gain_table is not None else None,
+                                    gain_revision=revisions[ims] if revisions is not None else None,
                                     operator=operator,
                                     node_dt=subdt_bg,
                                     scratch_store=scratch_url,

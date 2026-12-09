@@ -11,12 +11,14 @@ from astropy.coordinates import SkyCoord
 from astropy.time import Time
 from katbeam import JimBeam
 from meerkat_beams.utils import BeamWizard
+from numba import njit
 from rarg_python_patterns.multiton import Multiton
 from scipy.constants import c as lightspeed
 
 from pfb_imaging import pfb_version, set_numba_threads
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid, beam_on_image_grid
+from pfb_imaging.utils.gains import prepare_calibration
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached, sample_flags
@@ -236,6 +238,74 @@ def _stokes_weighted_variance(
     return companion
 
 
+@njit(nogil=True, cache=True)
+def _gained_variance(
+    hand_weight: np.ndarray,
+    imaging_weight: np.ndarray,
+    inverse: np.ndarray,
+    ant1: np.ndarray,
+    ant2: np.ndarray,
+    left: np.ndarray,
+    right: np.ndarray,
+    sign: np.ndarray,
+) -> np.ndarray:
+    """Propagate independent input-hand noise through the inverse Jones pair and Stokes sum."""
+    nt, nb, nf, nc = hand_weight.shape
+    companion = np.zeros(imaging_weight.shape, dtype=np.float64)
+    for t in range(nt):
+        gt = t if inverse.shape[0] > 1 else 0
+        for b in range(nb):
+            row = t * nb + b
+            for f in range(nf):
+                gf = f if inverse.shape[1] > 1 else 0
+                p = inverse[gt, gf, ant1[b]]
+                q = inverse[gt, gf, ant2[b]]
+                for s in range(len(sign)):
+                    w = imaging_weight[row, f, s]
+                    if w == 0:
+                        continue
+                    variance = 0.0
+                    for h in range(nc):
+                        i, j = (h, h) if nc == 2 else (h // 2, h % 2)
+                        # Each Stokes is half the sum/difference of two calibrated hands.
+                        # The overall phase of U or V cancels in the variance.
+                        c = p[0, i] * q[left[s], j].conjugate() + sign[s] * p[1, i] * q[right[s], j].conjugate()
+                        if c != 0:
+                            wh = hand_weight[t, b, f, h]
+                            if wh <= 0 or not np.isfinite(wh):
+                                variance = np.inf
+                                break
+                            # 1/4 from the Stokes half-sum and 1/2 for one real component.
+                            variance += (c.real * c.real + c.imag * c.imag) / 8.0 / wh
+                    companion[row, f, s] = w * variance if w > 0 and np.isfinite(w) else np.inf
+    return companion
+
+
+def _calibrated_weighted_variance(
+    hand_weight: np.ndarray,
+    imaging_weight: np.ndarray,
+    jones: np.ndarray,
+    ant1: np.ndarray,
+    ant2: np.ndarray,
+    corr: list[str],
+    poltype: str,
+) -> np.ndarray:
+    """Build inverse Jones matrices once per antenna/solution and carry w times component variance."""
+    j = jones.astype(np.complex128, copy=False)[:, :, :, 0]
+    if jones.ndim == 6:
+        inverse = np.linalg.inv(j)
+    else:
+        inverse = np.zeros((*j.shape[:3], 2, 2), dtype=np.complex128)
+        inverse[..., 0, 0] = 1.0 / j[..., 0]
+        inverse[..., 1, 1] = 1.0 / j[..., -1]
+    parallel = "IQ" if poltype == "linear" else "IV"
+    # Ordered p-hand indices are always (0,1); these are the corresponding q-hand indices.
+    first = np.array([0 if s in parallel else 1 for s in corr])
+    positive = "IU" if poltype == "linear" else "IQ"
+    signs = np.array([1 if s in positive else -1 for s in corr])
+    return _gained_variance(hand_weight, imaging_weight, inverse, ant1, ant2, first, 1 - first, signs)
+
+
 def stokes_vis(
     dc1=None,
     dc2=None,
@@ -269,6 +339,8 @@ def stokes_vis(
     double_accum=True,
     flag_column="FLAG",
     model_column=None,
+    gain_spec=None,
+    gain_revision=None,
 ):
     """
     MSv4 version of stokes2vis.
@@ -293,6 +365,8 @@ def stokes_vis(
         precision: "single" or "double" for output data and weights.
         sigma_column: name of column containing sigma values to convert to weights.
         weight_column: name of column containing weights to use instead of sigma.
+        gain_spec: optional direction-independent QuartiCal term for this MS.
+        gain_revision: term revision recorded in the scratch and used to key the metadata cache.
         model_column: optional correlation-frame model to subtract.
         flag_column: resolved spectrum or row flag variable.
         product: Stokes product. Can be any subset of IQUV.
@@ -350,8 +424,9 @@ def stokes_vis(
             casting="same_kind",
         )
 
-    if model_column is not None:
-        data = ne.evaluate("data - model", local_dict={"data": data, "model": ds[model_column].values})
+    if model_column is not None and ds[model_column].dims != ds[dc1].dims:
+        raise ValueError(f"Model column {model_column!r} must have the data dimensions {ds[dc1].dims}")
+    model = ds[model_column].values if model_column is not None else None
 
     # we now get utimes and freqs from the coords
     freq = ds.frequency.values
@@ -409,7 +484,6 @@ def stokes_vis(
 
     # antenna positions
     antpos = node_dt["antenna_xds"].ANTENNA_POSITION.values
-    nant = antpos.shape[0]
 
     # polarization types
     if set(ds.polarization.values).issubset({"XX", "XY", "YX", "YY"}):
@@ -459,8 +533,24 @@ def stokes_vis(
     if weight.dtype != real_type:
         weight = weight.astype(real_type)
 
-    # identity gains: a length-one (time, chan) jones broadcasts in weight_data
-    jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
+    data, jones = prepare_calibration(
+        data,
+        model,
+        flag.reshape(ntime, nbl, nchan, ncorr),
+        gain_spec,
+        str(scan_name),
+        utime,
+        freq,
+        ant_names,
+        ant1_bl,
+        ant2_bl,
+        str(field_name),
+        complex_type,
+        gain_revision,
+    )
+    del model
+    if gain_spec is not None and flag.all():
+        return None
 
     # rows for the per-row rephasing below
     data = data.reshape(nrow, nchan, ncorr)
@@ -504,8 +594,6 @@ def stokes_vis(
         # would otherwise re-enter through the coordinates)
         uvw = uvw + (uvw_new - uvw_old)
 
-    # Convert to Stokes. No gains are applied on this path -- the MSv2 stokes2vis
-    # did, and `imager --gain-table` is refused rather than silently ignored (#333).
     # weight_data works on the MSv4 (time, baseline) grid; ant1_bl/ant2_bl are per baseline
     vis4, wgt4 = weight_data(
         as_contiguous_readonly_view(data.reshape(ntime, nbl, nchan, ncorr)),
@@ -526,7 +614,18 @@ def stokes_vis(
     hand_weight = weight
     weight = np.moveaxis(wgt4.reshape(ns, nrow, nchan), 0, -1)
     corr = sorted(set(product))
-    companion = _stokes_weighted_variance(hand_weight, weight, corr, poltype)
+    if gain_spec is None:
+        companion = _stokes_weighted_variance(hand_weight, weight, corr, poltype)
+    else:
+        companion = _calibrated_weighted_variance(
+            hand_weight.reshape(ntime, nbl, nchan, ncorr),
+            weight,
+            jones,
+            ant1_bl,
+            ant2_bl,
+            corr,
+            poltype,
+        )
     del hand_weight, vis4, wgt4
 
     # TODO - check if wsum for any of the correlations is zero

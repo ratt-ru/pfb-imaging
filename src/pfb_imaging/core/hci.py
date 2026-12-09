@@ -21,7 +21,7 @@ from ducc0.misc import resize_thread_pool
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
+from pfb_imaging.utils.gains import gain_terms, node_gain_grid
 from pfb_imaging.utils.hci_actors import CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
@@ -81,6 +81,7 @@ class PlannedNode:
     antenna_names: tuple[str, ...]  # antenna_xds order, as the workers index gains
     times_unix: np.ndarray  # the node's time coordinate
     freqs: np.ndarray  # Hz, the selected channels: the union of the node's image regions
+    ncorr: int
     data_vars: frozenset[str]  # the node's data variables
     data_group: dict  # the node's entry for the requested data group, e.g. {"correlated_data": ...}
 
@@ -173,6 +174,7 @@ def _scan_tree(
             tuple(map(str, node["antenna_xds"].antenna_name.values)),
             node.ds.time.values,
             freqs,
+            len(sel.corr_types),
             frozenset(node.ds.data_vars),
             dict(node.ds.attrs["data_groups"][data_group]),
         )
@@ -488,12 +490,7 @@ def hci(
     ms = msnames
     opts_dict["ms"] = ms
     if gain_table is not None:
-        # gains.qc/NET or gains.qc::NET; an unmatched pattern is kept so the count
-        # check below reports first and open_term then names the missing term
-        gainnames = []
-        for gt in map(str, gain_table):
-            gainnames += glob_uris(term_path(gt)) or [term_path(gt)]
-        gain_table = [g.removeprefix("file://") for g in gainnames]
+        gain_table = gain_terms(gain_table, len(ms))
         opts_dict["gain_table"] = gain_table
 
     log.log_options_dict(opts_dict, title="HCI options")
@@ -517,11 +514,6 @@ def hci(
             "--sigma-column is not supported by hci: xarray-ms does not expose SIGMA. Use --weight-column",
             NotImplementedError,
         )
-    if gain_table is not None:
-        if len(gain_table) != len(ms):
-            log.error_and_raise(f"Need one gain table per MS: got {len(gain_table)} for {len(ms)} MSs", ValueError)
-        for g in gain_table:
-            open_term(g)  # fail now, not in a worker
     try:
         beam_band = hci_beam_band(beam_model)
     except ValueError as e:
@@ -575,19 +567,21 @@ def hci(
         missing_ants = {}
         for (ims, path), pn in plan.nodes.items():
             try:
-                missing = check_node_grid(
+                grid = node_gain_grid(
                     gain_table[ims],
                     pn.scan_name,
                     pn.times_unix,
                     pn.freqs,
                     field_name=pn.field_name,
                     antenna_names=pn.antenna_names,
+                    wgt_mode=wgt_mode,
+                    ncorr=pn.ncorr,
                 )
             except ValueError as e:
                 log.error_and_raise(
                     f"Gain term {gain_table[ims]} does not apply to {ms[ims]} node {path}: {e}", ValueError
                 )
-            missing_ants.setdefault(ims, set()).update(missing)
+            missing_ants.setdefault(ims, set()).update(grid.missing)
         for ims, missing in missing_ants.items():
             if missing:
                 log.warning(f"Antennas {sorted(missing)} are not in {gain_table[ims]}; their data will be flagged")

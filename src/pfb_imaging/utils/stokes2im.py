@@ -23,7 +23,7 @@ from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
-from pfb_imaging.utils.gains import load_node_gains, subtract_gained_model
+from pfb_imaging.utils.gains import prepare_calibration
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
@@ -147,6 +147,8 @@ def read_item(
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
         data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[dc2].values}, casting="same_kind")
+    if model_column is not None and ds[model_column].dims != ds[dc1].dims:
+        raise ValueError(f"Model column {model_column!r} must have the data dimensions {ds[dc1].dims}")
     model = ds[model_column].values if model_column else None
     if cfg.sigma_column is not None:
         weight = ne.evaluate("1.0/s**2", local_dict={"s": ds[cfg.sigma_column].values})
@@ -196,23 +198,10 @@ def read_item(
     radec[0] = radec[0] % (2 * np.pi)
     del ds, fns, grp
 
-    nant = antpos.shape[0]
     complex_type = np.complex64 if cfg.precision.lower() == "single" else np.complex128
-    if gain_spec is not None:
-        # gains on the region's own (time, frequency) grid
-        gains = load_node_gains(gain_spec, scan_name, times_unix, freq, list(ant_names), field_name=field_name)
-        jones = gains.jones.astype(complex_type)
-        gf = gains.flags[:, :, ant1] | gains.flags[:, :, ant2]  # (gtime, gchan, baseline)
-        flag |= np.transpose(gf, (0, 2, 1))[:, :, :, None]
-    else:
-        jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
-
-    if model is not None:
-        data = data.astype(complex_type, copy=False)
-        if gain_spec is None:
-            data = np.subtract(data, model, dtype=complex_type)
-        else:
-            data = subtract_gained_model(data, model, flag, jones, ant1, ant2)
+    data, jones = prepare_calibration(
+        data, model, flag, gain_spec, scan_name, times_unix, freq, ant_names, ant1, ant2, field_name, complex_type
+    )
 
     return ItemData(
         data=data,

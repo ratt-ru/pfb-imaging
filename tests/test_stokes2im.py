@@ -8,7 +8,7 @@ import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
 
-from pfb_imaging.utils import stokes2im
+from pfb_imaging.utils import gains as gains_module
 from pfb_imaging.utils.gains import NodeGains
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
@@ -180,7 +180,7 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
     tree, sel = node
     seen = {}
 
-    def fake_gains(spec, scan_name, times_unix, freqs, antenna_names, field_name=None):
+    def fake_gains(spec, scan_name, times_unix, freqs, antenna_names, field_name=None, revision=None):
         seen.update(
             spec=spec,
             scan=scan_name,
@@ -196,7 +196,7 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
 
     region = {"time": slice(0, 2), "frequency": slice(4, 7)}
     base = read_item(tree, region, _cfg()).flag
-    monkeypatch.setattr(stokes2im, "load_node_gains", fake_gains)
+    monkeypatch.setattr(gains_module, "load_node_gains", fake_gains)
     inp = read_item(tree, region, _cfg(), gain_spec="g.qc/NET")
     assert seen == {
         "spec": "g.qc/NET",
@@ -215,36 +215,101 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["scalar", "diagonal", "full"])
-def test_model_is_subtracted_in_the_observed_correlations(node, monkeypatch, kind):
+def test_calibrated_residual_and_noise_from_a_real_gain_table(node, tmp_path, kind):
+    from pfb_imaging.utils.stokes2vis import stokes_vis
+    from pfb_imaging.utils.weighting import weight_data
+    from tests.test_gains import _write_term
+
     tree, _ = node
     tree = tree.isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 2)).copy()
     inp = read_item(tree, {}, _cfg())
     rng = np.random.default_rng(19)
     nt, nb, nf, nc = inp.data.shape
     assert nc == 4
-    nant = len(tree["antenna_xds"].antenna_name)
+    ants = tree["antenna_xds"].antenna_name.values
     model = rng.normal(size=inp.data.shape) + 1j * rng.normal(size=inp.data.shape)
-    residual = rng.normal(size=inp.data.shape) + 1j * rng.normal(size=inp.data.shape)
+    sky = rng.normal(size=inp.data.shape) + 1j * rng.normal(size=inp.data.shape)
     if kind == "full":
-        j = rng.normal(size=(nt, 1, nant, 2, 2)) + 1j * rng.normal(size=(nt, 1, nant, 2, 2))
+        j = rng.normal(size=(nt, nf, len(ants), 2, 2)) + 1j * rng.normal(size=(nt, nf, len(ants), 2, 2))
+        j += 2 * np.eye(2)
+        j[1, 1, inp.ant2[0], 0] = j[1, 1, inp.ant2[0], 1]  # singular at one sample
         matrix = j
     else:
         nhand = 1 if kind == "scalar" else 2
-        j = rng.normal(size=(1, nf, nant, nhand)) + 1j * rng.normal(size=(1, nf, nant, nhand))
+        j = rng.normal(size=(nt, nf, len(ants), nhand)) + 1j * rng.normal(size=(nt, nf, len(ants), nhand))
+        j[1, 1, inp.ant2[0], 0] = 0
         matrix = j[..., None] * np.eye(2)
+    gain_flags = np.zeros(j.shape[:3], dtype=np.int8)
+    gain_flags[0, 0, inp.ant2[0]] = 1
+    # Reverse the gain table antenna axis: the readers must align by name.
+    spec = _write_term(
+        tmp_path / "g.qc",
+        [
+            (
+                {},
+                tree.time.values,
+                tree.frequency.values,
+                j.reshape(nt, nf, len(ants), 1, -1)[:, :, ::-1],
+                gain_flags[:, :, ::-1, None],
+            )
+        ],
+        ncorr=int(np.prod(j.shape[3:])),
+        ants=list(ants[::-1]),
+    )
     jp = matrix[:, :, inp.ant1].swapaxes(1, 2)
     jqh = matrix[:, :, inp.ant2].swapaxes(1, 2).conj().swapaxes(-1, -2)
-    corrupted = (jp @ model.reshape(nt, nb, nf, 2, 2) @ jqh).reshape(inp.data.shape)
-    gains = NodeGains(j[:, :, :, None], np.zeros(j.shape[:3], dtype=bool))
-    monkeypatch.setattr(stokes2im, "load_node_gains", lambda *args, **kwargs: gains)
+    corrupted = (jp @ (model + sky).reshape(nt, nb, nf, 2, 2) @ jqh).reshape(inp.data.shape)
     dims = tree["VISIBILITY"].dims
-    tree["OBS"] = xr.DataArray(corrupted + residual, dims=dims)
+    tree["OBS"] = xr.DataArray(corrupted, dims=dims)
     tree["MODEL"] = xr.DataArray(model, dims=dims)
+    tree["W"] = xr.DataArray(rng.uniform(0.2, 3, size=model.shape), dims=dims)
     tree["FLAGS"] = xr.DataArray(np.zeros(model.shape, dtype=bool), dims=dims)
     measured = read_item(
-        tree, {}, _cfg(dc1="OBS", model_column="MODEL", flag_column="FLAGS", product="IQUV"), gain_spec="g.qc/G"
+        tree,
+        {},
+        _cfg(dc1="OBS", model_column="MODEL", flag_column="FLAGS", weight_column="W", product="IQUV"),
+        gain_spec=spec,
     )
-    assert_allclose(measured.data, residual, rtol=1e-12, atol=1e-12)
+    vis, wgt = weight_data(
+        measured.data, measured.weight, measured.flag, measured.jones, inp.ant1, inp.ant2, "linear", "IQUV", "4", "l2"
+    )
+    store = tmp_path / "cal.scratch"
+    _, _, name = stokes_vis(
+        dc1="OBS",
+        model_column="MODEL",
+        weight_column="W",
+        flag_column="FLAGS",
+        gain_spec=spec,
+        node_dt=tree,
+        scratch_store=store,
+        bandid=0,
+        timeid=0,
+        msid=0,
+        product="IQUV",
+        wgt_mode="l2",
+        counts_nx=64,
+        counts_ny=64,
+        counts_cell=1e-8,
+        freq_nominal=1.4e9,
+        max_blength=1000,
+        max_freq=1.5e9,
+    )
+    with xr.open_zarr(store, group=f"band0000_time0000/{name}", consolidated=False, chunks=None) as ds:
+        mask = ~measured.flag.any(axis=-1)
+        assert mask.any() and not mask[0, 0, 0] and not mask[1, 0, 1]
+        np.testing.assert_array_equal(ds.MASK.values, mask.reshape(nt * nb, nf))
+        assert ds.COUNTS_VALUE.values.sum() == mask.sum()
+        assert_allclose(ds.VIS.values, vis.reshape(4, nt * nb, nf), atol=1e-11)
+        assert_allclose(ds.WEIGHT.values, wgt.reshape(4, nt * nb, nf))
+        for t, b, f in zip(*np.nonzero(mask)):
+            # Apply the calibrated Stokes linear map to each of the four unit input hands.
+            # Independent circular complex noise has half its variance in each real component.
+            transform = np.array([[1, 0, 0, 1], [1, 0, 0, -1], [0, 1, 1, 0], [0, -1j, 1j, 0]]) * 0.5
+            corrected = np.linalg.inv(jp[t, b, f]) @ np.eye(4).reshape(4, 2, 2) @ np.linalg.inv(jqh[t, b, f])
+            response = transform @ corrected.reshape(4, 4).T
+            variance = (np.abs(response) ** 2 / measured.weight[t, b, f]).sum(axis=1) / 2
+            assert_allclose(ds.VIS.values[:, t * nb + b, f], transform @ sky[t, b, f], atol=1e-11)
+            assert_allclose(ds.NOISE_SIGMA.values[:, t * nb + b, f] ** 2, variance, rtol=1e-11)
 
 
 @pytest.mark.slow  # numba compiles the CORRECTED_DATA path: ~30 s cold (D45)

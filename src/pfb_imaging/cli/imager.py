@@ -134,14 +134,15 @@ def imager(
             help="Data column to image. "
             "Use --model-column to subtract a model. "
             "Legacy sums and differences of two input columns are also accepted. "
-            "Image a corrected column when calibration is needed.",
+            "The gain table corrects these input correlations.",
             rich_help_panel="Data Selection",
         ),
     ] = "DATA",
     model_column: Annotated[
         str | None,
         typer.Option(
-            help="Model visibility column to subtract from the input correlations before Stokes conversion.",
+            help="Model visibility column in calibrated correlations. "
+            "With a gain table, its single direction corrupts this model before subtraction from the data.",
             rich_help_panel="Data Selection",
         ),
     ] = None,
@@ -190,8 +191,8 @@ def imager(
         list[URI] | None,
         typer.Option(
             parser=parse_upath,
-            help="Not implemented for imager and refused if set. "
-            "Image a corrected-data column, or use hci, which does apply gains.",
+            help="One direction-independent QuartiCal gain term per MS, as gains.qc/NET or gains.qc::NET. "
+            "Full Jones gains require four correlations and --wgt-mode l2.",
             rich_help_panel="Input",
         ),
     ] = None,
