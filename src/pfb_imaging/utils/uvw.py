@@ -15,9 +15,8 @@ def same_phase_centre(a: np.ndarray, b: np.ndarray) -> bool:
     return bool(np.all(wrapped_angle_diff(a, b) <= 1e-9))
 
 
-def baseline_antennas(node: xr.DataTree) -> tuple[np.ndarray, np.ndarray]:
+def baseline_antennas(node: xr.DataTree, names: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Map both baseline coordinates into this partition's antenna table."""
-    names = node["antenna_xds"].antenna_name.values
     order = np.argsort(names)
     names = names[order]
     a1 = order[np.searchsorted(names, node.baseline_antenna1_name.values)].astype(np.int32)
@@ -90,8 +89,9 @@ def choose_uvw_plan(node: xr.DataTree, field_dir: np.ndarray, requested: str) ->
             raise ImportError("--uvw-engine measures needs python-casacore: install pfb-imaging[casacore]")
         engines.remove("measures")
 
-    a1, a2 = baseline_antennas(node)
-    stations = node["antenna_xds"].ANTENNA_POSITION.values
+    antennas = node["antenna_xds"]
+    a1, a2 = baseline_antennas(node, antennas.antenna_name.values)
+    stations = antennas.ANTENNA_POSITION.values
     ti = np.unique(np.linspace(0, node.sizes["time"] - 1, 3, dtype=int))
     coord = node.UVW.isel(time=ti).values
     lengths = np.linalg.norm(coord, axis=-1)

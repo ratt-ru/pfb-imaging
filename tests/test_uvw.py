@@ -42,7 +42,7 @@ def test_auto_katpoint_matches_independent_station_uvw_and_unix_time(ms_name, mo
     with xr.open_datatree(ms_name, **get_engine(ms_name)) as dt:
         sel = select_vis_nodes(dt)[0]
         node = dt[sel.path].isel(time=slice(0, ntime), baseline_id=[20, 1, 9, 0])
-        a1, a2 = baseline_antennas(node)
+        a1, a2 = baseline_antennas(node, node["antenna_xds"].antenna_name.values)
         times = node.time.values
         pos = node["antenna_xds"].ANTENNA_POSITION.values
         antennas = [katpoint.Antenna(str(i), *katpoint.ecef_to_lla(*p)) for i, p in enumerate(pos)]

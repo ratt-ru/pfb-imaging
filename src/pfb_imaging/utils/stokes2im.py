@@ -192,7 +192,7 @@ def read_item(
 
     # MSv2-style antenna indices into antenna_xds order (searchsorted, as stokes_vis does)
     ant_names = node["antenna_xds"].antenna_name.values
-    ant1, ant2 = baseline_antennas(node)
+    ant1, ant2 = baseline_antennas(node, ant_names)
     antpos = node["antenna_xds"].ANTENNA_POSITION.values
 
     # phase centre from the data group's field_and_source subtable, by field name

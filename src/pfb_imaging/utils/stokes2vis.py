@@ -460,7 +460,7 @@ def stokes_vis(
     # the antenna_xds antenna_name ordering gives the canonical mapping.
     # (sjperkins, PR #252 review.)
     ant_names = node_dt["antenna_xds"].antenna_name.values
-    ant1_bl, ant2_bl = baseline_antennas(node_dt)
+    ant1_bl, ant2_bl = baseline_antennas(node_dt, ant_names)
     time, ant1, ant2 = np.broadcast_arrays(utime[:, None], ant1_bl[None, :], ant2_bl[None, :])
     time = time.ravel()
     # before any row masking: the image's time_bounds (#327) are the nominal
