@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
+import numexpr as ne
 import numpy as np
 import xarray as xr
 from msv4_utils import MSv4Backend, infer_backend
@@ -163,6 +164,7 @@ class VisibilityColumns:
     operator: str | None = None
     model: str | None = None
     dirty: str | None = None
+    uncertainty: str | None = None
 
     def __post_init__(self) -> None:
         self._check_subtraction(self.operand, self.model)
@@ -185,6 +187,29 @@ class VisibilityColumns:
         for name in names:
             if name is not None and name in ds.data_vars and (dims := ds.variables[name].dims) != expected:
                 raise ValueError(f"Visibility column {name!r} has dimensions {dims}; expected {expected}")
+
+        uncertainty = resolve_ms_column(self.uncertainty, group) if group is not None else self.uncertainty
+        if uncertainty is not None and uncertainty in ds.data_vars:
+            dims = ds.variables[uncertainty].dims
+            if dims[:2] != expected[:2] or dims != tuple(dim for dim in expected if dim in dims):
+                raise ValueError(
+                    f"Weight or sigma column {uncertainty!r} has dimensions {dims}; expected {expected[:2]}"
+                    " optionally followed by frequency, polarization, or both in that order"
+                )
+
+
+def sample_weights(column: xr.DataArray, data: xr.DataArray, from_sigma: bool) -> np.ndarray:
+    """Broadcast validated row, correlation or channel weights onto the full visibility grid.
+
+    Convert sigmas at their stored resolution before broadcasting to avoid repeated arithmetic.
+    """
+    values = column.values
+    if from_sigma:
+        values = ne.evaluate("1.0/s**2", local_dict={"s": values})
+    if column.dims == data.dims:
+        return values
+    shape = tuple(column.sizes.get(dim, 1) for dim in data.dims)
+    return np.broadcast_to(values.reshape(shape), data.shape)
 
 
 def sample_flags(flags: xr.DataArray, data: xr.DataArray) -> np.ndarray:

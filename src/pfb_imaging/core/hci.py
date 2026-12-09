@@ -566,7 +566,9 @@ def hci(
         freq_max = np.inf
 
     dc1, dc2, operator = parse_data_column(data_column)
-    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, dirty_column)
+    visibility_columns = VisibilityColumns(
+        dc1, dc2, operator, model_column, dirty_column, sigma_column or weight_column
+    )
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
     plan = plan_ms(

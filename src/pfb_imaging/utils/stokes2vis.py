@@ -21,7 +21,7 @@ from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, be
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
-from pfb_imaging.utils.msv4 import VisibilityColumns, imaging_basis, load_detached, sample_flags
+from pfb_imaging.utils.msv4 import VisibilityColumns, imaging_basis, load_detached, sample_flags, sample_weights
 from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
 
@@ -396,7 +396,8 @@ def stokes_vis(
     # from disk and holds them in memory even though only the selected
     # data/weight/flag columns are used. The small antenna_xds/field_and_source
     # subtables are loaded lazily on access below.
-    VisibilityColumns(dc1, dc2, operator, model_column).validate(node_dt.ds)
+    uncertainty = sigma_column or weight_column
+    VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=uncertainty).validate(node_dt.ds)
     poltype = imaging_basis(node_dt.ds.polarization.values)
     ds = load_detached(
         node_dt.ds[needed_variables(node_dt.ds, dc1, dc2, sigma_column, weight_column, flag_column, model_column)]
@@ -475,11 +476,8 @@ def stokes_vis(
     uvw = ds.UVW.values.reshape(nrow, 3)
     flag = sample_flags(ds[flag_column], ds[dc1]).reshape(nrow, nchan, ncorr)
 
-    if sigma_column is not None:
-        weight = ne.evaluate("1.0/sigma**2", local_dict={"sigma": getattr(ds, sigma_column).values})
-        weight = weight.reshape(nrow, nchan, ncorr)
-    elif weight_column is not None:
-        weight = getattr(ds, weight_column).values.reshape(nrow, nchan, ncorr)
+    if uncertainty is not None:
+        weight = sample_weights(ds[uncertainty], ds[dc1], sigma_column is not None).reshape(nrow, nchan, ncorr)
     else:
         weight = np.ones((nrow, nchan, ncorr), dtype=real_type)
 
