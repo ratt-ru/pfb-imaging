@@ -88,6 +88,13 @@ cabs:
         dtype: Optional[str]
         metadata:
           rich_help_panel: Data Selection
+      dirty-column:
+        info:
+          Also write a dirty cube from this visibility column without model subtraction.
+          Both products share flags, weights, gains and the PSF.
+        dtype: Optional[str]
+        metadata:
+          rich_help_panel: Data Selection
       weight-column:
         info:
           Column containing natural weights.
@@ -270,16 +277,6 @@ cabs:
         metadata:
           rich_help_panel: Imaging
           requires_extra: casacore
-      l2-reweight-dof:
-        info:
-          The degrees of freedom parameter for L2 reweighting.
-          The default (None) means no reweighting.
-          A sensible value for this parameter depends on the level of RFI in the data.
-          Small values result in aggressive reweighting.
-          This should be avoided if the model is still incomplete.
-        dtype: Optional[float]
-        metadata:
-          rich_help_panel: Weighting
       eta:
         info:
           Value to add to Hessian to make it invertible.
@@ -288,6 +285,15 @@ cabs:
         default: 1.0e-05
         metadata:
           rich_help_panel: Imaging
+      output-format:
+        info:
+          Store the cube in the legacy HCI layout or the XRadio 0.0.2 image layout.
+        choices:
+        - legacy
+        - xradio
+        default: legacy
+        metadata:
+          rich_help_panel: Output
       psf-out:
         info:
           Whether to produce output PSF's or not.
@@ -297,8 +303,8 @@ cabs:
           rich_help_panel: Output
       weight-grid-out:
         info:
-          Not supported by hci and refused.
-          The cube scaffold has no weight_grid.
+          Write the Briggs weight factors on the padded uv grid.
+          Requires --robustness and adds a padded image per Stokes, band and time.
         dtype: bool
         default: false
         metadata:
@@ -420,7 +426,7 @@ cabs:
       fits-vars:
         info:
           Write these variables to fits.
-          Options are 'cube', 'cube_mean', 'psf' and 'beam_weight'.
+          Options are 'cube', 'dirty', 'cube_mean', 'psf', 'beam_weight' and 'weight_grid'.
           Variables are written per band.
         dtype: Optional[List[str]]
         metadata:

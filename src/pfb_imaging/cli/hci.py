@@ -171,6 +171,14 @@ def hci(
             rich_help_panel="Data Selection",
         ),
     ] = None,
+    dirty_column: Annotated[
+        str | None,
+        typer.Option(
+            help="Also write a dirty cube from this visibility column without model subtraction. "
+            "Both products share flags, weights, gains and the PSF.",
+            rich_help_panel="Data Selection",
+        ),
+    ] = None,
     weight_column: Annotated[
         str | None,
         typer.Option(
@@ -366,17 +374,6 @@ def hci(
             },
         ),
     ] = None,
-    l2_reweight_dof: Annotated[
-        float | None,
-        typer.Option(
-            help="The degrees of freedom parameter for L2 reweighting. "
-            "The default (None) means no reweighting. "
-            "A sensible value for this parameter depends on the level of RFI in the data. "
-            "Small values result in aggressive reweighting. "
-            "This should be avoided if the model is still incomplete.",
-            rich_help_panel="Weighting",
-        ),
-    ] = None,
     eta: Annotated[
         float,
         typer.Option(
@@ -385,6 +382,13 @@ def hci(
             rich_help_panel="Imaging",
         ),
     ] = 1e-05,
+    output_format: Annotated[
+        Literal["legacy", "xradio"],
+        typer.Option(
+            help="Store the cube in the legacy HCI layout or the XRadio 0.0.2 image layout.",
+            rich_help_panel="Output",
+        ),
+    ] = "legacy",
     psf_out: Annotated[
         bool,
         typer.Option(
@@ -395,7 +399,8 @@ def hci(
     weight_grid_out: Annotated[
         bool,
         typer.Option(
-            help="Not supported by hci and refused. The cube scaffold has no weight_grid.",
+            help="Write the Briggs weight factors on the padded uv grid. "
+            "Requires --robustness and adds a padded image per Stokes, band and time.",
             rich_help_panel="Output",
         ),
     ] = False,
@@ -523,7 +528,7 @@ def hci(
         typer.Option(
             parser=parse_list_str,
             help="Write these variables to fits. "
-            "Options are 'cube', 'cube_mean', 'psf' and 'beam_weight'. "
+            "Options are 'cube', 'dirty', 'cube_mean', 'psf', 'beam_weight' and 'weight_grid'. "
             "Variables are written per band.",
             rich_help_panel="Output",
         ),
@@ -617,6 +622,7 @@ def hci(
         data_column=data_column,
         data_group=data_group,
         model_column=model_column,
+        dirty_column=dirty_column,
         weight_column=weight_column,
         sigma_column=sigma_column,
         flag_column=flag_column,
@@ -641,8 +647,8 @@ def hci(
         uv_taper=uv_taper,
         robustness=robustness,
         target=target,
-        l2_reweight_dof=l2_reweight_dof,
         eta=eta,
+        output_format=output_format,
         psf_out=psf_out,
         weight_grid_out=weight_grid_out,
         natural_grad=natural_grad,

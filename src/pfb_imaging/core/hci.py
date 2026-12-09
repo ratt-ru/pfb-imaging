@@ -21,17 +21,19 @@ from ducc0.misc import resize_thread_pool
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
+from pfb_imaging.utils.fits import write_fits_vars
 from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
-from pfb_imaging.utils.hci_actors import CubeWriterImpl, HciWorkerImpl
+from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
     default_phase_dir,
     hci_beam_band,
     hci_beam_wizard,
     image_centre_deg,
-    write_fits_vars,
+    padded_axis_size,
     write_transient_spectra,
 )
+from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
@@ -385,7 +387,6 @@ def hci(
     psf_relative_size: float | None = None,
     robustness: float | None = None,
     target: str | None = None,
-    l2_reweight_dof: int | None = None,
     eta: float = 1e-05,
     psf_out: bool = False,
     weight_grid_out: bool = False,
@@ -410,6 +411,8 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    dirty_column: str | None = None,
+    output_format: str = "legacy",
     quack: int = 0,
     uv_min: float | None = None,
     uv_max: float | None = None,
@@ -506,11 +509,10 @@ def hci(
     log.log_options_dict(opts_dict, title="HCI options")
 
     # refusals before any I/O-heavy work
-    if weight_grid_out:
-        log.error_and_raise(
-            "--weight-grid-out is not supported by hci: the cube scaffold has no weight_grid",
-            NotImplementedError,
-        )
+    if output_format not in ("legacy", "xradio"):
+        log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
+    if weight_grid_out and robustness is None:
+        log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
         log.error_and_raise("Use the degrid app to populate a model column instead", NotImplementedError)
     if spatial_chunk < 1:
@@ -585,7 +587,7 @@ def hci(
     def resolve(name: str | None) -> str | None:
         return None if name is None else col_map.get(name, name)
 
-    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
         missing = [n for n in wanted if n is not None and resolve(n) not in pn.data_vars]
         if missing:
@@ -678,7 +680,13 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
+        dirty_out=dirty_column is not None,
+        weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
+        if weight_grid_out
+        else None,
     )
+    if output_format == "xradio":
+        scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
     nband = plan.out_freqs.size
@@ -689,7 +697,7 @@ def hci(
     chunk = scaffold.cube.encoding.get("chunks") or tuple(c[0] for c in scaffold.cube.chunks)
     log.info(f"Cube chunks = {dict(zip(scaffold.cube.dims, chunk))}: {np.prod(chunk) * 4 / 2**20:.1f} MiB uncompressed")
 
-    per_image = nx * ny * (1 + (beam_model is not None)) + (nx_psf * ny_psf if psf_out else 0)
+    per_image = sum(np.prod(scaffold[v].shape[-2:]) for v in IMAGE_VARS if v in scaffold)
     est = max_simul_chunks * nband * images_per_chunk * per_image * nstokes * 4  # float32 slabs
     log.info(
         f"Writer holds up to {max_simul_chunks} time blocks of {images_per_chunk} images per band: "
@@ -708,6 +716,8 @@ def hci(
         dc2=resolve(dc2),
         operator=operator,
         model_column=resolve(model_column),
+        dirty_column=resolve(dirty_column),
+        weight_grid_out=weight_grid_out,
         weight_column=resolve(weight_column),
         sigma_column=sigma_column,
         flag_column=resolve(flag_column),
@@ -733,7 +743,6 @@ def hci(
         cg_tol=cg_tol,
         cg_maxit=cg_maxit,
         psf_out=psf_out,
-        l2_reweight_dof=l2_reweight_dof,
         wgt_mode=wgt_mode,
         inject_transients=inject_transients,
         nthreads=nthreads,

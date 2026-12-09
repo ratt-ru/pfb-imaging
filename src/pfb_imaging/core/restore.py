@@ -19,17 +19,15 @@ from ducc0.misc import resize_thread_pool
 
 from pfb_imaging import set_envs
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.fits import dt2fits
+from pfb_imaging.utils.fits import beams_table, dt2fits, write_fits
 from pfb_imaging.utils.misc import gaussian2d
 from pfb_imaging.utils.naming import set_output_names
 from pfb_imaging.utils.restoration import (
     PRODUCT_VARS,
-    beams_table,
     clean_beam,
     lowest_resolution,
     resolution_deficit,
     restore_products,
-    write_fits,
 )
 
 log = pfb_logging.get_logger("RESTORE")
@@ -280,6 +278,7 @@ def restore(
             "ny": ny,
             "radec": (ref.attrs["ra"], ref.attrs["dec"]),
             "freq": freq_mfs,
+            "stokes": ref.corr.values,
             "time_out": ref.attrs["time_out"],
             "l0": float(ref.attrs.get("l0", 0.0)),
             "m0": float(ref.attrs.get("m0", 0.0)),

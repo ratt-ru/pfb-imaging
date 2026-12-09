@@ -16,7 +16,6 @@ import numpy as np
 import xarray as xr
 from astropy import units
 from astropy.coordinates import SkyCoord
-from ducc0.fft import good_size
 from jax.scipy.sparse.linalg import cg
 from numba import set_num_threads
 from scipy.constants import c as lightspeed
@@ -24,7 +23,7 @@ from scipy.constants import c as lightspeed
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
 from pfb_imaging.utils.gains import load_node_gains
-from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source
+from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
@@ -71,11 +70,12 @@ class HciConfig:
     cg_tol: float
     cg_maxit: int
     psf_out: bool
-    l2_reweight_dof: int | None
     wgt_mode: str
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
     uv_selection: UVSelection = UVSelection()
+    dirty_column: str | None = None
+    weight_grid_out: bool = False
 
 
 @dataclass
@@ -98,6 +98,7 @@ class ItemData:
     field_name: str
     spw_name: str
     scan_name: str
+    dirty: np.ndarray | None = None  # separate dirty input only when it differs from data
 
 
 def read_item(
@@ -129,7 +130,7 @@ def read_item(
         ValueError: on an unknown operator or polarisation basis.
     """
     needed = [cfg.dc1] + ([cfg.dc2] if cfg.dc2 else [])
-    for name in (cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
+    for name in (cfg.dirty_column, cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
         if name is not None:
             needed.append(name)
     needed += [cfg.flag_column, "UVW"]
@@ -144,6 +145,8 @@ def read_item(
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
         data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[cfg.dc2].values}, casting="same_kind")
+    separate_dirty = cfg.dirty_column is not None and (cfg.dirty_column != cfg.dc1 or cfg.dc2 is not None)
+    dirty = ds[cfg.dirty_column].values if separate_dirty else None
     model = ds[cfg.model_column].values if cfg.model_column else None
     if cfg.sigma_column is not None:
         weight = ne.evaluate("1.0/s**2", local_dict={"s": ds[cfg.sigma_column].values})
@@ -205,8 +208,20 @@ def read_item(
     else:
         jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
 
+    if dirty is not None:
+        nonfinite = ~np.isfinite(dirty)
+        if nonfinite.any():
+            usable = ~flag.any(axis=-1) & (ant1 != ant2)[None, :, None] & (weight != 0).any(axis=-1)
+            if (nonfinite.any(axis=-1) & usable).any():
+                raise ValueError(
+                    f"{node.path} {region}: --dirty-column {cfg.dirty_column} is non-finite "
+                    "on a sample used by the primary image"
+                )
+            dirty = np.where(nonfinite, 0, dirty)
+
     return ItemData(
         data=data,
+        dirty=dirty,
         model=model,
         weight=weight,
         flag=flag,
@@ -246,7 +261,7 @@ def image_item(
 
     Returns:
         Dict of numpy arrays in output dtypes: ``cube`` ``(nstokes, ny, nx)``,
-        ``psf`` (if ``cfg.psf_out``), ``beam_weight`` (if ``beam_model``), per-Stokes
+        Optional ``dirty``, ``psf``, ``weight_grid`` and ``beam_weight`` images, per-Stokes
         ``weight``/``rms``/``nonzero``/``psf_maj``/``psf_min``/``psf_pa`` (degrees),
         and scalars ``orig_phase_dir_ra``/``orig_phase_dir_dec``/``time_mjd``/``freq_out``.
     """
@@ -312,6 +327,8 @@ def image_item(
     if data.dtype != complex_type:
         data = data.astype(complex_type)
 
+    dirty_input = None if inp.dirty is None else inp.dirty.reshape(nrow, nchan, ncorr).astype(complex_type, copy=False)
+
     if weight.dtype != real_type:
         weight = weight.astype(real_type)
 
@@ -349,9 +366,13 @@ def image_item(
 
         # chgcentre style wdiff rephasing (differential w)
         w_diff = uvw_new[:, 2:] - uvw_ref[:, 2:]
-        data = data * np.exp(freqfactor * w_diff)[:, :, None]
+        phase = np.exp(freqfactor * w_diff)[:, :, None]
+        data = data * phase
+        if dirty_input is not None:
+            dirty_input = dirty_input * phase
         if model_vis is not None:
-            model_vis = model_vis * np.exp(freqfactor * w_diff)[:, :, None]
+            model_vis = model_vis * phase
+        del phase
 
         # sampling stays anchored to the MS's own UVW plus the differential rotation
         uvw_old = uvw
@@ -376,8 +397,7 @@ def image_item(
         y0 = 0.0
 
     taper = cfg.uv_selection.flag_samples(uvw, freq, flag)
-    vis4, wgt4 = weight_data(
-        as_contiguous_readonly_view(data.reshape(ntime_i, nbl, nchan, ncorr)),
+    stokes_args = (
         as_contiguous_readonly_view(weight.reshape(ntime_i, nbl, nchan, ncorr)),
         as_contiguous_readonly_view(flag.reshape(ntime_i, nbl, nchan, ncorr)),
         as_contiguous_readonly_view(jones),
@@ -388,10 +408,21 @@ def image_item(
         str(ncorr),
         cfg.wgt_mode,
     )
+    vis4, wgt4 = weight_data(as_contiguous_readonly_view(data.reshape(inp.data.shape)), *stokes_args)
     ns = vis4.shape[0]
     data = vis4.reshape(ns, nrow, nchan)  # (stokes, row, chan): free view
     weight = wgt4.reshape(ns, nrow, nchan)
     del vis4, wgt4
+    dirty_vis = None
+    if dirty_input is not None:
+        dirty_stokes, dirty_weights = weight_data(
+            as_contiguous_readonly_view(dirty_input.reshape(inp.data.shape)), *stokes_args
+        )
+        dirty_vis = dirty_stokes.reshape(ns, nrow, nchan)
+        del dirty_stokes, dirty_weights, dirty_input
+    elif cfg.dirty_column is not None and model_vis is not None:
+        dirty_vis = data  # model subtraction below produces a new array
+    del stokes_args
 
     # flag if any correlation is flagged
     flag = flag.any(axis=-1)
@@ -399,24 +430,6 @@ def image_item(
 
     if model_vis is not None:
         data = ne.evaluate("(data - m) * k", local_dict={"data": data, "m": model_vis[None, :, :, 0], "k": mask[None]})
-
-    if cfg.l2_reweight_dof:
-        # TODO(#432): make consistent with the imager's L2 reweighting (D72): a
-        # complex Student-t (dof + 2) against the model's fit weights, no estimated
-        # scale and a factor relative to 1. This divides by one scale per Stokes instead.
-        dof = cfg.l2_reweight_dof
-        # data should contain residual_vis at this point
-        ressq = (data * data.conj()).real * mask[None]
-        wcount = mask.sum()
-        if wcount:
-            # one variance per Stokes: pooling them over a single-Stokes count overestimates it ns-fold
-            ovar = ressq.sum(axis=(1, 2), keepdims=True) / wcount  # use 67% quantile?
-            if not (ovar > 0).any():
-                raise ValueError("Residual visibilities are exactly zero. Cannot compute L2 reweighting.")
-            # a Stokes with an exactly zero residual (an unpolarised simulation's V) keeps its weights
-            safe = np.where(ovar > 0, ovar, 1.0)
-            weight = np.where(ovar > 0, (dof + 1) / (dof + ressq / safe) / safe, weight)
-        # with nothing unflagged the (all-masked) weights are left as they are
 
     n = np.sqrt(1 - x0**2 - y0**2)
     psf_vis = np.exp(
@@ -469,22 +482,21 @@ def image_item(
 
             # currently Stokes I only
             data[0] += dspec
+            if dirty_vis is not None:
+                dirty_vis[0] += dspec
 
     data = data.astype(complex_type)
     weight = weight.astype(real_type)
     if taper is not None:
         weight *= taper[None, :, :]
         del taper
+    weight_grid = None
     if cfg.robustness is not None:
         # we need to compute the weights on the padded grid
         # but we don't have control over the optimal gridding
         # parameters so assume a minimum
-        nx_pad = good_size(int(cfg.min_padding * nx))
-        while nx_pad % 2:
-            nx_pad = good_size(nx_pad + 1)
-        ny_pad = good_size(int(cfg.min_padding * ny))
-        while ny_pad % 2:
-            ny_pad = good_size(ny_pad + 1)
+        nx_pad = padded_axis_size(nx, cfg.min_padding)
+        ny_pad = padded_axis_size(ny, cfg.min_padding)
         # TODO(#432): this density is the weight sums; the imager's default is the
         # counts of raw samples (D71), so the two differ at the same robustness
         counts = _compute_counts(
@@ -519,6 +531,14 @@ def image_item(
             vsign=1.0 if flip_v else -1.0,
         )
 
+        if cfg.weight_grid_out:
+            # counts_to_weights replaced the density with the actual Briggs divisor in place.
+            divisor = counts.swapaxes(-2, -1)
+            weight_grid = np.zeros(divisor.shape, dtype=np.float32)
+            np.divide(1.0, divisor, out=weight_grid, where=divisor > 0)
+            del divisor
+        del counts
+
     channels_per_bin = cfg.channels_per_bin
     if channels_per_bin in (0, None, -1):
         channels_per_bin = nchan
@@ -529,12 +549,15 @@ def image_item(
     # exists only at the vis2dirty seams below via transposed views
     # (see docs/wiki/image-and-beam-orientation.md)
     residual = np.zeros((nstokes, ny, nx), dtype=real_type)
+    images = [(data, residual)]
+    if dirty_vis is not None:
+        dirty = np.zeros_like(residual)
+        images.append((dirty_vis.astype(complex_type, copy=False), dirty))
     psf = np.zeros((nstokes, ny_psf, nx_psf), dtype=real_type)
     pbeam = np.zeros((nstokes, ny, nx), dtype=real_type)
     tick("prep")
     for b, fi in enumerate(range(0, nchan, channels_per_bin)):
         ff = min(fi + channels_per_bin, nchan)
-        datab = data[:, :, fi:ff]
         weightb = weight[:, :, fi:ff]
         flagb = flag[:, fi:ff]
         freqb = freq[fi:ff]
@@ -563,16 +586,12 @@ def image_item(
         for c in range(nstokes):
             if weightb[c, ~flagb].sum() == 0:
                 continue
-            # ducc fills the (Y, X) buffers through zero-copy transposed views
-            residualb = np.zeros((ny, nx), dtype=real_type)
-            vis2dirty(
+            grid = partial(
+                vis2dirty,
                 uvw=uvw,
                 freq=freqb,
-                vis=datab[c],
                 wgt=weightb[c],
                 mask=maskb,
-                npix_x=nx,
-                npix_y=ny,
                 pixsize_x=cell_rad,
                 pixsize_y=cell_rad,
                 center_x=x0,
@@ -587,35 +606,10 @@ def image_item(
                 sigma_min=cfg.min_padding,
                 double_precision_accumulation=cfg.double_accum,
                 verbosity=0,
-                dirty=residualb.T,
             )
-            tick("dirty")
-
+            # ducc fills the (Y, X) buffers through zero-copy transposed views.
             psfb = np.zeros((ny_psf, nx_psf), dtype=real_type)
-            vis2dirty(
-                uvw=uvw,
-                freq=freqb,
-                vis=psf_visb,
-                wgt=weightb[c],
-                mask=maskb,
-                npix_x=nx_psf,
-                npix_y=ny_psf,
-                pixsize_x=cell_rad,
-                pixsize_y=cell_rad,
-                center_x=x0,
-                center_y=y0,
-                flip_u=flip_u,
-                flip_v=flip_v,
-                flip_w=flip_w,
-                epsilon=cfg.epsilon,
-                do_wgridding=cfg.do_wgridding,
-                divide_by_n=True,
-                nthreads=cfg.nthreads,
-                sigma_min=cfg.min_padding,
-                double_precision_accumulation=cfg.double_accum,
-                verbosity=0,
-                dirty=psfb.T,
-            )
+            grid(vis=psf_visb, npix_x=nx_psf, npix_y=ny_psf, dirty=psfb.T)
             tick("psf")
             # normalize by sum of weights to get Jy/beam units
             # done using psf_max in case some of the data points fell off the grid (sub-Nyquist imaging)
@@ -623,8 +617,6 @@ def image_item(
             if psf_max > 0:
                 wsums[c, b] = psf_max
                 psfb /= psf_max
-                residualb /= psf_max
-
             if cfg.natural_grad:
                 # TODO - add beam application
                 abspsf = jnp.abs(jnp.fft.rfft2(jnp.fft.ifftshift(psfb, axes=(0, 1)), axes=(0, 1), norm="backward"))
@@ -632,13 +624,23 @@ def image_item(
                 # sizes follow the (Y, X) array axes
                 hess = partial(hessian_slice_jax, ny, nx, 2 * ny, 2 * nx, cfg.eta, abspsf)
 
-                residualb = cg(hess, residualb, tol=cfg.cg_tol, maxiter=cfg.cg_maxit)[0]
+            tick("post")
+            for vis, image in images:
+                imageb = np.zeros((ny, nx), dtype=real_type)
+                grid(vis=vis[c, :, fi:ff], npix_x=nx, npix_y=ny, dirty=imageb.T)
+                tick("dirty")
 
-            elif beam_model_given:
-                # TODO - spatially varying eta (fit 2D Gaussian to pbeam and use inverse)
-                residualb *= pbeamb[c] / (pbeamb[c] ** 2 + cfg.eta)
+                if psf_max > 0:
+                    imageb /= psf_max
+                if cfg.natural_grad:
+                    imageb = cg(hess, imageb, tol=cfg.cg_tol, maxiter=cfg.cg_maxit)[0]
 
-            residual[c] += residualb * wsums[c, b]
+                elif beam_model_given:
+                    # TODO - spatially varying eta (fit 2D Gaussian to pbeam and use inverse)
+                    imageb *= pbeamb[c] / (pbeamb[c] ** 2 + cfg.eta)
+
+                image[c] += imageb * wsums[c, b]
+                tick("post")
             psf[c] += psfb * wsums[c, b]
             pbeam[c] += pbeamb[c] * wsums[c, b]
             tick("post")
@@ -647,7 +649,8 @@ def image_item(
     wsum = wsums.sum(axis=1)
     for c in range(nstokes):
         if wsum[c] > 0:
-            residual[c] /= wsum[c]
+            for _, image in images:
+                image[c] /= wsum[c]
             psf[c] /= wsum[c]
             pbeam[c] /= wsum[c]
 
@@ -658,6 +661,10 @@ def image_item(
     gausspars = np.asarray(fitcleanbeam(psf, level=0.5, pixsize=cell_deg, yx_order=True), dtype=np.float64)
 
     out = {"cube": residual.astype(np.float32)}
+    if cfg.dirty_column is not None:
+        out["dirty"] = dirty.astype(np.float32) if dirty_vis is not None else out["cube"]
+    if weight_grid is not None:
+        out["weight_grid"] = weight_grid
     if cfg.psf_out:
         out["psf"] = psf.astype(np.float32)
     out["weight"] = wsum.astype(np.float32)

@@ -257,7 +257,7 @@ The product of `--nworkers` and `--nthreads` should not exceed available resourc
 ## Weighting
 
 Imaging weights control the tradeoff between point-source sensitivity and angular resolution.
-`pfb imager` and `pfb hci` expose the same set of options under the **Weighting** help panel:
+`pfb imager` and `pfb hci` share these options under the **Weighting** help panel:
 
 - `--robustness` -- Briggs robustness factor.
   Leaving this unset (the default) applies natural weighting, which simply uses the visibility weights from the measurement set and maximises point-source sensitivity.
@@ -269,7 +269,20 @@ Imaging weights control the tradeoff between point-source sensitivity and angula
   Combined with a non-default `--robustness`, this yields super-robust weighting.
 - `--filter-counts-level` -- Floor cells with extremely low counts at `median / level` before normalising.
   This prevents a handful of nearly empty uv-cells from being up-weighted far above the rest.
-- `--l2-reweight-dof` (`pfb hci` only) -- Degrees-of-freedom parameter for an optional Student's t reweighting pass that down-weights visibilities with large model residuals (useful for residual RFI).
+
+`pfb imager --l2-reweight-dof` downweights large visibility residuals relative to a transferred model.
+High-cadence imaging preserves bright transient samples.
+
+With `pfb hci --dirty-column CORRECTED_DATA`, the `dirty` cube holds that column's images before model subtraction.
+It shares flags, calibration, beam, injection and PSF with the main `cube`.
+Use `--weight-grid-out` with `--robustness` to inspect the per-cell Briggs factors on the padded, folded uv grid.
+Both `dirty` and `weight_grid` can be exported with `--fits-vars`.
+
+`pfb hci --output-format xradio` writes the cube in XRadio 0.0.2 order
+`(time, frequency, polarization, l, m)`, directly readable by breifast.
+The default is `--output-format legacy`. For strict XRadio sky-image validation with a PSF,
+use `--psf-relative-size 1` and leave `--weight-grid-out` off. Cropped PSFs and padded
+UV grids retain their own axes and are reported as extensions by the 0.0.2 validator.
 
 Weights are computed in `pfb imager` pass 2 and written to the `.dt` partitions; the dirty image, the PSF, and every subsequent forward/backward pass in `pfb deconv` grid with that same stored set.
 The pass-1 `.scratch` cache is retained on disk for future reuse, but re-running `pfb imager` currently requires `--overwrite` (which deletes and regenerates it), redoing the MS ingestion each time.
