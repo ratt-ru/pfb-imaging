@@ -125,7 +125,7 @@ spec library and `.mds` writer are imported from `pfb_model_spec.utils`.
 * Numba JIT with TBB threading for critical loops.
 * DUCC0 for gridding and FFT.
 * No compute path uses dask. `hci`'s only dask-backed step is the FITS export, which reads the
-  finished zarr through `xr.open_zarr` chunks (`utils/hci_common.write_fits_vars`); threads do the
+  finished zarr through `xr.open_zarr` chunks (`utils/fits.write_fits_vars`); threads do the
   FFTs/gridding (`--nthreads`). The imager/deconv/degrid/hci path is Ray, and `degrid`'s
   `--nworkers` sizes Ray Serve replicas, not a dask pool (#330 removed the last `distributed`
   consumer).

@@ -30,7 +30,7 @@ from pfb_imaging.utils.baselines import (
 )
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
 from pfb_imaging.utils.degrid import check_stokes_subset
-from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
+from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs, stokes_axis_warning
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -69,7 +69,7 @@ log = pfb_logging.get_logger("IMAGER")
 
 
 def _partition_fits(
-    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam
+    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam, stokes=None
 ):
     """Write one partition's sanity-check FITS (dirty [+residual] [+psf] [+beam]).
 
@@ -97,6 +97,7 @@ def _partition_fits(
             l0=meta.get("l0", 0.0),
             m0=meta.get("m0", 0.0),
             ncorr=ncorr,
+            stokes=stokes,
         )
 
     # the group suffix is conditional: with grouping off there is one partition
@@ -691,6 +692,7 @@ def _grid_image_body(
                 cell_rad,
                 do_psf=do_psf,
                 do_beam=part_fits_beam,
+                stokes=corr,
             )
 
         dirty_sum += prod["DIRTY"]
@@ -1349,6 +1351,12 @@ def imager(
     remprod = product.upper().strip("IQUV")
     if len(remprod):
         log.error_and_raise(f"Product {remprod} not yet supported", NotImplementedError)
+    # Any subset of IQUV is imaged, its planes in IQUV order. Say up front when
+    # the FITS STOKES axis cannot label them (IQV, IUV).
+    if fits_mfs or fits_cubes or fits_per_partition:
+        warning = stokes_axis_warning(sorted(set(product.upper())))
+        if warning is not None:
+            log.warning(warning)
 
     # africanus' BDA refuses the same range, but only inside pass 1
     if not 0.0 < max_field_of_view <= 90.0:
