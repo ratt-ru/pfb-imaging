@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-11-30T21:30:00Z
-last_verified_commit: e494df8
+timestamp: 2026-12-09
+last_verified_commit: 7ce0b02
 ---
 
 # Image and beam orientation conventions (hci)
@@ -48,7 +48,7 @@ assignment (`out_ras` descending along `ix`, `out_decs` ascending along `iy`)
 and the legacy `save_fits` transpose (`(..., nx, ny) → (..., ny, nx)`, no flips,
 `CDELT1 = -cell`) label the sky correctly — long validated in production.
 
-The hci reference header (`utils/hci_common.py::build_scaffold`):
+The hci reference header (`utils/fits.py::hci_fits_header`):
 `CTYPE = [RA---SIN, DEC--SIN, ...]`, `CDELT = [-cell_deg, +cell_deg, ...]`,
 `CRPIX = [1 + nx//2, 1 + ny//2, ...]`, `CRVAL = radec_new` (the rephased/
 barycentre target, **not** the per-scan pointing).
@@ -225,7 +225,7 @@ channel. Both paths now give 0.7472, and the same run gives 1.0015-1.0038
 to settle.
 
 Sources: `src/pfb_imaging/utils/hci_common.py` (`beam_for_band`,
-`beam_gain_for_source`, `build_scaffold` -- the scaffold header),
+`beam_gain_for_source`, `build_scaffold`), `utils/fits.py` (`hci_fits_header` for the scaffold),
 `src/pfb_imaging/utils/stokes2im.py` (`image_item`), `src/pfb_imaging/utils/beam.py`,
 `src/pfb_imaging/utils/beam.py` (`beam_on_image_grid`), meerkat-beams
 `utils.beam_on_grid`,
