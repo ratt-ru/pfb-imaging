@@ -21,7 +21,7 @@ from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, be
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
-from pfb_imaging.utils.msv4 import load_detached, sample_flags
+from pfb_imaging.utils.msv4 import check_visibility_dims, imaging_basis, load_detached, sample_flags
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
@@ -398,6 +398,8 @@ def stokes_vis(
     # from disk and holds them in memory even though only the selected
     # data/weight/flag columns are used. The small antenna_xds/field_and_source
     # subtables are loaded lazily on access below.
+    check_visibility_dims(node_dt.ds, (dc1, dc2, model_column))
+    poltype = imaging_basis(node_dt.ds.polarization.values)
     ds = load_detached(
         node_dt.ds[needed_variables(node_dt.ds, dc1, dc2, sigma_column, weight_column, flag_column, model_column)]
     )
@@ -427,8 +429,6 @@ def stokes_vis(
             casting="same_kind",
         )
 
-    if model_column is not None and ds[model_column].dims != ds[dc1].dims:
-        raise ValueError(f"Model column {model_column!r} must have the data dimensions {ds[dc1].dims}")
     model = ds[model_column].values if model_column is not None else None
 
     # we now get utimes and freqs from the coords
@@ -482,14 +482,6 @@ def stokes_vis(
 
     # antenna positions
     antpos = node_dt["antenna_xds"].ANTENNA_POSITION.values
-
-    # polarization types
-    if set(ds.polarization.values).issubset({"XX", "XY", "YX", "YY"}):
-        poltype = "linear"
-    elif set(ds.polarization.values).issubset({"RR", "RL", "LR", "LL"}):
-        poltype = "circular"
-    else:
-        raise ValueError("Unknown polarization types")
 
     # get phase dir from the field_and_source subtable of the chosen data group,
     # selecting the row that matches this partition's field_name rather than

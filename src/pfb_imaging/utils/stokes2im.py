@@ -24,7 +24,7 @@ from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, parse_sky_coords, radec_to_lm, to_mjd_time, to_unix_time
-from pfb_imaging.utils.msv4 import load_detached, resolve_ms_column, sample_flags
+from pfb_imaging.utils.msv4 import check_visibility_dims, imaging_basis, load_detached, resolve_ms_column, sample_flags
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import (
     UVSelection,
@@ -144,6 +144,8 @@ def read_item(
     missing = [n for n in needed if n not in node.ds.data_vars]
     if missing:
         raise KeyError(f"{node.path} has no {missing}; have {sorted(node.ds.data_vars)}")
+    check_visibility_dims(node.ds, (dc1, dc2, model_column, dirty_column))
+    poltype = imaging_basis(node.ds.polarization.values)
     ds = load_detached(node.ds[needed].isel(region))
 
     data = ds[dc1].values
@@ -151,8 +153,6 @@ def read_item(
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
         data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[dc2].values}, casting="same_kind")
-    if model_column is not None and ds[model_column].dims != ds[dc1].dims:
-        raise ValueError(f"Model column {model_column!r} must have the data dimensions {ds[dc1].dims}")
     model = ds[model_column].values if model_column else None
     separate_dirty = dirty_column is not None and (dirty_column != dc1 or dc2 is not None)
     dirty = ds[dirty_column].values if separate_dirty else None
@@ -181,15 +181,6 @@ def read_item(
     field_name = str(np.unique(ds.field_name.values).item())
     scan_name = str(np.unique(ds.scan_name.values).item())
     spw_name = str(ds.frequency.attrs["spectral_window_name"])
-    # the Stokes kernels index correlations by position, so the order matters, not just the set
-    corr = tuple(str(p) for p in ds.polarization.values)
-    if corr in (("XX", "XY", "YX", "YY"), ("XX", "YY")):
-        poltype = "linear"
-    elif corr in (("RR", "RL", "LR", "LL"), ("RR", "LL")):
-        poltype = "circular"
-    else:
-        raise ValueError(f"Unsupported correlations {corr}; expected XX,XY,YX,YY / XX,YY or RR,RL,LR,LL / RR,LL")
-
     # MSv2-style antenna indices into antenna_xds order (searchsorted, as stokes_vis does)
     ant_names = node["antenna_xds"].antenna_name.values
     ant1, ant2 = baseline_antennas(node, ant_names)

@@ -8,6 +8,7 @@ barycentre, so sharing it would be a contortion, not a simplification.
 """
 
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -133,6 +134,24 @@ def resolve_ms_column(name: str | None, group: dict) -> str | None:
     """Resolve an MSv2 option alias against the current node's data group."""
     key = _GROUP_ALIASES.get(name)
     return group[key] if key is not None else name
+
+
+def imaging_basis(correlations: Iterable[str]) -> str:
+    """Identify the receptor basis in the correlation order used by the Stokes kernels."""
+    corr = tuple(correlations)
+    if corr in (("XX", "YY"), ("XX", "XY", "YX", "YY")):
+        return "linear"
+    if corr in (("RR", "LL"), ("RR", "RL", "LR", "LL")):
+        return "circular"
+    raise ValueError(f"Unsupported correlations {corr}; expected XX,XY,YX,YY / XX,YY or RR,RL,LR,LL / RR,LL")
+
+
+def check_visibility_dims(ds: xr.Dataset, columns: Iterable[str | None]) -> None:
+    """Validate the named visibility variables' storage order using metadata only."""
+    expected = ("time", "baseline_id", "frequency", "polarization")
+    for name in columns:
+        if name is not None and name in ds.data_vars and (dims := ds.variables[name].dims) != expected:
+            raise ValueError(f"Visibility column {name!r} has dimensions {dims}; expected {expected}")
 
 
 def sample_flags(flags: xr.DataArray, data: xr.DataArray) -> np.ndarray:
