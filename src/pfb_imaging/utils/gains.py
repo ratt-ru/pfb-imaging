@@ -75,9 +75,7 @@ def gain_revision(term: str) -> str:
     return digest.hexdigest()
 
 
-def prepare_calibration(
-    data: np.ndarray,
-    model: np.ndarray | None,
+def read_jones(
     flags: np.ndarray,
     gain_spec: str | None,
     scan_name: str,
@@ -89,17 +87,10 @@ def prepare_calibration(
     field_name: str,
     complex_type: type,
     revision: str | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Apply model subtraction in observed correlations and OR gain flags into the writable mask."""
-    if model is not None:
-        if model.shape != data.shape:
-            raise ValueError(f"Model column has shape {model.shape}; expected data shape {data.shape}")
-        flags |= ~np.isfinite(model)
+) -> np.ndarray:
+    """Read DI Jones matrices and OR invalid gains into the writable sample flags."""
     if gain_spec is None:
-        jones = np.ones((1, 1, len(antenna_names), 1, 2), dtype=complex_type)
-        if model is not None:
-            data = np.subtract(data, model, dtype=complex_type)
-        return data, jones
+        return np.ones((1, 1, len(antenna_names), 1, 2), dtype=complex_type)
 
     gains = load_node_gains(gain_spec, scan_name, times, freq, antenna_names, field_name=field_name, revision=revision)
     jones = gains.jones.astype(complex_type, copy=False)
@@ -119,9 +110,7 @@ def prepare_calibration(
     invalid |= gains.flags
     jones[invalid] = identity
     flags |= (invalid[:, :, ant1] | invalid[:, :, ant2]).transpose(0, 2, 1)[..., None]
-    if model is not None:
-        data = subtract_gained_model(data.astype(complex_type, copy=False), model, flags, jones, ant1, ant2)
-    return data, jones
+    return jones
 
 
 def subtract_gained_model(
@@ -133,6 +122,11 @@ def subtract_gained_model(
     Gains use QuartiCal order and may broadcast in time or frequency. Africanus
     expects rows, an explicit model direction and the antenna before the channel axis.
     """
+    if model.shape != data.shape:
+        raise ValueError(f"Model column has shape {model.shape}; expected data shape {data.shape}")
+    if jones.ndim == 5 and jones.shape[:2] == (1, 1) and (jones == 1).all():
+        return np.subtract(data, model, dtype=data.dtype)
+
     # Deferred: only gain-corrected model subtraction needs the Africanus calibration kernels.
     from africanus.calibration.utils import residual_vis
 

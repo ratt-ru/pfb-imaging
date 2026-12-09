@@ -21,17 +21,19 @@ from ducc0.misc import resize_thread_pool
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
+from pfb_imaging.utils.fits import write_fits_vars
 from pfb_imaging.utils.gains import gain_terms, node_gain_grid
-from pfb_imaging.utils.hci_actors import CubeWriterImpl, HciWorkerImpl
+from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
     default_phase_dir,
     hci_beam_band,
     hci_beam_wizard,
     image_centre_deg,
-    write_fits_vars,
+    padded_axis_size,
     write_transient_spectra,
 )
+from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import (
@@ -43,6 +45,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
+from pfb_imaging.utils.weighting import UVSelection
 
 # module scope so the spawned planning processes, which re-import this module, filter too
 ignore_xarray_ms_warnings()
@@ -61,14 +64,14 @@ class WorkItem:
 
     ms_index: int
     node_path: str
-    time: slice  # full-node indices
+    time: slice | np.ndarray  # full-node indices in chronological order
     frequency: slice  # full-node indices (already offset by SelectedNode.chan0)
     time_index: int  # into the output TIME axis
     band_index: int  # into the output FREQ axis
     block: int  # time_index // images_per_chunk
 
     @property
-    def region(self) -> dict[str, slice]:
+    def region(self) -> dict[str, slice | np.ndarray]:
         return {"time": self.time, "frequency": self.frequency}
 
 
@@ -141,6 +144,7 @@ def _scan_tree(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    quack: int = 0,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -154,11 +158,14 @@ def _scan_tree(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
+        chronological=True,
     ):
         node = dt[sel.path]
-        tmjd = to_mjd_time(node.ds.time.values)
+        ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
+        tmjd = to_mjd_time(ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
-        uvw = node.ds.UVW.values  # coordinates only; never a blanket node load
+        uvw = ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
             max_blength = max(max_blength, float(np.hypot(uvw[:, 0], uvw[:, 1]).max()))
@@ -172,7 +179,7 @@ def _scan_tree(
             str(sel.scan_name),
             str(sel.field_name),
             tuple(map(str, node["antenna_xds"].antenna_name.values)),
-            node.ds.time.values,
+            ds.time.values,
             freqs,
             len(sel.corr_types),
             frozenset(node.ds.data_vars),
@@ -188,7 +195,7 @@ def _scan_tree(
                     (
                         ims,
                         sel.path,
-                        slice(t0, t1),
+                        sel.time_index(t0, t1),
                         slice(sel.chan0 + f0, sel.chan0 + f1),
                         float(np.mean(tmjd[t0:t1])),
                         float(np.mean(freqs[f0:f1])),
@@ -267,6 +274,7 @@ def plan_images(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    quack: int = 0,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -282,6 +290,7 @@ def plan_images(
         scan_names: Scan names to keep; None keeps all.
         freq_min: Lower frequency bound in Hz, inclusive.
         freq_max: Upper frequency bound in Hz, inclusive.
+        quack: Timestamps to discard at each scan edge before forming image regions.
 
     Returns:
         The HciPlan.
@@ -301,6 +310,7 @@ def plan_images(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
     )
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
@@ -385,7 +395,6 @@ def hci(
     psf_relative_size: float | None = None,
     robustness: float | None = None,
     target: str | None = None,
-    l2_reweight_dof: int | None = None,
     eta: float = 1e-05,
     psf_out: bool = False,
     weight_grid_out: bool = False,
@@ -410,6 +419,12 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    dirty_column: str | None = None,
+    output_format: str = "legacy",
+    quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -459,6 +474,7 @@ def hci(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/hci_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
     phases = PhaseClock(log)
 
     if nthreads is None:
@@ -496,11 +512,10 @@ def hci(
     log.log_options_dict(opts_dict, title="HCI options")
 
     # refusals before any I/O-heavy work
-    if weight_grid_out:
-        log.error_and_raise(
-            "--weight-grid-out is not supported by hci: the cube scaffold has no weight_grid",
-            NotImplementedError,
-        )
+    if output_format not in ("legacy", "xradio"):
+        log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
+    if weight_grid_out and robustness is None:
+        log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
         log.error_and_raise("Use the degrid app to populate a model column instead", NotImplementedError)
     if spatial_chunk < 1:
@@ -546,13 +561,14 @@ def hci(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
     )
     phases.lap("Plan")
 
     dc1, dc2, operator = parse_data_column(data_column)
 
     # MSv2 column names -> the data group's MSv4 variables
-    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
         missing = [n for n in wanted if n is not None and resolve_ms_column(n, pn.data_group) not in pn.data_vars]
         if missing:
@@ -647,7 +663,13 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
+        dirty_out=dirty_column is not None,
+        weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
+        if weight_grid_out
+        else None,
     )
+    if output_format == "xradio":
+        scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
     scaffold.to_zarr(output_dataset, mode="w", compute=False)
     nstokes = len(set(product))
     nband = plan.out_freqs.size
@@ -658,7 +680,7 @@ def hci(
     chunk = scaffold.cube.encoding.get("chunks") or tuple(c[0] for c in scaffold.cube.chunks)
     log.info(f"Cube chunks = {dict(zip(scaffold.cube.dims, chunk))}: {np.prod(chunk) * 4 / 2**20:.1f} MiB uncompressed")
 
-    per_image = nx * ny * (1 + (beam_model is not None)) + (nx_psf * ny_psf if psf_out else 0)
+    per_image = sum(np.prod(scaffold[v].shape[-2:]) for v in IMAGE_VARS if v in scaffold)
     est = max_simul_chunks * nband * images_per_chunk * per_image * nstokes * 4  # float32 slabs
     log.info(
         f"Writer holds up to {max_simul_chunks} time blocks of {images_per_chunk} images per band: "
@@ -678,6 +700,8 @@ def hci(
         operator=operator,
         model_column=model_column,
         weight_column=weight_column,
+        dirty_column=dirty_column,
+        weight_grid_out=weight_grid_out,
         sigma_column=sigma_column,
         flag_column=flag_column,
         product=product,
@@ -688,6 +712,7 @@ def hci(
         psf_relative_size=psf_relative_size,
         phase_dir=phase_dir,
         target=target,
+        uv_selection=uv_selection,
         robustness=robustness,
         min_padding=min_padding,
         filter_counts_level=filter_counts_level,
@@ -701,7 +726,6 @@ def hci(
         cg_tol=cg_tol,
         cg_maxit=cg_maxit,
         psf_out=psf_out,
-        l2_reweight_dof=l2_reweight_dof,
         wgt_mode=wgt_mode,
         inject_transients=inject_transients,
         nthreads=nthreads,

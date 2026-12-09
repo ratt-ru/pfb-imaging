@@ -63,7 +63,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, briggs_floor, write_group_counts
+from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, UVSelection, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
 
@@ -72,7 +72,7 @@ log = pfb_logging.get_logger("IMAGER")
 
 
 def _partition_fits(
-    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam
+    fits_dir, out_name, pid, field_name, baseline_group, prod, meta, freq_out, cell_rad, do_psf, do_beam, stokes=None
 ):
     """Write one partition's sanity-check FITS (dirty [+residual] [+psf] [+beam]).
 
@@ -100,6 +100,7 @@ def _partition_fits(
             l0=meta.get("l0", 0.0),
             m0=meta.get("m0", 0.0),
             ncorr=ncorr,
+            stokes=stokes,
         )
 
     # the group suffix is conditional: with grouping off there is one partition
@@ -694,6 +695,7 @@ def _grid_image_body(
                 cell_rad,
                 do_psf=do_psf,
                 do_beam=part_fits_beam,
+                stokes=corr,
             )
 
         dirty_sum += prod["DIRTY"]
@@ -831,6 +833,7 @@ def scan_ms(
     freq_min,
     freq_max,
     check_telescope,
+    quack: int = 0,
     phase_dir,
     channels_per_image,
     columns=("FLAG",),
@@ -841,11 +844,12 @@ def scan_ms(
     and what a reused scratch skips: ``derived`` is stored in its record.
 
     Returns:
-        ``(derived, selected, all_freqs)``: ``derived`` is
+        ``(derived, selected, all_freqs, vis_col, wgt_col)``: ``derived`` is
         JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
         ``min_chan_width``, ``band_centres``, ``field_centres``, ``radec_new``,
         ``times``); ``selected`` caches each node for the pass-1 dispatch;
-        ``all_freqs`` every selected channel (the wizards' frequency check).
+        ``all_freqs`` every selected channel (the wizards' frequency check). The last two entries
+        name the first group's data and weight columns.
     """
     all_freqs = []
     all_chan_widths = []
@@ -875,6 +879,8 @@ def scan_ms(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
+            chronological=True,
         ):
             node = dt[sel.path]
             group = node.ds.attrs["data_groups"][data_group]
@@ -883,6 +889,8 @@ def scan_ms(
                     raise ValueError(
                         f"Column {column!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
                     )
+            if quack or sel.time_order is not None:
+                node = node.isel(time=sel.time_index())
             # chan0 indexes the *unsliced* node, which is also what the dispatch
             # loop applies its isel to
             ds = node.ds.isel(frequency=slice(sel.chan0, sel.chan0 + sel.nchan))
@@ -948,7 +956,8 @@ def scan_ms(
         "radec_new": None if radec_new is None else [float(v) for v in radec_new],
         "times": [float(times.min()), float(times.mean()), float(times.max())],
     }
-    return derived, selected, all_freqs
+    group = selected[0][1].ds.attrs["data_groups"][data_group]
+    return derived, selected, all_freqs, group["correlated_data"], group["weight"]
 
 
 def settled_free_resources(timeout: float = 10.0, poll: float = 0.1) -> dict:
@@ -1304,6 +1313,10 @@ def imager(
     fits_cubes: bool = True,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
     model_column: str | None = None,
 ):
     """
@@ -1327,6 +1340,7 @@ def imager(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/imager_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
 
     # One core budget and one memory budget, shared out afresh by each pass
     # (utils/memplan, D68). Locally they size the cluster; on an existing
@@ -1491,6 +1505,10 @@ def imager(
     # the counts grid, compared below once the record's data extent is known.
     inputs = pass1_inputs(
         ms=ms,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
+        quack=quack or None,  # missing in older scratch records with no trimming
         # selection is by membership, so the order names are given in is irrelevant
         field_names=None if field_names is None else sorted(field_names),
         spw_names=None if spw_names is None else sorted(spw_names),
@@ -1575,7 +1593,7 @@ def imager(
         derived = record["derived"]
         selected = all_freqs = None
     else:
-        derived, selected, all_freqs = scan_ms(
+        derived, selected, all_freqs, _, _ = scan_ms(
             ms,
             partition_columns=partition_columns,
             data_group=data_group,
@@ -1585,11 +1603,12 @@ def imager(
             freq_min=freq_min,
             freq_max=freq_max,
             columns=(dc1, dc2, model_column, flag_column, sigma_column or weight_column),
+            quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
         )
-    gain_grids = {}
+    gain_grids = []
     if gain_table is not None and not reuse:
         for ims, node, freqs_node, times_node, _chan0, _radec in selected:
             grid = node_gain_grid(
@@ -1605,7 +1624,7 @@ def imager(
             )
             if grid.missing:
                 log.warning(f"Antennas {list(grid.missing)} missing from {gain_table[ims]} on {node.path} are flagged")
-            gain_grids[ims, node.path] = grid
+            gain_grids.append(grid)
     max_blength = float(derived["max_blength"])
     max_uvw = float(derived["max_uvw"])
     max_freq = float(derived["max_freq"])
@@ -1875,7 +1894,9 @@ def imager(
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
-        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks in zip(selected, node_masks_list):
+        for node_index, ((ims, node, freqs_node, times_node, chan0, _field_radec), node_masks) in enumerate(
+            zip(selected, node_masks_list)
+        ):
             scan_name = np.unique(node.ds.scan_name.load().values).item()
             group = node.ds.attrs["data_groups"][data_group]
             vis1 = resolve_ms_column(dc1, group)
@@ -1924,7 +1945,7 @@ def imager(
                         sizes = subdt_bg.ds.sizes
                         gain_cells = 0
                         if gain_table is not None:
-                            grid = gain_grids[ims, node.path]
+                            grid = gain_grids[node_index]
                             gain_cells = (
                                 min(sizes["time"], grid.ntime) * min(sizes["frequency"], grid.nfreq) * grid.nant
                             )
@@ -1957,6 +1978,7 @@ def imager(
                                     weight_column=weights,
                                     flag_column=flags,
                                     product=product,
+                                    uv_selection=uv_selection,
                                     chan_average=chan_average,
                                     bda_decorr=bda_decorr,
                                     max_field_of_view=max_field_of_view,

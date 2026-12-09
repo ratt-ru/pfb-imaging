@@ -203,6 +203,12 @@ term's metadata and chunk file paths, sizes and timestamps for scratch reuse.
    only valid for the node they came from. Groups with no baselines are omitted
    rather than written as empty partitions.
 
+   Both imaging commands evaluate the inclusive wavelength limits (`--uv-min`, `--uv-max`)
+   and inner taper (`--uv-taper`, Gaussian sigma in wavelengths) at each raw channel's
+   projected baseline after rephasing (#418). Cut samples drop out of the image and its density
+   grid. The taper scales the Stokes weights before density weighting and averaging.
+   The original hand precisions supply the imager's propagated noise.
+
    **The beam grid** is sized once by the driver, in `core/imager.field_beam_axis` (katbeam
    uses the same cell and reach, uncapped, and rotates coordinates for its rotation average,
    D66). It does not depend on the image: it reaches
@@ -376,7 +382,13 @@ needs — no longer lives in `core/imager.py`. It moved to
 and `wrapped_angle_diff`, both shared with `degrid`: the imager's node loop
 selects through `select_vis_nodes` (name-based selection, the frequency window
 and `chan0`, so the two front ends cannot drift; commit `08a5697`) and adds its
-own imaging geometry, channel widths and rephasing barycentre on top, and its
+own imaging geometry, channel widths and rephasing barycentre on top. Both imaging commands
+apply `--quack N` to the distinct timestamps of each selected scan before dividing it into
+image regions. A scan with at most 2N timestamps drops out. Both planners group integrations
+in chronological order (#212). Ordered MSv4 nodes keep contiguous time slices. Permuted nodes
+carry the original indices of each chronological block through to the visibility and gain reads.
+For an existing imager scratch made from an unordered MS before #212, use `--rebuild-scratch`
+once to regenerate its time bins. The imager's
 transfer tangent-point check (D52) uses `wrapped_angle_diff`.
 
 `degrid` also shares the baseline-group machinery in `utils/baselines.py`

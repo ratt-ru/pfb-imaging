@@ -18,11 +18,11 @@ from scipy.constants import c as lightspeed
 from pfb_imaging import pfb_version, set_numba_threads
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid, beam_on_image_grid
-from pfb_imaging.utils.gains import prepare_calibration
+from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached, sample_flags
-from pfb_imaging.utils.weighting import as_contiguous_readonly_view, compute_sparse_counts, weight_data
+from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
 
 def needed_variables(
@@ -337,6 +337,7 @@ def stokes_vis(
     beam_lm=None,
     nthreads=1,
     double_accum=True,
+    uv_selection: UVSelection = UVSelection(),
     flag_column="FLAG",
     model_column=None,
     gain_spec=None,
@@ -533,9 +534,7 @@ def stokes_vis(
     if weight.dtype != real_type:
         weight = weight.astype(real_type)
 
-    data, jones = prepare_calibration(
-        data,
-        model,
+    jones = read_jones(
         flag.reshape(ntime, nbl, nchan, ncorr),
         gain_spec,
         str(scan_name),
@@ -548,7 +547,11 @@ def stokes_vis(
         complex_type,
         gain_revision,
     )
-    del model
+    if model is not None:
+        flags4 = flag.reshape(data.shape)
+        flags4 |= ~np.isfinite(model)
+        data = subtract_gained_model(data, model, flags4, jones, ant1_bl, ant2_bl)
+        del model
     if gain_spec is not None and flag.all():
         return None
 
@@ -595,6 +598,7 @@ def stokes_vis(
         uvw = uvw + (uvw_new - uvw_old)
 
     # weight_data works on the MSv4 (time, baseline) grid; ant1_bl/ant2_bl are per baseline
+    taper = uv_selection.flag_samples(uvw, freq, flag)
     vis4, wgt4 = weight_data(
         as_contiguous_readonly_view(data.reshape(ntime, nbl, nchan, ncorr)),
         as_contiguous_readonly_view(weight.reshape(ntime, nbl, nchan, ncorr)),
@@ -613,6 +617,9 @@ def stokes_vis(
     data = np.moveaxis(vis4.reshape(ns, nrow, nchan), 0, -1)
     hand_weight = weight
     weight = np.moveaxis(wgt4.reshape(ns, nrow, nchan), 0, -1)
+    if taper is not None:
+        weight *= taper[:, :, None]
+        del taper
     corr = sorted(set(product))
     if gain_spec is None:
         companion = _stokes_weighted_variance(hand_weight, weight, corr, poltype)
