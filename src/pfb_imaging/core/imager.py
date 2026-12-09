@@ -28,7 +28,13 @@ from pfb_imaging.utils.baselines import (
     preflight_baseline_groups,
     resolve_group_beam_cache,
 )
-from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_FREQ_EXTRAPOLATION, beam_grid
+from pfb_imaging.utils.beam import (
+    BEAM_DISH_DIAMETER,
+    beam_frequency_ranges,
+    beam_grid,
+    beam_wizard_options,
+    detect_beam_band,
+)
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs
 from pfb_imaging.utils.l2reweight import l2_config
@@ -1085,7 +1091,9 @@ def pass1_inputs(**kwargs) -> dict:
             v = v.item()
         out[k] = v
     beam_model = out.get("beam_model")
-    if beam_model is not None and not isinstance(beam_model, str):
+    if isinstance(beam_model, str) and beam_model.lower() == "auto":
+        out["beam_model"] = "auto"
+    elif beam_model is not None and not isinstance(beam_model, str):
         out["beam_model"] = f"<{type(beam_model).__name__} object {uuid.uuid4().hex}>"
     return json.loads(json.dumps(out))
 
@@ -1166,7 +1174,7 @@ def counts_grid(max_uvw, max_freq, max_fov_rad, min_padding):
     return n, n, 1.0 / (n * du)
 
 
-def field_beam_axis(wizards, reach_deg, max_freq):
+def field_beam_axis(wizards, reach_deg, max_freq, groups=None):
     """The field-centred beam axis every pass-1 piece evaluates its beam on (#365, #354).
 
     It reaches ``reach_deg`` from the pointing (:func:`pointing_reach`), at the
@@ -1197,7 +1205,7 @@ def field_beam_axis(wizards, reach_deg, max_freq):
         dx = float(max(np.abs(np.diff(x)).max(), np.abs(np.diff(y)).max()))
         limit_deg = min(limit_deg, cover - 2.0 * dx)
     # the largest dish any of these beams describes bounds the error for all of them
-    dish = max(BEAM_DISH_DIAMETER.get(g, BEAM_DISH_DIAMETER["MPMP"]) for g in wizards)
+    dish = max(BEAM_DISH_DIAMETER.get(g, BEAM_DISH_DIAMETER["MPMP"]) for g in (wizards if groups is None else groups))
     cell = float(np.diff(beam_grid(max_freq, dish, 0.0))[0])
     axis_deg = min(reach_deg, limit_deg - np.sqrt(2.0) * cell)
     return beam_grid(max_freq, dish, axis_deg), axis_deg, limit_deg
@@ -1713,6 +1721,12 @@ def imager(
         # group would stage MdV-2026 products for a beam no task consumes.
         # Still strictly per node: different scans/SPWs can carry different antenna
         # subsets, so baseline_id indices are only valid for their own node.
+        node_bands = [beam_model] * len(selected)
+        if isinstance(beam_model, str) and beam_model.lower() == "auto":
+            node_bands = [detect_beam_band(node) for _, node, *_ in selected]
+            if baseline_groups:
+                for band in set(node_bands):
+                    preflight_baseline_groups(band, antenna_groups)
         node_masks_list = []
         for _ims, node, _f, _t, _c, _r in selected:
             if not baseline_groups:
@@ -1727,9 +1741,10 @@ def imager(
             log.info("Baseline groups present: " + ", ".join(present_groups))
             if beam_model is not None and not isinstance(beam_model, BeamWizard):
                 # may repoint MBEAMS_CACHE_DIR, so before the workers inherit it
-                missing = resolve_group_beam_cache(str(beam_model).upper(), present_groups)
-                if missing:
-                    log.error_and_raise(missing, RuntimeError)
+                for band in {str(band).upper() for band in node_bands}:
+                    missing = resolve_group_beam_cache(band, present_groups)
+                    if missing:
+                        log.error_and_raise(missing, RuntimeError)
                 env_vars["MBEAMS_CACHE_DIR"] = os.environ["MBEAMS_CACHE_DIR"]
 
         # MeerKAT band name -> BeamWizard from the meerkat-beams band cache (the
@@ -1748,32 +1763,29 @@ def imager(
             # does the same, D38). No image_name: detached mode, pass 1 supplies
             # explicit l/m/times/freq.
             groups = present_groups if baseline_groups else [None]
-            if baseline_groups:
-                log.info(f"Initialising a BeamWizard for each of {', '.join(present_groups)}")
-            else:
-                log.info("Assuming MeerKAT data and initialising BeamWizard")
-            kwargs = {
-                g: {"band": beam_model, "freq_extrapolation": BEAM_FREQ_EXTRAPOLATION}
-                | ({} if g is None else {"group": g})
-                for g in groups
-            }
-            wizards = {}
-            for g, kw in kwargs.items():
-                wizards[g] = BeamWizard(**kw)
-                # a piece's beam frequency is a weighted mean of its own channels,
-                # so every selected channel bounds what a worker can ask for (D59)
-                try:
-                    wizards[g].check_freqs(all_freqs)
-                except ValueError as e:
-                    log.error_and_raise(f"beam {g or beam_model}: {e}", ValueError)
-            if baseline_groups:
-                beam_refs = {g: Multiton(BeamWizard, **kw) for g, kw in kwargs.items()}
-            else:
-                beam_model = Multiton(BeamWizard, **kwargs[None])
+            bands = sorted(set(node_bands))
+            log.info(f"Preparing beam models for {', '.join(bands)}")
+            beam_refs = {}
+            frequency_ranges = {}
+            if len(bands) > 1:
+                frequency_ranges = beam_frequency_ranges((band, entry[2]) for band, entry in zip(node_bands, selected))
+            for band in bands:
+                frequencies = frequency_ranges.get(band, all_freqs)
+                for group in groups:
+                    kw = beam_wizard_options(band, group)
+                    wizard = BeamWizard(**kw)
+                    try:
+                        wizard.check_freqs(frequencies)
+                    except ValueError as e:
+                        log.error_and_raise(f"beam {group or band}: {e}", ValueError)
+                    wizards[(band, group)] = wizard
+                    beam_refs[(band, group)] = Multiton(BeamWizard, **kw)
+            del wizard
         elif isinstance(beam_model, BeamWizard):
-            wizards = {getattr(beam_model, "group", None): beam_model}
+            groups = [getattr(beam_model, "group", None)]
+            wizards = {groups[0]: beam_model}
         if wizards:
-            beam_lm, axis_deg, limit_deg = field_beam_axis(wizards, beam_reach_deg, max_freq)
+            beam_lm, axis_deg, limit_deg = field_beam_axis(wizards, beam_reach_deg, max_freq, groups)
             # a reuse checks later images against the same axis
             beam_axis = [float(axis_deg), float(limit_deg)]
             if axis_deg < beam_reach_deg:
@@ -1883,7 +1895,9 @@ def imager(
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
-        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks in zip(selected, node_masks_list):
+        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks, node_band in zip(
+            selected, node_masks_list, node_bands
+        ):
             scan_name = np.unique(node.ds.scan_name.load().values).item()
             nchan_node = freqs_node.size
             ntimes_node = times_node.size
@@ -1951,7 +1965,9 @@ def imager(
                                     chan_average=chan_average,
                                     bda_decorr=bda_decorr,
                                     max_field_of_view=max_field_of_view,
-                                    beam_model=beam_model if beam_refs is None else beam_refs[bg],
+                                    beam_model=beam_model
+                                    if beam_refs is None
+                                    else beam_refs[(node_band, bg if baseline_groups else None)],
                                     wgt_mode=wgt_mode,
                                     max_blength=max_blength,
                                     max_freq=max_freq,

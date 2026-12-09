@@ -43,7 +43,7 @@ from pfb_imaging.utils.baselines import (
     preflight_baseline_groups,
     resolve_group_beam_cache,
 )
-from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION
+from pfb_imaging.utils.beam import beam_wizard_options, detect_beam_band
 from pfb_imaging.utils.degrid import (
     SPECTRAL,
     assert_writable,
@@ -248,10 +248,11 @@ class Degridder:
         epsilon: float = 1e-5,
         do_wgridding: bool = True,
         nthreads: int = 1,
-        beams: Mapping[str, Multiton] | None = None,
+        beams: Mapping[str, dict[str, Multiton]] | None = None,
         antenna_groups: tuple[str, str] | None = None,
         baseline_groups: bool = False,
         spectral: str = "flat",
+        beam_bands: dict | None = None,
     ):
         # Multitons, not DataTrees: each replica reconstructs its own tree
         # rather than receiving a pickled one. The driver must not touch
@@ -275,13 +276,14 @@ class Degridder:
         self._mask_list: list[np.ndarray] | None = None
         # Beam wizards are Multitons too (D38: bind recipes, never loaded objects)
         self._beams = beams
+        self._beam_bands = beam_bands
         # The driver already built every wizard once, so its meerkat-beams INFO
         # (download, staging, "opening BDS ...") is in the log; a replica's
         # rebuild from the warm cache would only repeat it per replica
         set_console_logging_level(logging.WARNING)
         self._override = antenna_groups
         self._use_groups = baseline_groups
-        self._wizards: dict | None = None
+        self._wizards: dict = {}
         self._node_groups: dict = {}
         self._columns = list(columns)
         self._stokes = list(stokes)
@@ -319,8 +321,12 @@ class Degridder:
                     self._model_ds = self._model.instance
                     self._mask_list = self._masks.instance
                 # dereferenced once and held; a Multiton's TTL is inactivity-based
-                if self._wizards is None and self._beams is not None:
-                    self._wizards = {k: v.instance for k, v in self._beams.items()}
+                wizards = None
+                if self._beams is not None:
+                    band = self._beam_bands[(item.ms_index, item.node_path)]
+                    if band not in self._wizards:
+                        self._wizards[band] = {g: recipe.instance for g, recipe in self._beams[band].items()}
+                    wizards = self._wizards[band]
                 dt = self._datatrees[item.ms_index].instance
                 groups = None
                 if self._use_groups:
@@ -341,7 +347,7 @@ class Degridder:
                     epsilon=self._epsilon,
                     do_wgridding=self._do_wgridding,
                     nthreads=self._nthreads,
-                    wizards=self._wizards,
+                    wizards=wizards,
                     groups=groups,
                     spectral=self._spectral,
                 )
@@ -602,7 +608,8 @@ def degrid(
 
     # --- guards, then the beam preflight, then column creation ----------
     selected: list[tuple[int, SelectedNode]] = []
-    present_groups: set[str] = set()
+    groups_by_band = {}
+    band_by_node = {}
     for ims, ms_name in enumerate(msnames):
         # before opening anything: degrid writes, and only the CASA backend can
         # be written back to
@@ -626,12 +633,16 @@ def degrid(
             if not nodes:
                 continue
             check_tangent_point(model_ds, nodes)
-            if use_groups:
+            if beam_model is not None:
                 for node in nodes:
-                    try:
-                        present_groups |= set(node_baseline_groups(dt[node.path], group_override)[0])
-                    except ValueError as e:
-                        log.error_and_raise(str(e), ValueError)
+                    band = detect_beam_band(dt[node.path]) if beam_model.lower() == "auto" else beam_model
+                    labels = {"all"}
+                    if use_groups:
+                        if band not in groups_by_band and beam_model.lower() == "auto":
+                            preflight_baseline_groups(band, antenna_groups)
+                        labels = node_baseline_groups(dt[node.path], group_override)[0]
+                    groups_by_band.setdefault(band, set()).update(labels)
+                    band_by_node[(ims, node.path)] = band
             selected += [(ims, node) for node in nodes]
         finally:
             dt.close()
@@ -641,23 +652,18 @@ def degrid(
 
     beams = None
     if beam_model is not None:
-        if use_groups:
-            labels = sorted(present_groups, key=GROUP_LABELS.index)
-            if (missing := resolve_group_beam_cache(str(beam_model).upper(), labels)) is not None:
+        beams = {}
+        driver_wizards = {}
+        for band, groups in groups_by_band.items():
+            labels = sorted(groups, key=GROUP_LABELS.index) if use_groups else ["all"]
+            if use_groups and (missing := resolve_group_beam_cache(band.upper(), labels)):
                 log.error_and_raise(missing, RuntimeError)
-            log.info(f"Beam {beam_model} for baseline groups {', '.join(labels)}")
-            kwargs = {g: {"band": beam_model, "group": g} for g in labels}
-        else:
-            log.info(f"Beam {beam_model}")
-            kwargs = {"all": {"band": beam_model}}
-        # band-edge chunks lie up to one BDS channel outside the beam cube (D55)
-        kwargs = {label: {**kw, "freq_extrapolation": BEAM_FREQ_EXTRAPOLATION} for label, kw in kwargs.items()}
-        # Build each wizard once here, single process: meerkat-beams does not
-        # guard concurrent first downloads, and a staging error should stop the
-        # run before Serve starts. Replicas rebuild their own from the warmed
-        # cache through a Multiton (D38: bind recipes, never loaded objects).
-        driver_wizards = {label: BeamWizard(**kw) for label, kw in kwargs.items()}
-        beams = {label: Multiton(BeamWizard, **kw) for label, kw in kwargs.items()}
+            log.info(f"Beam {band} for {', '.join(labels)}")
+            recipes = {g: beam_wizard_options(band, g) for g in labels}
+            # Warm each product once on the driver before any column is created.
+            # Replicas build from recipes to retain their spline caches (D38).
+            driver_wizards[band] = {g: BeamWizard(**kw) for g, kw in recipes.items()}
+            beams[band] = {g: Multiton(BeamWizard, **kw) for g, kw in recipes.items()}
 
     # Build the work list here, before any column exists and before Ray: a bad
     # chunk spec, or a chunk whose beam the wizard cannot evaluate, must stop
@@ -696,15 +702,19 @@ def degrid(
             (item.ms_index, item.node_path, item.region["frequency"].start, item.region["frequency"].stop)
             for item in items
         }
-        beam_freqs = []
+        beam_freqs = {}
         for ims, path, start, stop in chunks:
             node = nodes[(ims, path)]
-            beam_freqs += chunk_eval_freqs(model_ds, node.freq[start - node.chan0 : stop - node.chan0], spectral)
-        for label, wizard in driver_wizards.items():
-            try:
-                wizard.check_freqs(np.asarray(beam_freqs, dtype=float))
-            except ValueError as e:
-                log.error_and_raise(f"beam {label}: {e}", ValueError)
+            band = band_by_node[(ims, path)]
+            freq = node.freq[start - node.chan0 : stop - node.chan0]
+            beam_freqs.setdefault(band, set()).update(chunk_eval_freqs(model_ds, freq, spectral))
+        for band, group_wizards in driver_wizards.items():
+            for label, wizard in group_wizards.items():
+                try:
+                    wizard.check_freqs(np.asarray(sorted(beam_freqs[band]), dtype=float))
+                except ValueError as e:
+                    log.error_and_raise(f"beam {label} ({band}): {e}", ValueError)
+        del driver_wizards, wizard, group_wizards
 
     # Columns last, so a failed guard or beam leaves every MS untouched. One
     # MAIN instance: with several, arcae can answer the follow-up reads from one
@@ -796,6 +806,7 @@ def degrid(
         do_wgridding=do_wgridding,
         nthreads=nthreads,
         beams=beams,
+        beam_bands=band_by_node,
         antenna_groups=group_override,
         baseline_groups=use_groups,
         spectral=spectral,

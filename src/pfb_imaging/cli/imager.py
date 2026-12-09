@@ -248,6 +248,7 @@ def imager(
         str | None,
         typer.Option(
             help="Beam model to use. "
+            "Use auto to select the MeerKAT receiver from each full spectral window. "
             "Either katbeam or a MeerKAT band name. "
             "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache.",
             rich_help_panel="Input",
