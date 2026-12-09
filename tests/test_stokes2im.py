@@ -236,13 +236,15 @@ def test_dirty_shares_the_psf_and_keeps_the_unsubtracted_data(node, monkeypatch)
 def test_weight_grid_labels_each_sample_by_its_folded_uv(node, robustness):
     """Each sample's factor sits under the cell labelled (u, v) or (-u, -v); unsampled cells are 0."""
     tree, _ = node
-    cfg = _cfg(nx=64, ny=96, min_padding=1.55, robustness=robustness, weight_grid_out=True)
+    # 72 pixels at this padding give 112 v rows. The origin in wavelengths rounded below row 56.
+    cell_rad = 13.75 * np.pi / 60 / 60 / 180
+    cfg = _cfg(nx=64, ny=72, cell_rad=cell_rad, min_padding=1.55, robustness=robustness, weight_grid_out=True)
     inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, 1)}, cfg)
     nx_pad, ny_pad = (padded_axis_size(size, cfg.min_padding) for size in (cfg.nx, cfg.ny))
     du, dv = 1 / (nx_pad * cfg.cell_rad), 1 / (ny_pad * cfg.cell_rad)
-    # Two cross-correlations in different cells; the second has v < 0 and folds to (-u, -v).
-    baselines = np.flatnonzero(inp.ant1 != inp.ant2)[:2]
-    uv = np.array([[4.2 * du, 2.7 * dv], [-1.3 * du, -3.6 * dv]])
+    # Positive v, negative v folded to (-u, -v), and the boundary at v=0.
+    baselines = np.flatnonzero(inp.ant1 != inp.ant2)[:3]
+    uv = np.array([[4.2 * du, 2.7 * dv], [-1.3 * du, -3.6 * dv], [6.25 * du, 0.0]])
     inp.flag[:] = True
     inp.flag[:, baselines] = False
     inp.weight[:] = 2
@@ -254,12 +256,9 @@ def test_weight_grid_labels_each_sample_by_its_folded_uv(node, robustness):
     v_axis, u_axis = weight_grid_axes(ny_pad, nx_pad, cfg.cell_rad)
     assert grid.shape == (1, ny_pad // 2, nx_pad) and grid.dtype == np.float32
     folded = np.where(uv[:, 1:] < 0, -uv, uv)
-    expected = {
-        (int(np.flatnonzero(np.abs(v_axis - v) < dv / 2)[0]), int(np.flatnonzero(np.abs(u_axis - u) < du / 2)[0]))
-        for u, v in folded
-    }
+    expected = {(np.argmin(np.abs(v_axis - v)), np.argmin(np.abs(u_axis - u))) for u, v in folded}
     assert set(zip(*np.nonzero(grid[0]))) == expected
-    # equal densities give both samples one factor: the ratio of the summed weights
+    # equal densities give all three samples one factor: the ratio of the summed weights
     for iv, iu in expected:
         assert grid[0, iv, iu] == pytest.approx(robust["weight"][0] / natural["weight"][0], rel=1e-5)
         assert 0 < grid[0, iv, iu] < 1

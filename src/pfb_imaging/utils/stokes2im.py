@@ -519,6 +519,7 @@ def image_item(
             real_type,
             usign=usign,
             vsign=vsign,
+            packed_v=True,
         )
         # only cells holding a weighted sample have a Briggs factor that was applied
         sampled = counts > 0 if cfg.weight_grid_out else None
@@ -539,6 +540,7 @@ def image_item(
             cfg.robustness,
             usign=usign,
             vsign=vsign,
+            packed_v=True,
         )
 
         if cfg.weight_grid_out:
