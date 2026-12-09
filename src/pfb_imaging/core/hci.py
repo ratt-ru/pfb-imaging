@@ -39,7 +39,7 @@ from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import (
-    check_visibility_dims,
+    VisibilityColumns,
     get_engine,
     ignore_xarray_ms_warnings,
     imaging_basis,
@@ -152,7 +152,7 @@ def _scan_tree(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
-    visibility_columns: tuple[str | None, ...] = (),
+    visibility_columns: VisibilityColumns | None = None,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -172,7 +172,8 @@ def _scan_tree(
         node = dt[sel.path]
         group = node.ds.attrs["data_groups"][data_group]
         imaging_basis(sel.corr_types)
-        check_visibility_dims(node.ds, (resolve_ms_column(name, group) for name in visibility_columns))
+        if visibility_columns is not None:
+            visibility_columns.validate(node.ds, group)
         ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
         tmjd = to_mjd_time(ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
@@ -288,7 +289,7 @@ def plan_images(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
-    visibility_columns: tuple[str | None, ...] = (),
+    visibility_columns: VisibilityColumns | None = None,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -565,6 +566,7 @@ def hci(
         freq_max = np.inf
 
     dc1, dc2, operator = parse_data_column(data_column)
+    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, dirty_column)
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
     plan = plan_ms(
@@ -581,7 +583,7 @@ def hci(
         freq_min=freq_min,
         freq_max=freq_max,
         auto_beam=beam_band == "AUTO",
-        visibility_columns=(dc1, dc2, model_column, dirty_column),
+        visibility_columns=visibility_columns,
         quack=quack,
     )
     phases.lap("Plan")

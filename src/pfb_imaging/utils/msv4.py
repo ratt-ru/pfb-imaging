@@ -146,12 +146,37 @@ def imaging_basis(correlations: Iterable[str]) -> str:
     raise ValueError(f"Unsupported correlations {corr}; expected XX,XY,YX,YY / XX,YY or RR,RL,LR,LL / RR,LL")
 
 
-def check_visibility_dims(ds: xr.Dataset, columns: Iterable[str | None]) -> None:
-    """Validate the named visibility variables' storage order using metadata only."""
-    expected = ("time", "baseline_id", "frequency", "polarization")
-    for name in columns:
-        if name is not None and name in ds.data_vars and (dims := ds.variables[name].dims) != expected:
-            raise ValueError(f"Visibility column {name!r} has dimensions {dims}; expected {expected}")
+@dataclass(frozen=True)
+class VisibilityColumns:
+    """Input expression and optional correlation-frame columns for one imaging run."""
+
+    data: str
+    operand: str | None = None
+    operator: str | None = None
+    model: str | None = None
+    dirty: str | None = None
+
+    def __post_init__(self) -> None:
+        self._check_subtraction(self.operand, self.model)
+
+    def _check_subtraction(self, operand: str | None, model: str | None) -> None:
+        """Reject subtracting the explicit model twice, including through MSv2 aliases."""
+        if self.operator == "-" and model is not None and operand == model:
+            raise ValueError(
+                f"Column {model!r} would be subtracted twice. Use --data-column {self.data} "
+                f"with --model-column {self.model}, or use the data expression alone."
+            )
+
+    def validate(self, ds: xr.Dataset, group: dict | None = None) -> None:
+        """Check variable dimension order and the resolved subtraction using metadata alone."""
+        names = (self.data, self.operand, self.model, self.dirty)
+        if group is not None:
+            names = tuple(resolve_ms_column(name, group) for name in names)
+            self._check_subtraction(names[1], names[2])
+        expected = ("time", "baseline_id", "frequency", "polarization")
+        for name in names:
+            if name is not None and name in ds.data_vars and (dims := ds.variables[name].dims) != expected:
+                raise ValueError(f"Visibility column {name!r} has dimensions {dims}; expected {expected}")
 
 
 def sample_flags(flags: xr.DataArray, data: xr.DataArray) -> np.ndarray:

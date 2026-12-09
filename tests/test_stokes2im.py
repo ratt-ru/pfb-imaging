@@ -15,7 +15,7 @@ from pfb_imaging.utils import gains as gains_module
 from pfb_imaging.utils.gains import NodeGains
 from pfb_imaging.utils.hci_common import padded_axis_size
 from pfb_imaging.utils.misc import to_mjd_time
-from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
+from pfb_imaging.utils.msv4 import VisibilityColumns, get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
 from pfb_imaging.utils.weighting import UVSelection
 
@@ -200,7 +200,7 @@ def test_imaging_rejects_ambiguous_visibility_layout_before_reads(node, ms_name,
             integrations_per_image=1,
             channels_per_image=-1,
             images_per_chunk=2,
-            visibility_columns=("DATA", "DIRTY_INPUT"),
+            visibility_columns=VisibilityColumns("DATA", dirty="DIRTY_INPUT"),
         )
     monkeypatch.setattr(xr, "open_datatree", lambda *args, **kwargs: tree)
     with pytest.raises(ValueError, match=msg):
@@ -216,8 +216,56 @@ def test_imaging_rejects_ambiguous_visibility_layout_before_reads(node, ms_name,
             check_telescope=False,
             phase_dir=None,
             channels_per_image=-1,
-            visibility_columns=("DATA", "DIRTY_INPUT"),
+            visibility_columns=VisibilityColumns("DATA", dirty="DIRTY_INPUT"),
         )
+
+
+@pytest.mark.parametrize("command", ["imager", "hci"])
+@pytest.mark.parametrize("operand,model", [("MODEL_DATA", "MODEL_DATA"), ("DATA", "VISIBILITY")])
+def test_cli_refuses_duplicate_model_subtraction_before_overwrite(ms_name, tmp_path, command, operand, model):
+    from typer.testing import CliRunner
+
+    from pfb_imaging.cli import app
+
+    path = tmp_path / "image"
+    store = tmp_path / "image_I.dt" if command == "imager" else path
+    store.mkdir()
+    marker = store / "previous-output"
+    marker.write_text("preserved")
+    base = "DATA" if operand == "MODEL_DATA" else "CORRECTED_DATA"
+    option = "--output-filename" if command == "imager" else "--output-dataset"
+    result = CliRunner().invoke(
+        app,
+        [
+            command,
+            "--backend",
+            "native",
+            "--ms",
+            str(ms_name),
+            option,
+            str(path),
+            "--data-column",
+            f"{base}-{operand}",
+            "--model-column",
+            model,
+            "--overwrite",
+        ],
+    )
+    assert result.exit_code != 0
+    diagnostic = f"{result.exception} {result.output}"
+    assert "subtracted twice" in diagnostic and f"--data-column {base}" in diagnostic
+    assert marker.read_text() == "preserved"
+
+
+def test_subtraction_allows_distinct_models_and_data_arithmetic(node):
+    tree, _ = node
+    group = tree.ds.attrs["data_groups"]["base"]
+    for columns in (
+        VisibilityColumns("DATA", "MODEL_DATA", "-"),
+        VisibilityColumns("DATA", "CORRECTED_DATA", "-", model="MODEL_DATA"),
+        VisibilityColumns("DATA", "MODEL_DATA", "+", model="MODEL_DATA"),
+    ):
+        columns.validate(tree.ds, group)
 
 
 def test_read_item_shapes_and_dtypes(node):

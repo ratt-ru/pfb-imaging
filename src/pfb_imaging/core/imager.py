@@ -59,7 +59,7 @@ from pfb_imaging.utils.misc import (
     to_mjd_time,
 )
 from pfb_imaging.utils.msv4 import (
-    check_visibility_dims,
+    VisibilityColumns,
     get_engine,
     ignore_xarray_ms_warnings,
     imaging_basis,
@@ -845,7 +845,7 @@ def scan_ms(
     phase_dir,
     channels_per_image,
     columns=("FLAG",),
-    visibility_columns: tuple[str | None, ...] = (),
+    visibility_columns: VisibilityColumns | None = None,
 ):
     """Read what set-up needs from the MSs: the extent of the data and the bands.
 
@@ -899,7 +899,8 @@ def scan_ms(
                         f"Column {column!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
                     )
             imaging_basis(sel.corr_types)
-            check_visibility_dims(node.ds, (resolve_ms_column(name, group) for name in visibility_columns))
+            if visibility_columns is not None:
+                visibility_columns.validate(node.ds, group)
             if quack or sel.time_order is not None:
                 node = node.isel(time=sel.time_index())
             # chan0 indexes the *unsliced* node, which is also what the dispatch
@@ -1516,6 +1517,8 @@ def imager(
     # Everything pass 1's output depends on (#354). A scratch whose record
     # matches is reused and pass 1 is skipped; the image grid enters through
     # the counts grid, compared below once the record's data extent is known.
+    dc1, dc2, operator = parse_data_column(data_column)
+    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column)
     inputs = pass1_inputs(
         ms=ms,
         uv_min=uv_min,
@@ -1599,7 +1602,6 @@ def imager(
                 f"Run with --rebuild-scratch to run pass 1 again, or change the options back.",
                 RuntimeError,
             )
-    dc1, dc2, operator = parse_data_column(data_column)
 
     # ---- the MS metadata, or a reused scratch's record of it ----
     if reuse:
@@ -1616,7 +1618,7 @@ def imager(
             freq_min=freq_min,
             freq_max=freq_max,
             columns=(dc1, dc2, model_column, flag_column, sigma_column or weight_column),
-            visibility_columns=(dc1, dc2, model_column),
+            visibility_columns=visibility_columns,
             quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
