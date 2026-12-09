@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-07T15:37:58Z
-last_verified_commit: 91a9335
+timestamp: 2026-12-09T17:02:24Z
+last_verified_commit: 8b542eb
 ---
 
 # MSv4 DataTree imager pipeline
@@ -147,6 +147,11 @@ scan and pass 1 entirely and goes straight to the counts reduction, replacing th
 `--rebuild-scratch` runs pass 1 again and replaces the scratch, matching or not.
 `--overwrite` governs only the `.dt`, which is refused before anything runs when it exists
 without it.
+
+For `--beam-model auto`, a fresh pass 1 resolves the receiver on each node’s full
+spectral window. The wizard for a receiver validates the selected frequency extent
+of its own windows. Each piece carries the recipe for its receiver and baseline
+group. Reuse skips that metadata scan and all wizard construction (D25, D67).
 
 1. **Pass 1** (`utils/stokes2vis.stokes_vis`, one Ray task per fine piece): load the
    node subset, column arithmetic (`dc1 [+|-] dc2`), Stokes conversion via `weight_data`,

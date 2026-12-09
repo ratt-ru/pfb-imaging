@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-11-30T21:30:00Z
-last_verified_commit: e494df8
+timestamp: 2026-12-09T17:02:24Z
+last_verified_commit: 8b542eb
 ---
 
 # Image and beam orientation conventions (hci)
@@ -55,7 +55,7 @@ barycentre target, **not** the per-scan pointing).
 
 ## 3. BeamWizard semantics that matter here
 
-* `hci_beam_wizard` builds a **BDS-only** `BeamWizard(band=<--beam-model>,
+* `hci_beam_wizard` builds a **BDS-only** `BeamWizard(band=<resolved band>,
   freq_extrapolation="scale")`, as imager and degrid do, so it has no default
   pointing and every call passes one (design-decisions.md D69). Until #402/#417
   it attached the hci scaffold, which made the wizard's pointing default to the
@@ -199,7 +199,7 @@ single-precision threading noise ~1e-7; `psf_pa` exactly). The interim
 no-reprojection state (`a516530`, the jagged-gain sampling experiment for
 breifast#208 — which ruled out coarse sampling as the cause) is gone. So is the
 zarr-beam branch, along with its hack and the pre-D19 reproject bugs: `hci`'s
-`--beam-model` accepts only a meerkat-beams band name (design-decisions.md D25),
+`--beam-model` selects a meerkat-beams band explicitly or per window with `auto` (design-decisions.md D25),
 after which `utils/beam.reproject_and_interp_beam` was removed as dead code.
 
 hci's placement against the cube's own pixel convention, rephased and with a
