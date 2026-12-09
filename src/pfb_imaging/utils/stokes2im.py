@@ -241,14 +241,16 @@ def weight_grid_factors(divisor: np.ndarray, sampled: np.ndarray) -> np.ndarray:
         sampled: ``(plane, u, v)`` cells that held a weighted sample.
 
     Returns:
-        ``(plane, v, u)`` float32 factors ``1 / divisor`` on the ``v >= 0`` half
-        (``hci_common.weight_grid_axes``), and 0 where no sample was weighted.
+        ``(plane, v, u)`` float32 factors on the ``v >= 0`` half
+        (``hci_common.weight_grid_axes``). Sampled cells get ``1 / divisor`` when
+        the divisor is positive, or 1 when the kernel retains the natural weight.
+        Unsampled cells get 0.
     """
     half = divisor.shape[-1] // 2
     divisor = divisor[..., half:].swapaxes(-2, -1)
-    applied = sampled[..., half:].swapaxes(-2, -1) & (divisor > 0)
-    factors = np.zeros(divisor.shape, dtype=np.float32)
-    np.divide(1.0, divisor, out=factors, where=applied)
+    sampled = sampled[..., half:].swapaxes(-2, -1)
+    factors = sampled.astype(np.float32, order="C")
+    np.divide(1.0, divisor, out=factors, where=sampled & (divisor > 0))
     return factors
 
 

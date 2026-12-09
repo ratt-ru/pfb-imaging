@@ -13,7 +13,8 @@ from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
 from pfb_imaging.utils.hci_common import padded_axis_size, weight_grid_axes
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
-from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
+from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item, weight_grid_factors
+from pfb_imaging.utils.weighting import _compute_counts, box_sum_counts, counts_to_weights
 
 
 def _cfg(**over):
@@ -262,6 +263,25 @@ def test_weight_grid_labels_each_sample_by_its_folded_uv(node, robustness):
     for iv, iu in expected:
         assert grid[0, iv, iu] == pytest.approx(robust["weight"][0] / natural["weight"][0], rel=1e-5)
         assert 0 < grid[0, iv, iu] < 1
+
+
+def test_super_uniform_grid_reports_natural_weight_for_nonpositive_divisors() -> None:
+    """The diagnostic agrees with the weights applied after cancellation in the box sum."""
+    # At one-metre wavelength and with unit uv bins, these hit (u, v) cells (2, 6), (4, 6), (7, 6).
+    uvw = np.array([[-2.5, 1.5, 0.0], [-0.5, 1.5, 0.0], [2.5, 1.5, 0.0]])
+    freq = np.array([lightspeed])
+    natural = np.array([1e20, 1.0, 0.5])[None, :, None]
+    mask = np.ones((3, 1), dtype=np.uint8)
+    density = _compute_counts(uvw, freq, mask, natural, 10, 10, 0.1, 0.1, np.float64, vsign=1.0)
+    divisor = box_sum_counts(density, npix_super=1)
+    # The sliding sum loses the small weights beside the strong sample.
+    assert divisor[0, 4, 6] == 0 and divisor[0, 7, 6] < 0
+    applied = counts_to_weights(divisor, uvw, freq, natural.copy(), mask, 10, 10, 0.1, 0.1, -2.0, vsign=1.0)
+    np.testing.assert_array_equal(applied[0, 1:], natural[0, 1:])
+
+    grid = weight_grid_factors(divisor, density > 0)
+    assert_allclose(grid[0, 1, [2, 4, 7]], (applied / natural).ravel(), rtol=1e-6, atol=0)
+    assert np.count_nonzero(grid) == 3
 
 
 def test_dirty_reads_the_first_column_under_the_shared_mask(node):
