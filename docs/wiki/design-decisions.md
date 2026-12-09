@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-09T17:12:00Z
-last_verified_commit: a6254d7
+timestamp: 2026-12-09T17:17:41Z
+last_verified_commit: 51d0443
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2235,8 +2235,13 @@ update it (and this page's `last_verified_commit`) in the same session.
   flagged-plane read to the store's order. Only small coordinate arrays are materialised
   during scaffolding. See `docs/wiki/image-and-beam-orientation.md` for the native axes.
 - **Optional HCI products.** `--dirty-column` writes the unsubtracted column as `dirty` in
-  the same pass (#414). A dirty-only nonfinite sample on the primary image’s usable baselines raises. The two cubes share their sample mask,
-  imaging weights, PSF and beam correction. Only the main cube feeds RMS flagging and the mean.
+  the same pass (#414). When dirty and data resolve to the same column, the worker reads it
+  once. With a model it keeps the source for the dirty image and calibrates both the source
+  and the observed-frame residual. A nonfinite value confined to the separate dirty input
+  raises only on a contributing sample. MS, gain and model flags, autocorrelations,
+  per-channel uv selection and zero Stokes weights already determine that mask. The two
+  cubes share imaging weights, PSF and beam correction. Only the main cube feeds RMS
+  flagging and the mean.
   `--weight-grid-out` with `--robustness` writes the reciprocal of the divisor used by
   `counts_to_weights` on the padded folded uv grid (#360). The writer adds one float32 plane
   per dirty image and one padded float32 plane per weight grid to its slab estimate.
@@ -2869,7 +2874,10 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     `0.5 sum_k |c_k|² / w_k`. A missing input weight with a nonzero coefficient gives
     infinite uncertainty. Flagged or singular antenna solutions flag their baselines.
     `tests/test_stokes2im.py::test_calibrated_residual_and_noise_from_a_real_gain_table`
-    checks all four Stokes against an independent matrix calculation. For an average with the imager's actual weights `a_i`, propagate
+    checks all four Stokes against an independent matrix calculation, including diagonal
+    Jones with minvar weighting. Radiomesh uses the same calibrated Stokes visibility
+    estimator in L2 and minvar. For an average with the imager's actual weights `a_i`,
+    including any inner uv taper, propagate
     `sum(a_i² v_i) / sum(a_i)²` through channel averaging and BDA by averaging the companion
     `a_i v_i` alongside each visibility with the same weights. Neither the chosen Stokes imaging weights nor the Briggs density
     changes. Before tapering, `|r|² / NOISE_SIGMA² ~ χ²₂` for a pure thermal residual.
@@ -2948,12 +2956,13 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   2 the Briggs denominator (`write_group_counts` already forms it) instead of the counts, so
   it needs no copy. Raised in the review of #354.
 
-- **The HCI image-level gain tests use antenna-independent gains.** The real-table test in
+- **Gain calibration uses independent per-hand thermal weights.** The real-table test in
   `tests/test_stokes2im.py::test_calibrated_residual_and_noise_from_a_real_gain_table`
-  exercises the reader and Stokes conversion together with complex per-antenna solutions,
-  a reversed antenna axis, and missing or singular solutions. The image-level gain tests in
-  `tests/test_hci.py` cover time and channel alignment. A future image-level test could also
-  compare a calibrated dirty image to the same sky imaged with unity gains (#358).
+  exercises the reader, Stokes conversion and paired residual/dirty images with complex
+  per-antenna solutions, a reversed antenna axis, and flagged or singular solutions.
+  The image-level gain tests in `tests/test_hci.py` cover time and channel alignment (#358).
+  Explicit covariances between input correlations and direction-dependent gains remain
+  outside the current data model.
 
 - **`HessTreeRay.cg`'s two branches have opposite `x0` aliasing.** The uncoupled branch
   allocates a fresh `out` and leaves `x0` untouched; the coupled branch hands `x0` to
