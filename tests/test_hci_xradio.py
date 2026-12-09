@@ -108,7 +108,7 @@ def test_xradio_direct_writes_match_legacy_planes_and_fits(cubes):
         assert_array_equal(as_written.values, legacy[v].values, err_msg=v)
     assert native.flag[2, 0, 0] and native.flag[1, 1].all()
     assert not native.flag[0, 0].any()
-    vars = ["cube", "dirty", "cube_mean", "psf", "beam_weight"] + (["weight_grid"] if padded else [])
+    vars = ["cube", "dirty", "cube_mean", "psf", "psf2", "beam_weight"] + (["weight_grid"] if padded else [])
     for layout in ("legacy", "native"):
         target = tmp_path / (layout + "-fits")
         target.mkdir()
@@ -118,7 +118,11 @@ def test_xradio_direct_writes_match_legacy_planes_and_fits(cubes):
         v2, h2 = fits.getdata(tmp_path / "native-fits" / f.name, header=True)
         assert_array_equal(v, v2)
         for k in ("CTYPE1", "CTYPE2", "CTYPE3", "CTYPE4", "OBSLABEL", "BUNIT"):
-            assert h[k] == h2[k]
+            assert h.get(k) == h2.get(k)
+        if f.name.startswith("psf"):
+            assert (h2["CRPIX1"], h2["CRPIX2"]) == ((4, 3) if padded else (7, 5))
+        if f.name.startswith("weight_grid"):
+            assert (h2["CRPIX1"], h2["CRPIX2"]) == (10.5, 8.5)
         for k in ("CRPIX1", "CRPIX2", "CRVAL1", "CRVAL2", "CDELT1", "CDELT2", "TIMESCAL"):
             assert h[k] == pytest.approx(h2[k])
 

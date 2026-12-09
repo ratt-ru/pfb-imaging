@@ -1,5 +1,6 @@
 """hci_common: FITS headers, beams, scaffold layout, and an import path free of dask-ms and pyrap."""
 
+import logging
 import subprocess
 import sys
 from importlib.util import find_spec
@@ -12,11 +13,12 @@ from astropy import units
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
+from astropy.wcs import WCS
 from meerkat_beams.cache import bds_path, input_zarr_path
 from meerkat_beams.utils import BeamWizard
 from numpy.testing import assert_allclose
 
-from pfb_imaging.utils.fits import FITS_AXIS_KEYWORDS, STOKES_FITS_INDEX, make_fits_header
+from pfb_imaging.utils.fits import FITS_AXIS_KEYWORDS, STOKES_FITS_INDEX, make_fits_header, write_fits_vars
 from pfb_imaging.utils.hci_common import (
     beam_for_band,
     beam_gain_for_source,
@@ -228,7 +230,7 @@ def test_make_fits_header_drop_time_axis():
         assert kw not in hdr
 
 
-def test_make_fits_header_drop_freq_axis():
+def test_make_fits_header_drop_freq_axis(tmp_path):
     """Dropping the FREQ axis (FITS axis 4) yields a 4-axis (X, Y, TIME, STOKES) header."""
     base = _make_base_fits_header()
     # numpy shape (STOKES, TIME, Y, X)
@@ -241,6 +243,34 @@ def test_make_fits_header_drop_freq_axis():
     assert hdr["CRVAL3"] == 0.0
     assert hdr["CDELT3"] == 60.0
     assert hdr["CTYPE4"] == "STOKES"
+
+    # Products with a different grid retain the same celestial phase centre.
+    ds, _ = build_scaffold(
+        np.array([5e9]),
+        np.array([1e9]),
+        np.array([10.0]),
+        np.array([-30.0]),
+        "IV",
+        False,
+        True,
+        12,
+        8,
+        6,
+        4,
+        0.01,
+        spatial_chunk=4,
+        images_per_chunk=1,
+        obs_label=None,
+    )
+    store = str(tmp_path / "cube.zarr")
+    ds.to_zarr(store, mode="w")
+    write_fits_vars(store, ["psf", "psf2", "cube"], tmp_path, 1, logging.getLogger(__name__))
+    for name, pixel in [("psf.band0000", (4, 3)), ("psf2", (4, 3)), ("cube.band0000", (7, 5))]:
+        header = fits.getheader(tmp_path / f"{name}.fits")
+        assert (header["CRPIX1"], header["CRPIX2"]) == pixel
+        wcs = WCS(header).celestial
+        assert_allclose(wcs.all_pix2world([pixel], 1)[0], [10, -30], atol=1e-10)
+        assert header[f"CTYPE{header['NAXIS']}"] == "STOKES"
 
 
 @pytest.mark.parametrize(
