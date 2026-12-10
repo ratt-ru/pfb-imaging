@@ -732,13 +732,18 @@ wheels = [
 
 [[package]]
 name = "codex-africanus"
-version = "0.4.5"
-source = { git = "https://github.com/ratt-ru/codex-africanus?branch=master#4fdfec6b0a0ddb15112d1231d427a591c3b9cefa" }
+version = "0.4.6"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "appdirs" },
     { name = "decorator" },
     { name = "numba" },
     { name = "numpy" },
+    { name = "rarg-numba-patterns" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/04/ce/b447ce7c40272d04657345160b66ec35e0eb612aee9bb570d14abe9ceabc/codex_africanus-0.4.6.tar.gz", hash = "sha256:ee8f1fd5ab31a4ead55d6264e2e06dc6b660e0f2a489eff976fe7e7443a72ce7", size = 310523, upload-time = "2026-12-08T14:43:56.661Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b2/77/7164a5b72d9b0fc3b2c543faf987b89fe7e870ddef8c2dd53a1a3764da58/codex_africanus-0.4.6-py3-none-any.whl", hash = "sha256:96298d7492fe961bab4dee5a7b3b4e384725d6d692b94c88ba6807449bed73f1", size = 387251, upload-time = "2026-12-08T14:43:55.331Z" },
 ]
 
 [package.optional-dependencies]
@@ -4495,8 +4500,8 @@ test = [
 requires-dist = [
     { name = "arcae", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.0a14,<0.5.0" },
     { name = "astropy", marker = "python_full_version >= '3.11' and extra == 'full'" },
-    { name = "codex-africanus", extras = ["dask", "scipy", "astropy"], marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/ratt-ru/codex-africanus?branch=master" },
-    { name = "codex-africanus", extras = ["python-casacore"], marker = "python_full_version >= '3.11' and extra == 'casacore'", git = "https://github.com/ratt-ru/codex-africanus?branch=master" },
+    { name = "codex-africanus", extras = ["dask", "scipy", "astropy"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.6" },
+    { name = "codex-africanus", extras = ["python-casacore"], marker = "python_full_version >= '3.11' and extra == 'casacore'", specifier = ">=0.4.6" },
     { name = "ducc0", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.35.0" },
     { name = "hip-cargo", specifier = ">=0.5.0" },
     { name = "jax", extras = ["cpu"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.31" },
@@ -4505,7 +4510,7 @@ requires-dist = [
     { name = "msv4-utils", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.0.3" },
     { name = "numba", marker = "python_full_version >= '3.11' and extra == 'full'" },
     { name = "numexpr", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=2.10.1" },
-    { name = "pfb-model-spec", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", git = "https://github.com/landmanbester/pfb-model-spec?branch=feat%2Fmds-weighting" },
+    { name = "pfb-model-spec", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.2.0,<0.3" },
     { name = "pillow", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=12.2.0" },
     { name = "psutil", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=5.9.8" },
     { name = "pywavelets", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=1.7.0" },
@@ -4544,10 +4549,14 @@ test = [
 
 [[package]]
 name = "pfb-model-spec"
-version = "0.1.1rc1"
-source = { git = "https://github.com/landmanbester/pfb-model-spec?branch=feat%2Fmds-weighting#b59923814672793fc2b2dcb7f0fd951ecb538797" }
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "hip-cargo" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/30/54/c6299259b14ca38894c563600697a5d2536385e862252bc801d52e09982c/pfb_model_spec-0.2.0.tar.gz", hash = "sha256:22b504283beb827385ed16f6217d4cc47cf70e6f926a8389d0e03b683cec9cc6", size = 40738, upload-time = "2026-12-10T07:47:55.315Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1c/0e/c4304fa7e3d25aae29dff79e3ca195add000720ba8f0da5033fd84dd2aa9/pfb_model_spec-0.2.0-py3-none-any.whl", hash = "sha256:79dcfd76d698445c2952e6e6315211fe5815b06d5140b73c13ee76b6d61e3208", size = 48088, upload-time = "2026-12-10T07:47:54.19Z" },
 ]
 
 [package.optional-dependencies]
@@ -5516,15 +5525,15 @@ wheels = [
 
 [[package]]
 name = "rarg-numba-patterns"
-version = "0.0.2"
+version = "0.0.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numba" },
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/42/3c/d5e4aa34e0315d0b4d1a2c4b0f058cb6bf20dcdaab8b1780a9048c6243ba/rarg_numba_patterns-0.0.2.tar.gz", hash = "sha256:a69f25eedd49f8d355cd781d15a87b94f608ca711c077103949b24fdfa46c9ae", size = 13456, upload-time = "2026-07-24T11:01:02.686Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/65/37/f8ce97efe5d46049fbdf1c9bd78582ab3c09942d5f598f5768e314452393/rarg_numba_patterns-0.0.7.tar.gz", hash = "sha256:5b31d73262c56b085e8c1a4e2aae97b771bf8f10b09dcea1eba1ef08c00483a0", size = 50375, upload-time = "2026-12-08T05:22:48.89Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/5b/812cb32232de52d6440164231c963a601650a33d8b79425eecb0f7c2f41f/rarg_numba_patterns-0.0.2-py3-none-any.whl", hash = "sha256:8e80700741cb706b4c7a8c1fd74d48d9826d32230459e32e78a9ddbb2d06ce91", size = 9309, upload-time = "2026-07-24T11:01:01.494Z" },
+    { url = "https://files.pythonhosted.org/packages/58/e3/2048cb6de5ec8f0bd7aeb9e204627e84970a868d041285670072bbda63aa/rarg_numba_patterns-0.0.7-py3-none-any.whl", hash = "sha256:1ded6203fdf1f3f649c938792d2097b1c2bac5c392b9e3a577a2e82b14898ec8", size = 26836, upload-time = "2026-12-08T05:22:47.929Z" },
 ]
 
 [[package]]
