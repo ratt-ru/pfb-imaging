@@ -50,10 +50,13 @@ Homepage = "https://github.com/ratt-ru/pfb-imaging"
 # on a partial stack. tests/test_extras.py fails on a line without it.
 full = [
     "katbeam>=0.1 ; python_version >= '3.11'",
-    # spec 0.1 holds for every 0.1.x release; a breaking spec change bumps the minor.
-    # >=0.1.1rc1: the release built on hip-cargo 0.5.0.
-    "pfb-model-spec[full]>=0.1.1rc1,<0.2 ; python_version >= '3.11'",
-    "codex-africanus[dask,scipy,astropy] >= 0.4.4 ; python_version >= '3.11'",
+    # A spec holds for every release in its minor; a breaking spec change bumps the minor.
+    # >=0.2.0: spec 0.2, which records the imaging weighting in the .mds
+    # (landmanbester/pfb-model-spec#58).
+    "pfb-model-spec[full]>=0.2.0,<0.3 ; python_version >= '3.11'",
+    # >=0.4.6: time_and_channel and bda return the input-sample counts that pass 1
+    # chains through averaging (ratt-ru/codex-africanus#367).
+    "codex-africanus[dask,scipy,astropy] >= 0.4.6 ; python_version >= '3.11'",
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
     "numba ; python_version >= '3.11'",
@@ -156,7 +159,7 @@ full = [
 # ABI is in the casacore .so. A NumPy-2 casacore is required; conda-forge has
 # one for linux-aarch64 (casacore 3.8.1). See README's aarch64 section.
 casacore = [
-    "codex-africanus[python-casacore] >= 0.4.4 ; python_version >= '3.11'",
+    "codex-africanus[python-casacore] >= 0.4.6 ; python_version >= '3.11'",
 ]
 
 [project.scripts]
@@ -249,9 +252,3 @@ test = [
 
 [tool.uv]
 prerelease="allow"
-
-# Until africanus releases the averagers' counts output (ratt-ru/codex-africanus#367, merged) and
-# pfb-model-spec the .mds fit weighting (landmanbester/pfb-model-spec#58)
-[tool.uv.sources]
-codex-africanus = { git = "https://github.com/ratt-ru/codex-africanus", branch = "master" }
-pfb-model-spec = { git = "https://github.com/landmanbester/pfb-model-spec", branch = "feat/mds-weighting" }
