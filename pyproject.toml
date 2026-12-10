@@ -204,9 +204,8 @@ addopts = [
     # Fast by default: the end-to-end pipeline tests are deselected so the
     # development loop stays short, and `ci.yml` runs exactly this selection on
     # every PR push -- it does NOT override. The slow set runs in
-    # `acceptance.yml` (`-m slow`, opt-in via `/test-acceptance`) and
-    # `publish.yml` (`-m ""`, so a release is gated on the whole suite); a
-    # command-line -m wins over this one. Do not run the slow set locally --
+    # `acceptance.yml` (`-m slow`): opt-in on a PR, and on main by hand
+    # before every release. A command-line -m wins over this one. Do not run the slow set locally --
     # see .agents/rules/testing-and-ci.md section 1.
     "-m",
     "not slow",
