@@ -5,6 +5,17 @@ All notable changes to pfb-imaging are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0rc1] - 2026-12-10
+
+### CI
+
+- Run the slow set before tagging, not in the publish workflow
+
+### Dependencies
+
+- Lift the security fixes Dependabot cannot reach on Python 3.10
+
+
 ## [0.1.0rc0] - 2026-12-10
 
 ### Added
@@ -883,13 +894,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### CI
 
 - **deps**: Bump actions/setup-python from 5 to 6 (#152) ([#152](https://github.com/ratt-ru/pfb-imaging/pull/152))
-- **deps**: Bump abatilo/actions-poetry from 3 to 4 (#134) ([#134](https://github.com/ratt-ru/pfb-imaging/pull/134))
-- **deps**: Bump pypa/gh-action-pypi-publish from 1.12.2 to 1.12.4 (#133) ([#133](https://github.com/ratt-ru/pfb-imaging/pull/133))
+- **deps**: Bump abatilo/actions-poetry from 3 to 4 (#134)
+- **deps**: Bump pypa/gh-action-pypi-publish from 1.12.2 to 1.12.4 (#133)
 
 ### Fixed
 
 - Fix uninitialised variables in restore (#154) ([#154](https://github.com/ratt-ru/pfb-imaging/pull/154))
-- Fix reviewers in dependabot (#135) ([#135](https://github.com/ratt-ru/pfb-imaging/pull/135))
+- Fix reviewers in dependabot (#135)
 
 ### Other
 
@@ -1006,6 +1017,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial commit
 
 
+[0.1.0rc1]: https://github.com/ratt-ru/pfb-imaging/compare/v0.1.0rc0...v0.1.0rc1
 [0.1.0rc0]: https://github.com/ratt-ru/pfb-imaging/compare/v0.0.11...v0.1.0rc0
 [0.0.11]: https://github.com/ratt-ru/pfb-imaging/compare/v0.0.10...v0.0.11
 [0.0.10]: https://github.com/ratt-ru/pfb-imaging/compare/v0.0.9...v0.0.10
