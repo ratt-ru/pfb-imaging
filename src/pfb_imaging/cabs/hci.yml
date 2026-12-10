@@ -5,7 +5,7 @@ cabs:
     name: hci
     info:
       High cadence imaging of MSv4 data.
-    image: ghcr.io/ratt-ru/pfb-imaging:0.1.0rc0
+    image: ghcr.io/ratt-ru/pfb-imaging:latest
     inputs:
       ms:
         info:
