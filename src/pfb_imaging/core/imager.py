@@ -1254,6 +1254,32 @@ def check_beam_reach(field_centres, grid_radec, offsets, nx, ny, cell_rad, axis_
 
 
 @pfb_logging.log_exceptions
+def chronological_time_ids(
+    scan_times: list[tuple[str, np.ndarray]], integrations_per_image: int | None
+) -> dict[tuple[str, int], int]:
+    """Number each (scan, time block) by its earliest time (#212).
+
+    Nodes of one scan in different spectral windows or MSs share a block, so the
+    key is the scan name and block index. Numbering by start time keeps the
+    output planes chronological whatever order the MSs are given in.
+
+    Args:
+        scan_times: ``(scan_name, chronological selected times)`` per node.
+        integrations_per_image: Integrations per block; 0, -1 or None for the whole node.
+
+    Returns:
+        ``(scan_name, block_index) -> timeid``.
+    """
+    block_start = {}
+    for scan_name, times in scan_times:
+        ipi = times.size if integrations_per_image in (0, None, -1) else integrations_per_image
+        for tlow in range(0, times.size, ipi):
+            key = (scan_name, tlow // ipi)
+            t0 = float(times[tlow : tlow + ipi].min())
+            block_start[key] = min(block_start.get(key, t0), t0)
+    return {key: tid for tid, key in enumerate(sorted(block_start, key=block_start.get))}
+
+
 def imager(
     ms: list[Path],
     output_filename: str,
@@ -1398,6 +1424,16 @@ def imager(
         log.error_and_raise(f"weight_density must be one of {DENSITIES}, got {weight_density!r}", ValueError)
     if robustness is None and weight_density != "counts":
         log.warning(f"weight_density {weight_density!r} has no effect under natural weighting")
+    if quack < 0:
+        log.error_and_raise("--quack must be non-negative", ValueError)
+    if uv_taper is not None and robustness is not None and weight_density == "weights":
+        # Pass 1 sums the already tapered (and averaged) weights into WSUM_VALUE,
+        # so this density would divide the taper back out of the Briggs weights.
+        log.error_and_raise(
+            "--uv-taper with --weight-density weights would cancel the taper under robust "
+            "weighting; use --weight-density counts",
+            ValueError,
+        )
 
     msnames = []
     for ms_path in ms:
@@ -1918,8 +1954,10 @@ def imager(
         # (kwargs, estimated peak) per pass-1 task: planned once all are known
         p1_tasks = []
         accum_itemsize = 8 if double_accum or precision.lower() == "double" else 4
-        scan_block_to_tid = {}  # (scan_name, block_idx) -> tid
-        next_tid = 0
+        scan_block_to_tid = chronological_time_ids(
+            [(np.unique(node.ds.scan_name.load().values).item(), times) for _, node, _, times, _, _ in selected],
+            integrations_per_image,
+        )
         # the band/time parent groups, created once the pass is planned
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
@@ -1941,11 +1979,7 @@ def imager(
             for tlow in range(0, ntimes_node, ipi_node):
                 thigh = min(tlow + ipi_node, ntimes_node)
                 t_index = slice(tlow, thigh)
-                key = (scan_name, tlow // ipi_node)
-                if key not in scan_block_to_tid:
-                    scan_block_to_tid[key] = next_tid
-                    next_tid += 1
-                timeid = scan_block_to_tid[key]
+                timeid = scan_block_to_tid[(scan_name, tlow // ipi_node)]
                 for flow in range(0, nchan_node, cpi_node):
                     fhigh = min(flow + cpi_node, nchan_node)
                     # flow/fhigh index the freq-range-trimmed axis; isel below acts

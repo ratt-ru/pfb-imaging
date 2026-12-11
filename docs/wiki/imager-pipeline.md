@@ -194,7 +194,12 @@ group. Reuse skips that metadata scan and all wizard construction (D25, D67).
    Both imaging commands evaluate the inclusive wavelength limits (`--uv-min`, `--uv-max`)
    and inner taper (`--uv-taper`, Gaussian sigma in wavelengths) at each raw channel's
    projected baseline after rephasing (#418). Cut samples drop out of the image and its density
-   grid. The taper scales the Stokes weights before density weighting and averaging.
+   grid. The density never sees the taper. HCI multiplies the taper into the imaging weights
+   after its Briggs weighting, because its density is the sum of the weights in each cell and a
+   tapered density would divide the taper back out under uniform weighting. The imager scales
+   the Stokes weights before averaging; its default `--weight-density counts` counts raw
+   samples, so the taper survives. It refuses `--uv-taper` with `--weight-density weights`
+   under robust weighting, whose density would hold the tapered weights.
    The original hand precisions supply the imager's propagated noise.
 
    **The beam grid** is sized once by the driver, in `core/imager.field_beam_axis` (katbeam
