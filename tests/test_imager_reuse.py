@@ -123,7 +123,20 @@ def test_time_ids_follow_block_start_times_across_measurement_sets():
     later = np.arange(100.0, 106.0)
     earlier = np.arange(0.0, 6.0)
     tids = chronological_time_ids([("2", later), ("1", earlier), ("2", later)], integrations_per_image=2)
-    assert tids == {("1", 0): 0, ("1", 1): 1, ("1", 2): 2, ("2", 0): 3, ("2", 1): 4, ("2", 2): 5}
+    assert tids == [[3, 4, 5], [0, 1, 2], [3, 4, 5]]
+
+
+def test_time_ids_separate_reused_scan_names_and_group_coincident_spws():
+    morning = np.arange(6.0)
+    evening = 100.0 + morning
+    nodes = [("1", evening), ("1", morning), ("1", evening.copy())]
+    assert chronological_time_ids(nodes, 2) == [[3, 4, 5], [0, 1, 2], [3, 4, 5]]
+    assert chronological_time_ids(nodes, -1) == [[1], [0], [1]]
+    # Matching endpoints do not imply the same integrations on irregular time axes.
+    uneven = morning.copy()
+    uneven[2] += 0.25
+    distinct = chronological_time_ids([("1", morning), ("1", uneven)], -1)
+    assert distinct[0] != distinct[1]
 
 
 def test_an_existing_dt_is_refused_before_pass_1(ms_name, tmp_path, monkeypatch):

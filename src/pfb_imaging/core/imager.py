@@ -1253,33 +1253,30 @@ def check_beam_reach(field_centres, grid_radec, offsets, nx, ny, cell_rad, axis_
         )
 
 
-@pfb_logging.log_exceptions
 def chronological_time_ids(
     scan_times: list[tuple[str, np.ndarray]], integrations_per_image: int | None
-) -> dict[tuple[str, int], int]:
-    """Number each (scan, time block) by its earliest time (#212).
+) -> list[list[int]]:
+    """Return chronological block IDs for each selected node, in input order.
 
-    Nodes of one scan in different spectral windows or MSs share a block, so the
-    key is the scan name and block index. Numbering by start time keeps the
-    output planes chronological whatever order the MSs are given in.
-
-    Args:
-        scan_times: ``(scan_name, chronological selected times)`` per node.
-        integrations_per_image: Integrations per block; 0, -1 or None for the whole node.
-
-    Returns:
-        ``(scan_name, block_index) -> timeid``.
+    Different observations can reuse scan numbers. Blocks share an ID only when
+    the scan and its selected integration times coincide, including across SPWs.
     """
-    block_start = {}
+    node_blocks = []
     for scan_name, times in scan_times:
+        times = np.asarray(times, dtype=np.float64)
         ipi = times.size if integrations_per_image in (0, None, -1) else integrations_per_image
-        for tlow in range(0, times.size, ipi):
-            key = (scan_name, tlow // ipi)
-            t0 = float(times[tlow : tlow + ipi].min())
-            block_start[key] = min(block_start.get(key, t0), t0)
-    return {key: tid for tid, key in enumerate(sorted(block_start, key=block_start.get))}
+        blocks = []
+        for start in range(0, times.size, ipi):
+            # Compare the leading timestamp numerically for time ordering; the
+            # remaining times distinguish irregular blocks with the same start.
+            blocks.append((times[start], scan_name, times[start + 1 : start + ipi].tobytes()))
+        node_blocks.append(blocks)
+    unique_blocks = {block for blocks in node_blocks for block in blocks}
+    tids = {block: tid for tid, block in enumerate(sorted(unique_blocks))}
+    return [[tids[block] for block in blocks] for blocks in node_blocks]
 
 
+@pfb_logging.log_exceptions
 def imager(
     ms: list[Path],
     output_filename: str,
@@ -1512,6 +1509,12 @@ def imager(
             l2 = l2_config(l2_reweight_dof, transfer_ds.attrs)
         except ValueError as e:
             log.error_and_raise(str(e), ValueError)
+        if uv_taper is not None and l2.fit_robustness is not None and l2.fit_density == "weights":
+            log.error_and_raise(
+                "--uv-taper cannot reconstruct the L2 model's Briggs weight-sum density from tapered sample weights. "
+                "Use a model fitted with --weight-density counts or omit --uv-taper.",
+                ValueError,
+            )
         if l2.fit_weighting == "unknown":
             log.warning(
                 f"{transfer_model_from} does not record the weighting its model was fitted with: L2 reweighting "
@@ -1954,7 +1957,7 @@ def imager(
         # (kwargs, estimated peak) per pass-1 task: planned once all are known
         p1_tasks = []
         accum_itemsize = 8 if double_accum or precision.lower() == "double" else 4
-        scan_block_to_tid = chronological_time_ids(
+        node_time_ids = chronological_time_ids(
             [(np.unique(node.ds.scan_name.load().values).item(), times) for _, node, _, times, _, _ in selected],
             integrations_per_image,
         )
@@ -1962,10 +1965,9 @@ def imager(
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
-        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks, node_band in zip(
-            selected, node_masks_list, node_bands
+        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks, node_band, time_ids in zip(
+            selected, node_masks_list, node_bands, node_time_ids
         ):
-            scan_name = np.unique(node.ds.scan_name.load().values).item()
             nchan_node = freqs_node.size
             ntimes_node = times_node.size
             if integrations_per_image in (0, None, -1):
@@ -1979,7 +1981,7 @@ def imager(
             for tlow in range(0, ntimes_node, ipi_node):
                 thigh = min(tlow + ipi_node, ntimes_node)
                 t_index = slice(tlow, thigh)
-                timeid = scan_block_to_tid[(scan_name, tlow // ipi_node)]
+                timeid = time_ids[tlow // ipi_node]
                 for flow in range(0, nchan_node, cpi_node):
                     fhigh = min(flow + cpi_node, nchan_node)
                     # flow/fhigh index the freq-range-trimmed axis; isel below acts

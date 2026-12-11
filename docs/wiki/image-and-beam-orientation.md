@@ -41,8 +41,10 @@ views on writes and on flagged-plane readback. The FITS mean-beam fit uses the
 same chunk adapter to read contributing PSFs in (time, Y, X) order from either
 layout. Missing integrations are excluded before weighting. Each slab still writes once.
 The native layout's metadata and pixels match breifast's
-`conform(from_legacy(ds))`, including MJD seconds and the first band's channel
-width. `tests/test_hci_xradio.py` checks rectangular images, time gaps,
+`conform(from_legacy(ds))`, including MJD seconds, with one exception: the
+`frequency` coordinate's `channel_width` is the first band's summed `CHAN_WIDTH`.
+The legacy `channel_width` variable is the spread of the band's channel centres,
+which is 0 Hz for a one-channel band, and `from_legacy` copies it. `tests/test_hci_xradio.py` checks rectangular images, time gaps,
 flagging, FITS export and, in a joint breifast environment, the reader oracle.
 The 0.0.2 schema accepts PSFs on the sky grid. Breifast retains off-grid
 PSFs and padded UV products as extra dimensions, which its schema checker

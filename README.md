@@ -285,6 +285,7 @@ High-cadence imaging preserves bright transient samples.
 With `--dirty` it also computes a `dirty` cube from the data before any model subtraction: `A` in `--data-column A-B`, or the data column before `--model-column`.
 It shares flags, calibration, beam, injection and PSF with the main `cube`, and costs one extra gridding per image and band.
 Use `--weight-grid-out` with `--robustness` to inspect the per-cell Briggs factors on the padded uv grid.
+The optional UV taper varies per visibility and is applied after these factors.
 Each sample is folded onto one half of the uv plane, so only that half is stored, and its cells are labelled with physical u and v in wavelengths.
 Cells that held no weighted sample are 0.
 Both `dirty` and `weight_grid` can be exported with `--fits-vars`.

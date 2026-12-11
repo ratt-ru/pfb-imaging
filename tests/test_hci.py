@@ -259,6 +259,7 @@ def test_hci_refuses_unknown_column(ms_name, tmp_path):
         ({"natural_grad": True, "psf_relative_size": 1.0}, ValueError, "natural-grad needs a PSF twice"),
         ({"beam_model": "meerkat-beams"}, ValueError, "meerkat-beams band"),
         ({"spatial_chunk": 0}, ValueError, "spatial_chunk must be >= 1"),
+        ({"output_format": "zarr"}, ValueError, "Unknown --output-format"),
     ],
 )
 def test_hci_refusals_before_ray(ms_name, tmp_path, monkeypatch, over, err, match):
