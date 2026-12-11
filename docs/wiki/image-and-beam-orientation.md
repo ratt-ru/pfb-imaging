@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-09T22:01:15Z
-last_verified_commit: 8c77ae1
+timestamp: 2026-12-11T13:56:41Z
+last_verified_commit: b76325e
 ---
 
 # Image and beam orientation conventions (hci)
@@ -37,7 +37,9 @@ With `--output-format xradio`, the cube writes
 `(time, frequency, polarization, l, m)`. Its `l` axis follows FITS X and its
 `m` axis follows FITS Y. Workers and reductions still use the same image order.
 The writer maps slices into the stored axis order and transposes the corresponding
-views on writes and on flagged-plane readback. Each slab still writes once.
+views on writes and on flagged-plane readback. The FITS mean-beam fit uses the
+same chunk adapter to read contributing PSFs in (time, Y, X) order from either
+layout. Missing integrations are excluded before weighting. Each slab still writes once.
 The native layout's metadata and pixels match breifast's
 `conform(from_legacy(ds))`, including MJD seconds and the first band's channel
 width. `tests/test_hci_xradio.py` checks rectangular images, time gaps,

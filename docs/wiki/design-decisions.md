@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-09T22:01:15Z
-last_verified_commit: 8c77ae1
+timestamp: 2026-12-11T13:56:41Z
+last_verified_commit: b76325e
 ---
 
 # Design decisions, known debt and recurring gotchas
