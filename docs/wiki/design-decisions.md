@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T14:04:37Z
-last_verified_commit: 4f28c0a
+timestamp: 2026-12-11T14:06:47Z
+last_verified_commit: f4b75c7
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2244,7 +2244,8 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Optional HCI products.** Both are off by default; most runs need only the residual.
   `--dirty` computes and writes the data before any model subtraction as `dirty` in the same
   pass (#414): `A` of `--data-column A-B` (already loaded for the difference), or the
-  Stokes data before `--model-column` is subtracted (no extra read). With nothing subtracted it
+  observed data before subtracting the gain-corrupted `--model-column`. Both images apply the same
+  Jones correction and read each input column once. With nothing subtracted it
   is the residual itself, with a warning and no extra gridding. A nonfinite `A` makes `A-B`
   nonfinite, so the residual's mask covers it. The two cubes share their sample mask, imaging
   weights, PSF, beam correction and BEAMS table. Only the main
