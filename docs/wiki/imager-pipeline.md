@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-11T15:16:22Z
-last_verified_commit: aec08aa
+timestamp: 2026-12-11T16:34:29Z
+last_verified_commit: f3528ed
 ---
 
 # MSv4 DataTree imager pipeline
@@ -417,8 +417,13 @@ in chronological order (#212). Ordered MSv4 nodes keep contiguous time slices. P
 carry the original indices of each chronological block through to the visibility and gain reads.
 The imager numbers blocks by their first selected time across MSs. Matching scan names
 and integration times share a block across SPWs. Separate observations can reuse scan
-numbers and still receive distinct IDs. Use `--rebuild-scratch` once for an older scratch
-from permuted times, out-of-order MSs or repeated scan names to regenerate those time bins. The imager's
+numbers and still receive distinct IDs. New scratch records carry `time_plan_version`.
+An unversioned schema-2/5 scratch requires one `--rebuild-scratch` for time-resolved output,
+partial time bins or baseline-dependent averaging. Whole-node time concatenation without BDA
+can reuse it if every occupied band/time parent contains pieces from just one MS, field and
+SPW. Baseline-group pieces from that source remain compatible. This prevents a mixed parent
+from changing the collapsed band's mean time. Only this legacy check reads consolidated
+piece metadata; current records use the root version. The imager's
 transfer tangent-point check (D52) uses `wrapped_angle_diff`.
 
 `degrid` also shares the baseline-group machinery in `utils/baselines.py`
