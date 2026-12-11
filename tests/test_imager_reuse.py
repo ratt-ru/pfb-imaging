@@ -12,11 +12,13 @@ from numpy.testing import assert_allclose
 import pfb_imaging.core.imager as imager_mod
 from pfb_imaging.core.imager import (
     SCRATCH_SCHEMA,
+    TIME_PLAN_VERSION,
     chronological_time_ids,
     image_geometry,
     pass1_inputs,
     read_scratch_record,
     record_diffs,
+    scratch_time_plan_diff,
 )
 from pfb_imaging.core.imager import imager as imager_core
 
@@ -39,6 +41,59 @@ def test_record_diffs_names_each_changed_input_and_the_counts_grid():
     assert "NOISE_SIGMA" in record_diffs(old_counts, old, need_noise_sigma=True)[0]
     stale = dict(_record(old), schema=SCRATCH_SCHEMA - 1)
     assert "schema" in record_diffs(stale, old)[0]
+
+
+@pytest.mark.parametrize("schema", [2, 5])
+def test_legacy_time_plan_reuse_checks_only_the_scratch(schema, tmp_path):
+    store = tmp_path / "legacy.scratch"
+    inputs = {"ms": ["first.ms", "second.ms"], "integrations_per_image": -1, "bda_decorr": 1.0}
+    record = dict(_record(inputs), schema=schema)
+    # A time-resolved request cannot take old (scan, ordinal) IDs as chronological proof.
+    assert "legacy time plan" in scratch_time_plan_diff(record, store, concat_row=False)
+    # A current record verifies those IDs without inspecting either scratch pieces or MSs.
+    assert scratch_time_plan_diff(dict(record, time_plan_version=TIME_PLAN_VERSION), store, concat_row=False) is None
+
+    root = zarr.open_group(store, mode="w", zarr_format=2)
+    first = root.create_group("band0000_time0000")
+    for group in ("MM", "MPM"):
+        first.create_group(group).attrs.update(msid=0, field_name="F", spw_name="L", scan_name="1")
+    second = root.create_group("band0000_time0001")
+    second.create_group("all").attrs.update(msid=1, field_name="F", spw_name="L", scan_name="2")
+    zarr.consolidate_metadata(store)
+    assert scratch_time_plan_diff(record, store, concat_row=True) is None
+    # Disjoint observations reused scan 1. The old planner put both in the same parent.
+    first.create_group("later").attrs.update(msid=1, field_name="F", spw_name="L", scan_name="1")
+    zarr.consolidate_metadata(store)
+    assert "combines input nodes" in scratch_time_plan_diff(record, store, concat_row=True)
+    for averaging in ({"integrations_per_image": 2}, {"bda_decorr": 0.99}):
+        assert scratch_time_plan_diff(dict(record, inputs={**inputs, **averaging}), store, concat_row=True)
+
+
+def test_imager_refuses_legacy_time_planes_before_pass_one(ms_name, sky_truth, gt_dt, tmp_path, monkeypatch):
+    from tests.conftest import GT_IMAGER_KW
+
+    # Build a legacy two-MS record from a real producer record. Contents are
+    # unnecessary: the guard must fire before any scratch piece or MS is read.
+    record = read_scratch_record(f"{gt_dt}_I.scratch")
+    assert record.pop("time_plan_version") == TIME_PLAN_VERSION
+    second = tmp_path / "second.ms"
+    second.symlink_to(ms_name, target_is_directory=True)
+    sources = [Path(ms_name), second]
+    record["inputs"]["ms"] = [path.as_uri() for path in sources]
+    out = str(tmp_path / "legacy")
+    zarr.open_group(out + "_I.scratch", mode="w", zarr_format=2).attrs["pass1"] = json.dumps(record)
+    _no_ray(monkeypatch)
+    monkeypatch.setattr(imager_mod, "scan_ms", lambda *a, **k: pytest.fail("unexpected MS read"))
+    with pytest.raises(RuntimeError, match=r"(?s)legacy time plan.*--rebuild-scratch"):
+        imager_core(
+            sources,
+            out,
+            nx=sky_truth.nx,
+            ny=sky_truth.ny,
+            cell_size=sky_truth.cell_size,
+            concat_row=False,
+            **GT_IMAGER_KW,
+        )
 
 
 def test_quack_trims_imager_reads_and_track_geometry(ms_name):
@@ -182,6 +237,7 @@ def test_a_robustness_change_reuses_the_scratch_and_matches_a_fresh_run(ms_name,
     imager_core([Path(ms_name)], out, robustness=0.0, **kw)
     record = read_scratch_record(out + "_I.scratch")
     assert record["schema"] == SCRATCH_SCHEMA and record["inputs"]["chan_average"] == 1
+    assert record["time_plan_version"] == TIME_PLAN_VERSION
 
     # without --overwrite the .dt is refused; with it pass 1 is skipped
     with pytest.raises(RuntimeError, match="_I.dt exists"):
