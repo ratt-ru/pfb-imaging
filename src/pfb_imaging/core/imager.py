@@ -1088,10 +1088,12 @@ def record_diffs(
     if record.get("schema") not in (2, SCRATCH_SCHEMA):
         return [f"its schema is {record.get('schema')}, this pfb-imaging writes {SCRATCH_SCHEMA}"]
     old = record["inputs"]
-    # For an unrephased scratch every engine has the same output. Rephased
-    # scratch predating engine preflight must be rebuilt once.
-    if "uvw_engine" in inputs and record.get("derived", {}).get("radec_new") is None:
-        old = {**old, "uvw_engine": inputs["uvw_engine"]}
+    # UVW preflight has no effect when every field was already at the requested centre.
+    derived = record.get("derived", {})
+    centre = derived.get("radec_new")
+    fields = derived.get("field_centres")
+    if centre is None or (fields is not None and same_phase_centre(centre, fields)):
+        old = {**old, **{k: inputs[k] for k in ("uvw_engine", "uvw_plan_version") if k in inputs}}
     diffs = [f"{k}: {old.get(k)!r} -> {v!r}" for k, v in inputs.items() if old.get(k) != v]
     diffs += [f"{k}: {old[k]!r} (no longer an input)" for k in old if k not in inputs]
     if not diffs and counts is not None and record["counts"] != counts:
@@ -1649,6 +1651,7 @@ def imager(
         antenna_groups=antenna_groups,
         phase_dir=phase_dir,
         uvw_engine=uvw_engine,
+        uvw_plan_version=1,  # direct resynthesis was validated on every rephased partition
         target=target,
         wgt_mode=wgt_mode,
         double_accum=double_accum,

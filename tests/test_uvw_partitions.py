@@ -1,16 +1,20 @@
 """All rephased partitions in one MS share the direct/differential decision."""
 
+import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import xarray as xr
+import zarr
 
 from pfb_imaging.core import hci as hci_mod
 from pfb_imaging.core import imager as imager_mod
-from pfb_imaging.utils.misc import to_unix_time
+from pfb_imaging.utils.misc import parse_sky_coords, to_unix_time
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.uvw import _synthesize, choose_uvw_plan
+from tests.conftest import GT_IMAGER_KW
 
 PHASE_DIR = "00:20:00,-30:00:00"
 
@@ -97,3 +101,22 @@ def test_imager_checks_later_spws_before_dispatching_direct_uvw(offset_spw, tmp_
         )
     assert len(plans) == 2
     assert not plans[second_freq].direct
+
+
+def test_imager_native_centre_and_rephased_scratch_need_no_uvw_probe(ms_name, sky_truth, gt_dt, tmp_path, monkeypatch):
+    monkeypatch.setattr(imager_mod, "choose_uvw_plan", lambda *args: pytest.fail("unexpected UVW probe"))
+    monkeypatch.setattr(imager_mod, "init_ray", Mock(side_effect=RuntimeError("preflight finished")))
+    kw = {**GT_IMAGER_KW, "nx": sky_truth.nx, "ny": sky_truth.ny, "cell_size": sky_truth.cell_size}
+    with pytest.raises(RuntimeError, match="preflight finished"):
+        imager_mod.imager([Path(ms_name)], str(tmp_path / "fresh"), **kw)
+
+    # Reuse is decided entirely by the completed pass-1 record, even for a rotated scratch.
+    out = str(tmp_path / "rephased")
+    record = imager_mod.read_scratch_record(f"{gt_dt}_I.scratch")
+    assert record["inputs"]["uvw_plan_version"] == 1
+    record["inputs"]["phase_dir"] = PHASE_DIR
+    record["derived"]["radec_new"] = parse_sky_coords(PHASE_DIR).tolist()
+    zarr.open_group(out + "_I.scratch", mode="w", zarr_format=2).attrs["pass1"] = json.dumps(record)
+    monkeypatch.setattr(imager_mod, "scan_ms", lambda *args, **kwargs: pytest.fail("unexpected MS read"))
+    with pytest.raises(RuntimeError, match="preflight finished"):
+        imager_mod.imager([Path(ms_name)], out, phase_dir=PHASE_DIR, **kw)
