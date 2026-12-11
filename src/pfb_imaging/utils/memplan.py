@@ -154,7 +154,13 @@ def available_memory(root: str = CGROUP_ROOT, proc_cgroup: str = PROC_CGROUP) ->
 
 
 def pass1_task_bytes(
-    loaded_bytes: int, counts_cells: int, accum_itemsize: int, ncorr: int = 1, nvis: int = 0, itemsize: int = 8
+    loaded_bytes: int,
+    counts_cells: int,
+    accum_itemsize: int,
+    ncorr: int = 1,
+    nvis: int = 0,
+    itemsize: int = 8,
+    gain_cells: int = 0,
 ) -> int:
     """Estimated peak RSS of one pass-1 task, margin included.
 
@@ -179,6 +185,7 @@ def pass1_task_bytes(
         counts_cells: cells of the counts grid (``counts_nx * counts_ny``).
         accum_itemsize: itemsize the counts accumulate in (8 under ``--double-accum``).
         ncorr: output correlations.
+        gain_cells: time x channel x antenna solution cells for this piece (singleton axes broadcast).
         nvis: visibilities per correlation the task loads (time x baseline x channel).
         itemsize: the tree's real itemsize (4 single, 8 double).
 
@@ -189,6 +196,10 @@ def pass1_task_bytes(
     counts = (ncorr * accum_itemsize + 4 + 1) * counts_cells
     sigma_buffers = 3 * 8 * ncorr * nvis
     peak = P1_PER_LOADED_BYTE * loaded_bytes + products + counts + sigma_buffers + P1_WORKER_BASELINE
+    if gain_cells:
+        # Source/antenna-aligned solutions, casts and inverse matrices, each at most four complex128s.
+        # Gathering the two antenna flag arrays and their OR costs three boolean grids.
+        peak += gain_cells * 4 * 4 * 16 + 3 * nvis
     return int(MARGIN * peak)
 
 

@@ -16,15 +16,18 @@ from the store, so nothing of a term outlives the call that reads it.
 Ported from surfvis (serve-ui); temporary until QuartiCal writes plain xarray.
 """
 
+import hashlib
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import xarray as xr
 from rarg_python_patterns.multiton import Multiton
 
 from pfb_imaging.utils.misc import to_mjd_time
+from pfb_imaging.utils.naming import glob_uris
 
 # seconds; QuartiCal times are MJD seconds read from TIME
 TIME_TOLERANCE = 1e-3
@@ -46,6 +49,125 @@ class NodeGains:
     flags: np.ndarray
 
 
+def gain_terms(specs: Sequence[str | Path], nms: int) -> list[str]:
+    """Expand each QuartiCal term pattern in MS order and check the one-to-one pairing."""
+    terms = []
+    for spec in specs:
+        name = term_path(str(spec))
+        terms.extend(glob_uris(name) or [name])
+    if len(terms) != nms:
+        raise ValueError(f"Need one gain table per MS: got {len(terms)} for {nms} MSs")
+    return [os.path.abspath(name.removeprefix("file://")) for name in terms]
+
+
+def gain_revision(term: str) -> str:
+    """Identify in-place Zarr updates from chunk/metadata paths, sizes and nanosecond timestamps."""
+    if not os.path.isdir(term):
+        raise FileNotFoundError(f"No gain term at {term}")
+    digest = hashlib.sha256()
+    for root, dirs, files in os.walk(term):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            st = os.stat(path)
+            digest.update(os.fsencode(os.path.relpath(path, term)) + b"\0")
+            digest.update(f"{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}\n".encode())
+    return digest.hexdigest()
+
+
+def resolve_gain_terms(specs: Sequence[str | Path], nms: int) -> tuple[list[str], list[str]]:
+    """Pair terms with MSs and fingerprint each distinct term once, in the driver."""
+    terms = gain_terms(specs, nms)
+    paths = [os.path.realpath(term) for term in terms]
+    revisions = {path: gain_revision(path) for path in dict.fromkeys(paths)}
+    return terms, [revisions[path] for path in paths]
+
+
+def gain_arithmetic_warning(left: str, right: str, operator: str) -> str:
+    """Explain observed-frame column arithmetic when a DI gain correction follows."""
+    if operator == "+":
+        return f"--data-column {left}+{right} adds {right} in the observed frame before gain correction."
+    return (
+        f"--data-column {left}-{right} subtracts {right} in the observed frame before gain correction. "
+        f"To subtract an uncorrupted model prediction, use --data-column {left} --model-column {right}."
+    )
+
+
+def read_jones(
+    flags: np.ndarray,
+    gain_spec: str | None,
+    scan_name: str,
+    times: np.ndarray,
+    freq: np.ndarray,
+    antenna_names: np.ndarray,
+    ant1: np.ndarray,
+    ant2: np.ndarray,
+    field_name: str,
+    complex_type: type,
+    revision: str | None = None,
+) -> np.ndarray:
+    """Read DI Jones matrices and OR invalid gains into the writable sample flags."""
+    if gain_spec is None:
+        return np.ones((1, 1, len(antenna_names), 1, 2), dtype=complex_type)
+
+    gains = load_node_gains(gain_spec, scan_name, times, freq, antenna_names, field_name=field_name, revision=revision)
+    jones = gains.jones.astype(complex_type, copy=False)
+    # Evaluate singularity at imaging precision. Replace invalid matrices before inversion.
+    if jones.ndim == 6:
+        matrix = jones[..., 0, :, :]
+        scale = np.max(np.abs(matrix), axis=(-2, -1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            norm = matrix / scale[..., None, None]
+        det = norm[..., 0, 0] * norm[..., 1, 1] - norm[..., 0, 1] * norm[..., 1, 0]
+        invalid = ~np.isfinite(det) | (np.abs(det) <= np.finfo(complex_type).eps)
+        identity = np.eye(2, dtype=complex_type)
+    else:
+        diagonal = jones[..., 0, :]
+        invalid = (diagonal == 0).any(axis=-1) | ~np.isfinite(diagonal).all(axis=-1)
+        identity = 1
+    invalid |= gains.flags
+    jones[invalid] = identity
+    flags |= (invalid[:, :, ant1] | invalid[:, :, ant2]).transpose(0, 2, 1)[..., None]
+    return jones
+
+
+def subtract_gained_model(
+    data: np.ndarray, model: np.ndarray, flags: np.ndarray, jones: np.ndarray, ant1: np.ndarray, ant2: np.ndarray
+) -> np.ndarray:
+    """Subtract J_p M J_q^H in the observed correlations, skipping flagged samples.
+
+    Data, model and flags use MSv4 (time, baseline, channel, correlation) order.
+    Gains use QuartiCal order and may broadcast in time or frequency. Africanus
+    expects rows, an explicit model direction and the antenna before the channel axis.
+    """
+    if model.shape != data.shape:
+        raise ValueError(f"Model column has shape {model.shape}; expected data shape {data.shape}")
+    if jones.ndim == 5 and jones.shape[:2] == (1, 1) and (jones == 1).all():
+        return np.subtract(data, model, dtype=data.dtype)
+
+    # Deferred: only gain-corrected model subtraction needs the Africanus calibration kernels.
+    from africanus.calibration.utils import residual_vis
+
+    nt, nb, nf, nc = data.shape
+    if nc == 2 and jones.ndim == 6:
+        raise ValueError("Full Jones model subtraction requires all four correlations")
+    corr_shape = (2, 2) if nc == 4 else (2,)
+    row_shape = (nt * nb, nf, *corr_shape)
+    gain_shape = (2,) if jones.ndim == 5 else (2, 2)
+    gains = np.broadcast_to(jones, (nt, nf, jones.shape[2], 1, *gain_shape)).swapaxes(1, 2)
+    residual = residual_vis(
+        np.arange(nt) * nb,
+        np.full(nt, nb),
+        np.tile(ant1, nt),
+        np.tile(ant2, nt),
+        gains,
+        data.reshape(row_shape),
+        flags.reshape(row_shape),
+        model.reshape(nt * nb, nf, 1, *corr_shape),
+    )
+    return residual.reshape(data.shape)
+
+
 def term_path(spec: str) -> str:
     """Accept ``gains.qc/NET`` or pfb's ``gains.qc::NET`` spelling."""
     spec = str(spec).rstrip("/")
@@ -55,8 +177,8 @@ def term_path(spec: str) -> str:
     return spec
 
 
-def open_term(path: str) -> tuple[xr.Dataset, ...]:
-    """Open every ``<term>_<n>`` group of a gain term, lazily. Module level so a Multiton can pickle it."""
+def open_term(path: str, revision: str | None = None) -> tuple[xr.Dataset, ...]:
+    """Open the term groups lazily. The optional revision keys the process-local Multiton."""
     if not os.path.isdir(path):
         raise FileNotFoundError(f"No gain term at {path}")
     term = os.path.basename(path)
@@ -90,6 +212,7 @@ def load_node_gains(
     freqs: np.ndarray,
     antenna_names: Sequence[str],
     field_name: str | None = None,
+    revision: str | None = None,
 ) -> NodeGains:
     """Gains for one MSv4 node on its grid, antennas in ``antenna_names`` order.
 
@@ -100,6 +223,7 @@ def load_node_gains(
         freqs: The channel frequencies to load in Hz, all or a subset of the node's channels.
         antenna_names: Antenna names, indexed the way the caller's ant1/ant2 are.
         field_name: The node's field name; selects on the term's ``FIELD_NAME`` when it has one.
+        revision: Optional revision for the process-local metadata cache.
 
     Returns:
         :class:`NodeGains`. Antennas absent from the term get identity gains and are flagged.
@@ -109,7 +233,7 @@ def load_node_gains(
             name is in the term, or the term has several directions or an unsupported
             correlation count.
     """
-    ds, tsel, fsel = _resolve(spec, scan_name, field_name, times_unix, freqs)
+    ds, tsel, fsel = _resolve(spec, scan_name, field_name, times_unix, freqs, revision)
     position = _antenna_positions(spec, ds, antenna_names)
 
     jones = _read_region(ds.gains, tsel, fsel, ("gain_time", "gain_freq", "antenna", "correlation"))
@@ -137,14 +261,28 @@ def load_node_gains(
     return NodeGains(jones=out_j, flags=out_f)
 
 
-def check_node_grid(
+@dataclass(frozen=True)
+class GainGrid:
+    """Solution grid for sizing each piece and flagging absent data antennas."""
+
+    ntime: int
+    nfreq: int
+    nant: int
+    missing: tuple[str, ...]
+
+
+def node_gain_grid(
     spec: str,
     scan_name: str,
     times_unix: np.ndarray,
     freqs: np.ndarray,
     field_name: str | None = None,
     antenna_names: Sequence[str] | None = None,
-) -> list[str]:
+    *,
+    wgt_mode: str | None = None,
+    ncorr: int | None = None,
+    revision: str | None = None,
+) -> GainGrid:
     """Check, on coordinates only, that a gain term applies to a node's (time, frequency) grid.
 
     Runs exactly the partition selection and alignment :func:`load_node_gains` runs, so a
@@ -159,16 +297,36 @@ def check_node_grid(
         antenna_names: The node's antenna names; None skips the antenna check.
 
     Returns:
-        The antenna names absent from the term (their data will be flagged).
+        Gain-grid dimensions and the antenna names absent from the term (their data will be flagged).
 
     Raises:
         ValueError: as :func:`load_node_gains`.
     """
-    ds, _, _ = _resolve(spec, scan_name, field_name, times_unix, freqs)
-    if antenna_names is None:
-        return []
-    position = _antenna_positions(spec, ds, antenna_names)
-    return [str(n) for n in antenna_names if str(n) not in position]
+    ds, _, _ = _resolve(spec, scan_name, field_name, times_unix, freqs, revision)
+    ngcorr = ds.sizes["correlation"]
+    if ngcorr not in (1, 2, 4):
+        raise ValueError(f"{spec} has {ngcorr} gain correlations; expected 1, 2 or 4")
+    if ngcorr == 4 and (ncorr == 2 or wgt_mode == "minvar"):
+        raise ValueError("Full Jones gains require four data correlations and --wgt-mode l2")
+    missing = ()
+    nant = ds.sizes["antenna"]
+    if antenna_names is not None:
+        position = _antenna_positions(spec, ds, antenna_names)
+        missing = tuple(str(n) for n in antenna_names if str(n) not in position)
+        nant = max(nant, len(antenna_names))
+    return GainGrid(ds.sizes["gain_time"], ds.sizes["gain_freq"], nant, missing)
+
+
+def check_node_grid(
+    spec: str,
+    scan_name: str,
+    times_unix: np.ndarray,
+    freqs: np.ndarray,
+    field_name: str | None = None,
+    antenna_names: Sequence[str] | None = None,
+) -> list[str]:
+    """Validate a gain grid and return missing data antennas."""
+    return list(node_gain_grid(spec, scan_name, times_unix, freqs, field_name, antenna_names).missing)
 
 
 def _antenna_positions(spec: str, ds: xr.Dataset, antenna_names: Sequence[str]) -> dict[str, int]:
@@ -198,10 +356,17 @@ def _read_region(da: xr.DataArray, tsel, fsel, dims: tuple[str, ...]) -> np.ndar
     return out[picks[0]][:, picks[1]]
 
 
-def _resolve(spec: str, scan_name: str, field_name: str | None, times_unix: np.ndarray, freqs: np.ndarray):
+def _resolve(
+    spec: str,
+    scan_name: str,
+    field_name: str | None,
+    times_unix: np.ndarray,
+    freqs: np.ndarray,
+    revision: str | None = None,
+):
     """The matching partition and the time/frequency indices of the wanted grid in it."""
     path = os.path.abspath(term_path(spec))  # one cache entry per term, however it is spelt
-    dss = Multiton(open_term, path).instance
+    dss = Multiton(open_term, path, revision).instance if revision is not None else Multiton(open_term, path).instance
     times_mjd = to_mjd_time(np.asarray(times_unix, dtype=float))
     freqs = np.asarray(freqs, dtype=float)
     ds = _select(path, dss, scan_name, field_name, times_mjd, freqs)

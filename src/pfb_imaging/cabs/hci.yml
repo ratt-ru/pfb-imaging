@@ -68,9 +68,9 @@ cabs:
       data-column:
         info:
           Data column to image.
-          Must be the same across MSs.
-          Simple arithmetic is supported ('CORRECTED_DATA-MODEL_DATA').
-          When gains are present this column will be corrected.
+          Use --model-column to subtract a model.
+          Legacy sums and differences of two input columns are also accepted.
+          The gain table corrects these input correlations.
         default: DATA
         metadata:
           rich_help_panel: Data Selection
@@ -83,8 +83,8 @@ cabs:
           rich_help_panel: Data Selection
       model-column:
         info:
-          Model column to subtract from corrected data column.
-          Useful to avoid high time res degridding.
+          Model visibility column in calibrated correlations.
+          With a gain table, its single direction corrupts this model before subtraction from the data.
         dtype: Optional[str]
         metadata:
           rich_help_panel: Data Selection
@@ -104,8 +104,8 @@ cabs:
           rich_help_panel: Data Selection
       flag-column:
         info:
-          Column containing data flags.
-          Must be the same across MSs
+          Spectrum or row flag variable.
+          FLAG selects the flag variable of each MSv4 data group.
         default: FLAG
         metadata:
           rich_help_panel: Data Selection

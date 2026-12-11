@@ -22,11 +22,18 @@ from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
-from pfb_imaging.utils.gains import load_node_gains
+from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size, weight_grid_signs
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
-from pfb_imaging.utils.msv4 import load_detached
+from pfb_imaging.utils.msv4 import (
+    VisibilityColumns,
+    imaging_basis,
+    load_detached,
+    resolve_ms_column,
+    sample_flags,
+    sample_weights,
+)
 from pfb_imaging.utils.weighting import (
     UVSelection,
     _compute_counts,
@@ -40,15 +47,15 @@ from pfb_imaging.utils.weighting import (
 
 @dataclass(frozen=True)
 class HciConfig:
-    """Per-image imaging options, resolved against the MSv4 schema by the driver."""
+    """Per-image imaging options. Column aliases refer to the selected data group."""
 
-    dc1: str  # resolved MSv4 variable name, e.g. "VISIBILITY"
+    dc1: str
     dc2: str | None
     operator: str | None  # "+" | "-" | None
-    model_column: str | None  # resolved
-    weight_column: str | None  # resolved ("WEIGHT" for WEIGHT_SPECTRUM)
+    model_column: str | None
+    weight_column: str | None
     sigma_column: str | None
-    flag_column: str  # "FLAG"
+    flag_column: str
     product: str
     precision: str  # "single" | "double"
     nx: int
@@ -83,7 +90,7 @@ class ItemData:
     """One image's inputs as plain numpy, in MSv4 (time, baseline, chan, corr) order."""
 
     data: np.ndarray  # (time, baseline, chan, corr) complex, column arithmetic applied, NaN -> 0
-    model: np.ndarray | None  # same shape, or None
+    model: np.ndarray | None  # sky coherency to corrupt and subtract, in data correlation order
     weight: np.ndarray  # (time, baseline, chan, corr) real
     flag: np.ndarray  # (time, baseline, chan, corr) bool, includes non-finite inputs and gain flags
     uvw: np.ndarray  # (time, baseline, 3) float64, NaN -> 0
@@ -107,6 +114,7 @@ def read_item(
     cfg: HciConfig,
     data_group: str = "base",
     gain_spec: str | None = None,
+    gain_revision: str | None = None,
 ) -> ItemData:
     """Read one image's visibilities from an MSv4 node into plain numpy.
 
@@ -121,6 +129,7 @@ def read_item(
         cfg: Imaging options; only the column names and precision are used here.
         data_group: Data group whose field_and_source subtable gives the phase centre.
         gain_spec: Optional QuartiCal gain term (``gains.qc/NET``) to apply.
+        gain_revision: The term's on-disk revision, keying the process-local gain cache.
 
     Returns:
         The image's :class:`ItemData`.
@@ -129,32 +138,38 @@ def read_item(
         KeyError: if the node lacks a requested variable.
         ValueError: on an unknown operator or polarisation basis.
     """
-    needed = [cfg.dc1] + ([cfg.dc2] if cfg.dc2 else [])
-    for name in (cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
+    grp = node.ds.attrs["data_groups"][data_group]
+    dc1 = resolve_ms_column(cfg.dc1, grp)
+    dc2 = resolve_ms_column(cfg.dc2, grp)
+    model_column = resolve_ms_column(cfg.model_column, grp)
+    weight_column = resolve_ms_column(cfg.weight_column, grp)
+    flag_column = resolve_ms_column(cfg.flag_column, grp)
+    needed = [dc1] + ([dc2] if dc2 else [])
+    for name in (model_column, cfg.sigma_column if cfg.sigma_column else weight_column):
         if name is not None:
             needed.append(name)
-    needed += [cfg.flag_column, "UVW"]
+    needed += [flag_column, "UVW"]
     needed = list(dict.fromkeys(needed))
     missing = [n for n in needed if n not in node.ds.data_vars]
     if missing:
         raise KeyError(f"{node.path} has no {missing}; have {sorted(node.ds.data_vars)}")
+    uncertainty = cfg.sigma_column or weight_column
+    VisibilityColumns(dc1, dc2, cfg.operator, model_column, uncertainty=uncertainty).validate(node.ds)
+    poltype = imaging_basis(node.ds.polarization.values)
     ds = load_detached(node.ds[needed].isel(region))
 
-    data = ds[cfg.dc1].values
-    # the dirty image is the data before anything is subtracted: dc1 of 'dc1-dc2'
+    data = ds[dc1].values
     dirty = data if cfg.dirty and cfg.operator == "-" else None
-    if cfg.dc2 is not None:
+    if dc2 is not None:
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
-        data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[cfg.dc2].values}, casting="same_kind")
-    model = ds[cfg.model_column].values if cfg.model_column else None
-    if cfg.sigma_column is not None:
-        weight = ne.evaluate("1.0/s**2", local_dict={"s": ds[cfg.sigma_column].values})
-    elif cfg.weight_column is not None:
-        weight = ds[cfg.weight_column].values
+        data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[dc2].values}, casting="same_kind")
+    model = ds[model_column].values if model_column else None
+    if uncertainty is not None:
+        weight = sample_weights(ds[uncertainty], ds[dc1], cfg.sigma_column is not None)
     else:
         weight = np.ones(data.shape, dtype=data.real.dtype)
-    flag = ds[cfg.flag_column].values.astype(bool)
+    flag = sample_flags(ds[flag_column], ds[dc1]).astype(bool)
     uvw = ds.UVW.values.astype(np.float64)
 
     # xarray-ms fills the regular grid with NaN where MSv2 had no row: flag and zero
@@ -176,15 +191,6 @@ def read_item(
     field_name = str(np.unique(ds.field_name.values).item())
     scan_name = str(np.unique(ds.scan_name.values).item())
     spw_name = str(ds.frequency.attrs["spectral_window_name"])
-    # the Stokes kernels index correlations by position, so the order matters, not just the set
-    corr = tuple(str(p) for p in ds.polarization.values)
-    if corr in (("XX", "XY", "YX", "YY"), ("XX", "YY")):
-        poltype = "linear"
-    elif corr in (("RR", "RL", "LR", "LL"), ("RR", "LL")):
-        poltype = "circular"
-    else:
-        raise ValueError(f"Unsupported correlations {corr}; expected XX,XY,YX,YY / XX,YY or RR,RL,LR,LL / RR,LL")
-
     # MSv2-style antenna indices into antenna_xds order (searchsorted, as stokes_vis does)
     ant_names = node["antenna_xds"].antenna_name.values
     order = np.argsort(ant_names)
@@ -194,22 +200,25 @@ def read_item(
     antpos = node["antenna_xds"].ANTENNA_POSITION.values
 
     # phase centre from the data group's field_and_source subtable, by field name
-    grp = node.ds.attrs["data_groups"][data_group]
     fns = node[grp["field_and_source"].rsplit("/", 1)[-1]].ds
     radec = np.array(fns.FIELD_PHASE_CENTER_DIRECTION.sel(field_name=field_name).values, dtype=np.float64).squeeze()
     radec[0] = radec[0] % (2 * np.pi)
     del ds, fns, grp
 
-    nant = antpos.shape[0]
     complex_type = np.complex64 if cfg.precision.lower() == "single" else np.complex128
-    if gain_spec is not None:
-        # gains on the region's own (time, frequency) grid
-        gains = load_node_gains(gain_spec, scan_name, times_unix, freq, list(ant_names), field_name=field_name)
-        jones = gains.jones.astype(complex_type)
-        gf = gains.flags[:, :, ant1] | gains.flags[:, :, ant2]  # (gtime, gchan, baseline)
-        flag |= np.transpose(gf, (0, 2, 1))[:, :, :, None]
-    else:
-        jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
+    jones = read_jones(
+        flag,
+        gain_spec,
+        scan_name,
+        times_unix,
+        freq,
+        ant_names,
+        ant1,
+        ant2,
+        field_name,
+        complex_type,
+        revision=gain_revision,
+    )
 
     return ItemData(
         data=data,
@@ -323,17 +332,6 @@ def image_item(
     radec = inp.radec.copy()
     antpos = inp.antpos
 
-    model_vis = None
-    if inp.model is not None:
-        model_vis = inp.model.reshape(nrow, nchan, ncorr).astype(complex_type)
-        if product.lower() == "i":
-            model_vis = model_vis[..., [0, -1]].mean(axis=-1, keepdims=True)
-        else:
-            raise NotImplementedError(
-                f"Applying Jones matrcies on the fly is not supported for product {product}. "
-                f"Use --data-column 'CORRECTED_DATA - MODEL_DATA' for model subtraction."
-            )
-
     time_out = np.mean(utime)
     freq_out = np.mean(freq)
 
@@ -349,6 +347,13 @@ def image_item(
     jones = inp.jones
     if jones.dtype != complex_type:
         jones = jones.astype(complex_type)
+
+    if inp.model is not None:
+        if cfg.dirty and dirty_input is None:
+            dirty_input = data
+        data = subtract_gained_model(
+            data.reshape(inp.data.shape), inp.model, flag.reshape(inp.data.shape), jones, inp.ant1, inp.ant2
+        ).reshape(nrow, nchan, ncorr)
 
     cell_deg = np.rad2deg(cell_rad)
 
@@ -383,8 +388,6 @@ def image_item(
         data = data * phase
         if dirty_input is not None:
             dirty_input = dirty_input * phase
-        if model_vis is not None:
-            model_vis = model_vis * phase
         del phase
 
         # sampling stays anchored to the MS's own UVW plus the differential rotation
@@ -433,16 +436,11 @@ def image_item(
         )
         dirty_vis = dirty_stokes.reshape(ns, nrow, nchan)
         del dirty_stokes, dirty_weights, dirty_input
-    elif cfg.dirty and model_vis is not None:
-        dirty_vis = data  # model subtraction below produces a new array
     del stokes_args
 
     # flag if any correlation is flagged
     flag = flag.any(axis=-1)
     mask = (~flag).astype(np.uint8)
-
-    if model_vis is not None:
-        data = ne.evaluate("(data - m) * k", local_dict={"data": data, "m": model_vis[None, :, :, 0], "k": mask[None]})
 
     n = np.sqrt(1 - x0**2 - y0**2)
     psf_vis = np.exp(

@@ -132,12 +132,20 @@ def imager(
         str,
         typer.Option(
             help="Data column to image. "
-            "Must be the same across MSs. "
-            "Simple arithmetic is supported ('CORRECTED_DATA-MODEL_DATA'). "
-            "When gains are present this column will be corrected.",
+            "Use --model-column to subtract a model. "
+            "Legacy sums and differences of two input columns are also accepted. "
+            "The gain table corrects these input correlations.",
             rich_help_panel="Data Selection",
         ),
     ] = "DATA",
+    model_column: Annotated[
+        str | None,
+        typer.Option(
+            help="Model visibility column in calibrated correlations. "
+            "With a gain table, its single direction corrupts this model before subtraction from the data.",
+            rich_help_panel="Data Selection",
+        ),
+    ] = None,
     data_group: Annotated[
         str,
         typer.Option(
@@ -175,7 +183,7 @@ def imager(
     flag_column: Annotated[
         str,
         typer.Option(
-            help="Column containing data flags. Must be the same across MSs",
+            help="Spectrum or row flag variable. FLAG selects the flag variable of each MSv4 data group.",
             rich_help_panel="Data Selection",
         ),
     ] = "FLAG",
@@ -183,8 +191,8 @@ def imager(
         list[URI] | None,
         typer.Option(
             parser=parse_upath,
-            help="Not implemented for imager and refused if set. "
-            "Image a corrected-data column, or use hci, which does apply gains.",
+            help="One direction-independent QuartiCal gain term per MS, as gains.qc/NET or gains.qc::NET. "
+            "Full Jones gains require four correlations and --wgt-mode l2.",
             rich_help_panel="Input",
         ),
     ] = None,
@@ -621,6 +629,7 @@ def imager(
         overwrite=overwrite,
         rebuild_scratch=rebuild_scratch,
         data_column=data_column,
+        model_column=model_column,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,

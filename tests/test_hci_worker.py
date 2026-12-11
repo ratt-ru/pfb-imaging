@@ -71,3 +71,53 @@ def test_mismatched_prefetch_is_a_driver_bug(ms_name, items):
     with pytest.raises(RuntimeError, match="prefetch"):
         w.image(its[2], None)
     w.close()
+
+
+def test_driver_and_worker_reopen_a_rewritten_gain_term(ms_name, sky_truth, items, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from pfb_imaging.core import hci
+    from pfb_imaging.utils import gains
+    from pfb_imaging.utils.misc import to_mjd_time
+    from tests.test_hci import COMMON, _gain_term
+
+    work, tree = items
+    node = tree[work[0].node_path]
+    term = tmp_path / "NET"
+    times = to_mjd_time(node.time.values[:1])
+    images = []
+    revisions = []
+
+    # Exercise the driver's actual actor arguments in the same process across both calls.
+    def one_item(*args, **kwargs):
+        worker = HciWorkerImpl(*args, **kwargs)
+        try:
+            images.append(worker.image(work[0], None)[0]["cube"])
+            revisions.append(kwargs["gain_revisions"][0])
+        finally:
+            worker.close()
+        raise RuntimeError("worker finished")
+
+    def actor_factory(**options):
+        return lambda cls: Mock(remote=one_item) if cls is HciWorkerImpl else Mock()
+
+    fingerprint = Mock(wraps=gains.gain_revision)
+    monkeypatch.setattr(gains, "gain_revision", fingerprint)
+    preflight = Mock(wraps=hci.node_gain_grid)
+    monkeypatch.setattr(hci, "node_gain_grid", preflight)
+    monkeypatch.setattr(hci, "init_ray", lambda *args, **kw: None)
+    monkeypatch.setattr(hci.ray, "remote", actor_factory)
+    monkeypatch.setattr(hci.ray, "kill", lambda *args: None)
+    for version, amplitude in enumerate((1.0, 2.0)):
+        if version:
+            # An old cached group's lazy arrays still reference NET_0.
+            (term / "NET_0").rename(tmp_path / "original")
+        _gain_term(term / f"NET_{version}", node, times, amplitude)
+        with pytest.raises(RuntimeError, match="worker finished"):
+            hci.hci([ms_name], str(tmp_path / "output.zarr"), gain_table=[term], **COMMON)
+        assert preflight.call_args.kwargs["revision"] == revisions[-1]
+        assert fingerprint.call_count == version + 1
+    assert revisions[0] != revisions[1]
+    peak = np.abs(images[0]).max()
+    assert peak > 0
+    np.testing.assert_allclose(images[1], images[0] / 4, rtol=1e-6, atol=1e-9 * peak)

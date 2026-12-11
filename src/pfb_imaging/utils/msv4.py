@@ -8,9 +8,11 @@ barycentre, so sharing it would be a contortion, not a simplification.
 """
 
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
+import numexpr as ne
 import numpy as np
 import xarray as xr
 from msv4_utils import MSv4Backend, infer_backend
@@ -110,6 +112,114 @@ def get_engine(
         }
     else:
         raise ValueError(f"Unhandled MSv4 backend {backend!r} for {ms_path}")
+
+
+def parse_data_column(expression: str) -> tuple[str, str | None, str | None]:
+    """Separate a data column or legacy binary column expression into its operands and sign."""
+    expr = expression.replace(" ", "")
+    for sign in ("+", "-"):
+        if sign in expr:
+            left, _, right = expr.partition(sign)
+            if not left or not right or any(op in left + right for op in "+-"):
+                raise ValueError(f"Expected one column or two columns separated by + or -, got {expression!r}")
+            return left, right, sign
+    if not expr:
+        raise ValueError("The data column must have a name")
+    return expr, None, None
+
+
+_GROUP_ALIASES = {"DATA": "correlated_data", "WEIGHT_SPECTRUM": "weight", "FLAG": "flag"}
+
+
+def resolve_ms_column(name: str | None, group: dict) -> str | None:
+    """Resolve an MSv2 option alias against the current node's data group."""
+    key = _GROUP_ALIASES.get(name)
+    return group[key] if key is not None else name
+
+
+def imaging_basis(correlations: Iterable[str]) -> str:
+    """Identify the receptor basis in the correlation order used by the Stokes kernels."""
+    corr = tuple(correlations)
+    if corr in (("XX", "YY"), ("XX", "XY", "YX", "YY")):
+        return "linear"
+    if corr in (("RR", "LL"), ("RR", "RL", "LR", "LL")):
+        return "circular"
+    raise ValueError(f"Unsupported correlations {corr}; expected XX,XY,YX,YY / XX,YY or RR,RL,LR,LL / RR,LL")
+
+
+def baseline_dimension(ds: xr.Dataset) -> str:
+    """Name of the shared baseline axis of the two MSv4 antenna coordinates."""
+    dims = ds.variables["baseline_antenna1_name"].dims
+    if len(dims) != 1 or ds.variables["baseline_antenna2_name"].dims != dims:
+        raise ValueError("Baseline antenna coordinates must share a single dimension")
+    return dims[0]
+
+
+@dataclass(frozen=True)
+class VisibilityColumns:
+    """Input expression and optional correlation-frame columns for one imaging run."""
+
+    data: str
+    operand: str | None = None
+    operator: str | None = None
+    model: str | None = None
+    uncertainty: str | None = None
+
+    def __post_init__(self) -> None:
+        self._check_subtraction(self.operand, self.model)
+
+    def _check_subtraction(self, operand: str | None, model: str | None) -> None:
+        """Reject subtracting the explicit model twice, including through MSv2 aliases."""
+        if self.operator == "-" and model is not None and operand == model:
+            raise ValueError(
+                f"Column {model!r} would be subtracted twice. Use --data-column {self.data} "
+                f"with --model-column {self.model}, or use the data expression alone."
+            )
+
+    def validate(self, ds: xr.Dataset, group: dict | None = None) -> None:
+        """Check variable dimension order and the resolved subtraction using metadata alone."""
+        names = (self.data, self.operand, self.model)
+        if group is not None:
+            names = tuple(resolve_ms_column(name, group) for name in names)
+            self._check_subtraction(names[1], names[2])
+        expected = ("time", baseline_dimension(ds), "frequency", "polarization")
+        for name in names:
+            if name is not None and name in ds.data_vars and (dims := ds.variables[name].dims) != expected:
+                raise ValueError(f"Visibility column {name!r} has dimensions {dims}; expected {expected}")
+
+        uncertainty = resolve_ms_column(self.uncertainty, group) if group is not None else self.uncertainty
+        if uncertainty is not None and uncertainty in ds.data_vars:
+            dims = ds.variables[uncertainty].dims
+            if dims[:2] != expected[:2] or dims != tuple(dim for dim in expected if dim in dims):
+                raise ValueError(
+                    f"Weight or sigma column {uncertainty!r} has dimensions {dims}; expected {expected[:2]}"
+                    " optionally followed by frequency, polarization, or both in that order"
+                )
+
+
+def sample_weights(column: xr.DataArray, data: xr.DataArray, from_sigma: bool) -> np.ndarray:
+    """Broadcast validated row, correlation or channel weights onto the full visibility grid.
+
+    Convert sigmas at their stored resolution before broadcasting to avoid repeated arithmetic.
+    """
+    values = column.values
+    if from_sigma:
+        values = ne.evaluate("1.0/s**2", local_dict={"s": values})
+    if column.dims == data.dims:
+        return values
+    shape = tuple(column.sizes.get(dim, 1) for dim in data.dims)
+    return np.broadcast_to(values.reshape(shape), data.shape)
+
+
+def sample_flags(flags: xr.DataArray, data: xr.DataArray) -> np.ndarray:
+    """Return the selected spectrum or row flags on the visibility grid. Nonzero means flagged."""
+    if flags.dtype.kind not in "bui":
+        raise ValueError(f"Flag column {flags.name!r} must be boolean or integer, got {flags.dtype}")
+    if flags.dims == data.dims:
+        return flags.values
+    if flags.dims == data.dims[:2]:
+        return np.broadcast_to(flags.values[..., None, None], data.shape)
+    raise ValueError(f"Flag column {flags.name!r} has dimensions {flags.dims}; expected {data.dims} or {data.dims[:2]}")
 
 
 def wrapped_angle_diff(a, b):

@@ -24,7 +24,7 @@ from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
 from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
-from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
+from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
@@ -38,7 +38,15 @@ from pfb_imaging.utils.hci_common import (
 from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
-from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
+from pfb_imaging.utils.msv4 import (
+    VisibilityColumns,
+    get_engine,
+    ignore_xarray_ms_warnings,
+    imaging_basis,
+    parse_data_column,
+    resolve_ms_column,
+    select_vis_nodes,
+)
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
 from pfb_imaging.utils.weighting import UVSelection
@@ -81,6 +89,7 @@ class PlannedNode:
     antenna_names: tuple[str, ...]  # antenna_xds order, as the workers index gains
     times_unix: np.ndarray  # the node's time coordinate
     freqs: np.ndarray  # Hz, the selected channels: the union of the node's image regions
+    ncorr: int
     data_vars: frozenset[str]  # the node's data variables
     beam_band: str | None
     data_group: dict  # the node's entry for the requested data group, e.g. {"correlated_data": ...}
@@ -146,6 +155,7 @@ def _scan_tree(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
+    visibility_columns: VisibilityColumns | None = None,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -163,6 +173,10 @@ def _scan_tree(
         chronological=True,
     ):
         node = dt[sel.path]
+        group = node.ds.attrs["data_groups"][data_group]
+        imaging_basis(sel.corr_types)
+        if visibility_columns is not None:
+            visibility_columns.validate(node.ds, group)
         ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
         tmjd = to_mjd_time(ds.time.values)
         freqs = sel.freq
@@ -183,9 +197,10 @@ def _scan_tree(
             tuple(map(str, node["antenna_xds"].antenna_name.values)),
             ds.time.values,
             freqs,
+            len(sel.corr_types),
             frozenset(node.ds.data_vars),
             detect_beam_band(node) if auto_beam else None,
-            dict(node.ds.attrs["data_groups"][data_group]),
+            dict(group),
         )
         ipi = tmjd.size if integrations_per_image in _WHOLE else integrations_per_image
         cpi = freqs.size if channels_per_image in _WHOLE else min(channels_per_image, freqs.size)
@@ -282,6 +297,7 @@ def plan_images(
     freq_max: float = np.inf,
     auto_beam: bool = False,
     quack: int = 0,
+    visibility_columns: VisibilityColumns | None = None,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -299,6 +315,7 @@ def plan_images(
         freq_max: Upper frequency bound in Hz, inclusive.
         auto_beam: Identify the receiver on each full spectral window and attach it to every work item.
         quack: Timestamps to discard at each scan edge before forming image regions.
+        visibility_columns: Input columns whose visibility dimensions must match the Stokes kernels.
 
     Returns:
         The HciPlan.
@@ -320,6 +337,7 @@ def plan_images(
         freq_max=freq_max,
         auto_beam=auto_beam,
         quack=quack,
+        visibility_columns=visibility_columns,
     )
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
@@ -514,13 +532,12 @@ def hci(
         msnames += matches
     ms = msnames
     opts_dict["ms"] = ms
+    gain_revisions = None
     if gain_table is not None:
-        # gains.qc/NET or gains.qc::NET; an unmatched pattern is kept so the count
-        # check below reports first and open_term then names the missing term
-        gainnames = []
-        for gt in map(str, gain_table):
-            gainnames += glob_uris(term_path(gt)) or [term_path(gt)]
-        gain_table = [g.removeprefix("file://") for g in gainnames]
+        try:
+            gain_table, gain_revisions = resolve_gain_terms(gain_table, len(ms))
+        except (ValueError, FileNotFoundError) as e:
+            log.error_and_raise(str(e), type(e))
         opts_dict["gain_table"] = gain_table
 
     log.log_options_dict(opts_dict, title="HCI options")
@@ -545,11 +562,6 @@ def hci(
             "--sigma-column is not supported by hci: xarray-ms does not expose SIGMA. Use --weight-column",
             NotImplementedError,
         )
-    if gain_table is not None:
-        if len(gain_table) != len(ms):
-            log.error_and_raise(f"Need one gain table per MS: got {len(gain_table)} for {len(ms)} MSs", ValueError)
-        for g in gain_table:
-            open_term(g)  # fail now, not in a worker
     try:
         beam_band = hci_beam_band(beam_model)
     except ValueError as e:
@@ -567,6 +579,12 @@ def hci(
         freq_min = -np.inf
         freq_max = np.inf
 
+    dc1, dc2, operator = parse_data_column(data_column)
+    if gain_table is not None and operator is not None:
+        log.warning(gain_arithmetic_warning(dc1, dc2, operator))
+    if dirty and operator != "-" and model_column is None:
+        log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
+    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
     try:
@@ -584,6 +602,7 @@ def hci(
             freq_min=freq_min,
             freq_max=freq_max,
             auto_beam=beam_band == "AUTO",
+            visibility_columns=visibility_columns,
             quack=quack,
         )
     except ValueError as e:
@@ -591,31 +610,10 @@ def hci(
         log.error_and_raise(str(e), ValueError)
     phases.lap("Plan")
 
-    # crude column arithmetic
-    dc = data_column.replace(" ", "")
-    if "+" in dc:
-        dc1, dc2 = dc.split("+")
-        operator = "+"
-    elif "-" in dc:
-        dc1, dc2 = dc.split("-")
-        operator = "-"
-    else:
-        dc1 = dc
-        dc2 = None
-        operator = None
-    if dirty and operator != "-" and model_column is None:
-        log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
-
     # MSv2 column names -> the data group's MSv4 variables
-    grp = plan.nodes[(plan.items[0].ms_index, plan.items[0].node_path)].data_group
-    col_map = {"DATA": grp["correlated_data"], "WEIGHT_SPECTRUM": grp["weight"], "FLAG": grp["flag"]}
-
-    def resolve(name: str | None) -> str | None:
-        return None if name is None else col_map.get(name, name)
-
     wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
-        missing = [n for n in wanted if n is not None and resolve(n) not in pn.data_vars]
+        missing = [n for n in wanted if n is not None and resolve_ms_column(n, pn.data_group) not in pn.data_vars]
         if missing:
             log.error_and_raise(
                 f"{missing} not found in data group {data_group!r} of {ms[ims]} node {path}; "
@@ -628,19 +626,22 @@ def hci(
         missing_ants = {}
         for (ims, path), pn in plan.nodes.items():
             try:
-                missing = check_node_grid(
+                grid = node_gain_grid(
                     gain_table[ims],
                     pn.scan_name,
                     pn.times_unix,
                     pn.freqs,
                     field_name=pn.field_name,
                     antenna_names=pn.antenna_names,
+                    wgt_mode=wgt_mode,
+                    ncorr=pn.ncorr,
+                    revision=gain_revisions[ims],
                 )
             except ValueError as e:
                 log.error_and_raise(
                     f"Gain term {gain_table[ims]} does not apply to {ms[ims]} node {path}: {e}", ValueError
                 )
-            missing_ants.setdefault(ims, set()).update(missing)
+            missing_ants.setdefault(ims, set()).update(grid.missing)
         for ims, missing in missing_ants.items():
             if missing:
                 log.warning(f"Antennas {sorted(missing)} are not in {gain_table[ims]}; their data will be flagged")
@@ -787,15 +788,15 @@ def hci(
         write_transient_spectra(inject_transients, plan.all_times, plan.all_freqs)
 
     cfg = HciConfig(
-        dc1=resolve(dc1),
-        dc2=resolve(dc2),
+        dc1=dc1,
+        dc2=dc2,
         operator=operator,
-        model_column=resolve(model_column),
+        model_column=model_column,
+        weight_column=weight_column,
         dirty=dirty,
         weight_grid_out=weight_grid_out,
-        weight_column=resolve(weight_column),
         sigma_column=sigma_column,
-        flag_column=resolve(flag_column),
+        flag_column=flag_column,
         product=product,
         precision=precision,
         nx=nx,
@@ -849,7 +850,9 @@ def hci(
         )
         actors.append(writer)
         workers = [
-            ray.remote(num_cpus=1e-2)(HciWorkerImpl).remote(ms, cfg, nx_psf, ny_psf, data_group, gain_table, beam_ref)
+            ray.remote(num_cpus=1e-2)(HciWorkerImpl).remote(
+                ms, cfg, nx_psf, ny_psf, data_group, gain_table, beam_ref, gain_revisions=gain_revisions
+            )
             for _ in range(nworkers)
         ]
         actors += workers

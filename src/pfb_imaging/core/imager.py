@@ -37,6 +37,7 @@ from pfb_imaging.utils.beam import (
 )
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs, stokes_axis_warning
+from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -58,9 +59,14 @@ from pfb_imaging.utils.misc import (
     to_mjd_time,
 )
 from pfb_imaging.utils.msv4 import (
+    VisibilityColumns,
+    baseline_dimension,
     get_engine,
     ignore_xarray_ms_warnings,
+    imaging_basis,
     load_detached,
+    parse_data_column,
+    resolve_ms_column,
     select_vis_nodes,
     wrapped_angle_diff,
 )
@@ -839,6 +845,8 @@ def scan_ms(
     quack: int = 0,
     phase_dir,
     channels_per_image,
+    columns=("FLAG",),
+    visibility_columns: VisibilityColumns | None = None,
 ):
     """Read what set-up needs from the MSs: the extent of the data and the bands.
 
@@ -850,15 +858,14 @@ def scan_ms(
         JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
         ``min_chan_width``, ``band_centres``, ``field_centres``, ``radec_new``,
         ``times``); ``selected`` caches each node for the pass-1 dispatch;
-        ``all_freqs`` every selected channel (the wizards' frequency check);
-        ``vis_col``/``wgt_col`` the data group's column names.
+        ``all_freqs`` every selected channel (the wizards' frequency check). The last two entries
+        name the first group's data and weight columns.
     """
     all_freqs = []
     all_chan_widths = []
     max_blength = 0.0
     # 3D: bounds |uv| after any rephasing, which max_blength (uv only) does not
     max_uvw = 0.0
-    vis_col = wgt_col = None
     selected = []  # cached (ims, node, freqs_node, times_node, chan0, field_radec) for the dispatch loop
     for ims, ms_name in enumerate(ms):
         dt_kwargs = get_engine(ms_name, partition_columns)
@@ -886,12 +893,17 @@ def scan_ms(
             chronological=True,
         ):
             node = dt[sel.path]
+            group = node.ds.attrs["data_groups"][data_group]
+            for name in columns:
+                if name is not None and (column := resolve_ms_column(name, group)) not in node.ds.data_vars:
+                    raise ValueError(
+                        f"Column {column!r} missing from {ms_name} node {node.path}; have {sorted(node.ds.data_vars)}"
+                    )
+            imaging_basis(sel.corr_types)
+            if visibility_columns is not None:
+                visibility_columns.validate(node.ds, group)
             if quack or sel.time_order is not None:
                 node = node.isel(time=sel.time_index())
-            if vis_col is None:
-                vis_col = node.ds.attrs["data_groups"][data_group]["correlated_data"]
-            if wgt_col is None:
-                wgt_col = node.ds.attrs["data_groups"][data_group]["weight"]
             # chan0 indexes the *unsliced* node, which is also what the dispatch
             # loop applies its isel to
             ds = node.ds.isel(frequency=slice(sel.chan0, sel.chan0 + sel.nchan))
@@ -957,7 +969,8 @@ def scan_ms(
         "radec_new": None if radec_new is None else [float(v) for v in radec_new],
         "times": [float(times.min()), float(times.mean()), float(times.max())],
     }
-    return derived, selected, all_freqs, vis_col, wgt_col
+    group = selected[0][1].ds.attrs["data_groups"][data_group]
+    return derived, selected, all_freqs, group["correlated_data"], group["weight"]
 
 
 def settled_free_resources(timeout: float = 10.0, poll: float = 0.1) -> dict:
@@ -1376,6 +1389,7 @@ def imager(
     uv_min: float | None = None,
     uv_max: float | None = None,
     uv_taper: float | None = None,
+    model_column: str | None = None,
 ):
     """
     Initialise Stokes data products for imaging
@@ -1488,19 +1502,13 @@ def imager(
             ValueError,
         )
 
+    revisions = None
     if gain_table is not None:
-        # The MSv4 imager never carried the MSv2 path's gain application across:
-        # the option was validated, globbed and logged, and then dropped, so a
-        # calibrated-imaging run produced uncalibrated images silently (#333).
-        # Refuse until the gains are threaded into `stokes_vis` -- `pfb hci`
-        # does apply them, and is the MSv2-era path that still works.
-        log.error_and_raise(
-            "--gain-table is not implemented for pfb imager: the MSv4 path does not apply "
-            "gains, and accepting the option would produce uncalibrated images with no "
-            "warning (issue #333). Image a corrected-data column instead, or use pfb hci, "
-            "which does apply gains.",
-            NotImplementedError,
-        )
+        try:
+            gain_table, revisions = resolve_gain_terms(gain_table, len(ms))
+        except (ValueError, FileNotFoundError) as e:
+            log.error_and_raise(str(e), type(e))
+        opts_dict["gain_table"] = gain_table
 
     if l2_reweight_dof is not None:
         if transfer_model_from is None:
@@ -1591,6 +1599,15 @@ def imager(
     # Everything pass 1's output depends on (#354). A scratch whose record
     # matches is reused and pass 1 is skipped; the image grid enters through
     # the counts grid, compared below once the record's data extent is known.
+    dc1, dc2, operator = parse_data_column(data_column)
+    if gain_table is not None and operator is not None:
+        log.warning(gain_arithmetic_warning(dc1, dc2, operator))
+    if model_column is not None and transfer_model_from is not None:
+        log.warning(
+            f"--model-column {model_column} is subtracted in pass 1 and --transfer-model-from subtracts its model "
+            "again in pass 2: make sure the two models are disjoint, or the residual is subtracted twice."
+        )
+    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
     inputs = pass1_inputs(
         ms=ms,
         uv_min=uv_min,
@@ -1604,6 +1621,10 @@ def imager(
         # parsed, so "1.4e9:" and "1400000000:" agree; None for an open end
         freq_range=[None if np.isinf(f) else float(f) for f in (freq_min, freq_max)],
         data_column=data_column,
+        flag_column=flag_column,
+        model_column=model_column,
+        gain_table=gain_table,
+        gain_revisions=revisions,
         data_group=data_group,
         partition_columns=partition_columns,
         weight_column=weight_column,
@@ -1674,33 +1695,13 @@ def imager(
                 f"Run with --rebuild-scratch to run pass 1 again, or change the options back.",
                 RuntimeError,
             )
-    # crude column arithmetic
-    dc = data_column.replace(" ", "")
-    if "+" in dc:
-        dc1, dc2 = dc.split("+")
-        operator = "+"
-    elif "-" in dc:
-        dc1, dc2 = dc.split("-")
-        operator = "-"
-    else:
-        dc1 = dc
-        dc2 = None
-        operator = None
-
-    # The "DATA" sentinel resolves to the data group's correlated_data variable
-    # (e.g. "VISIBILITY" for the base group) via the data_groups mechanism rather
-    # than a hardcoded name; resolved from the first visibility node below.
-    # (sjperkins, PR #252 review.)
-    vis_col = None
-    # same for the weight column: "WEIGHT_SPECTRUM" is exposed as "WEIGHT" in the datatree
-    wgt_col = None
 
     # ---- the MS metadata, or a reused scratch's record of it ----
     if reuse:
         derived = record["derived"]
         selected = all_freqs = None
     else:
-        derived, selected, all_freqs, vis_col, wgt_col = scan_ms(
+        derived, selected, all_freqs, _, _ = scan_ms(
             ms,
             partition_columns=partition_columns,
             data_group=data_group,
@@ -1709,19 +1710,30 @@ def imager(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            columns=(dc1, dc2, model_column, flag_column, sigma_column or weight_column),
+            visibility_columns=visibility_columns,
             quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
         )
-        # map the "DATA" sentinel to the data group's correlated_data variable
-        if dc1 == "DATA":
-            dc1 = vis_col
-        if dc2 == "DATA":
-            dc2 = vis_col
-        # map the "WEIGHT_SPECTRUM" sentinel to the data group's weight variable
-        if weight_column is not None and weight_column == "WEIGHT_SPECTRUM":
-            weight_column = wgt_col
+    gain_grids = []
+    if gain_table is not None and not reuse:
+        for ims, node, freqs_node, times_node, _chan0, _radec in selected:
+            grid = node_gain_grid(
+                gain_table[ims],
+                str(np.unique(node.ds.scan_name.values).item()),
+                times_node,
+                freqs_node,
+                str(np.unique(node.ds.field_name.values).item()),
+                node["antenna_xds"].antenna_name.values,
+                ncorr=node.ds.sizes["polarization"],
+                wgt_mode=wgt_mode,
+                revision=revisions[ims],
+            )
+            if grid.missing:
+                log.warning(f"Antennas {list(grid.missing)} missing from {gain_table[ims]} on {node.path} are flagged")
+            gain_grids.append(grid)
     max_blength = float(derived["max_blength"])
     max_uvw = float(derived["max_uvw"])
     max_freq = float(derived["max_freq"])
@@ -2003,9 +2015,19 @@ def imager(
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
-        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks, node_band, time_ids in zip(
-            selected, node_masks_list, node_bands, node_time_ids
-        ):
+        for node_index, (
+            (ims, node, freqs_node, times_node, chan0, _field_radec),
+            node_masks,
+            node_band,
+            time_ids,
+        ) in enumerate(zip(selected, node_masks_list, node_bands, node_time_ids, strict=True)):
+            group = node.ds.attrs["data_groups"][data_group]
+            baseline_dim = baseline_dimension(node.ds)
+            vis1 = resolve_ms_column(dc1, group)
+            vis2 = resolve_ms_column(dc2, group)
+            model_var = resolve_ms_column(model_column, group)
+            flags = resolve_ms_column(flag_column, group)
+            weights = resolve_ms_column(weight_column, group)
             nchan_node = freqs_node.size
             ntimes_node = times_node.size
             if integrations_per_image in (0, None, -1):
@@ -2037,23 +2059,40 @@ def imager(
                     parents.add(f"band{bandid:04d}_time{timeid:04d}")
 
                     for bg, bl_idx in node_masks.items():
-                        subdt_bg = subdt if bl_idx is None else subdt.isel(baseline_id=bl_idx)
+                        subdt_bg = subdt if bl_idx is None else subdt.isel({baseline_dim: bl_idx})
                         # lazy: nbytes comes from shapes and dtypes, nothing is read
-                        p1_vars = needed_variables(subdt_bg.ds, dc1, dc2, sigma_column, weight_column)
+                        p1_vars = needed_variables(subdt_bg.ds, vis1, vis2, sigma_column, weights, flags, model_var)
                         sizes = subdt_bg.ds.sizes
+                        gain_cells = 0
+                        if gain_table is not None:
+                            grid = gain_grids[node_index]
+                            gain_cells = (
+                                min(sizes["time"], grid.ntime) * min(sizes["frequency"], grid.nfreq) * grid.nant
+                            )
+                        loaded_bytes = int(subdt_bg.ds[p1_vars].nbytes)
+                        uncertainty = sigma_column or weights
+                        if uncertainty is not None:
+                            source = subdt_bg.ds.variables[uncertainty]
+                            if source.ndim < 4:
+                                # The Stokes kernel consumes a contiguous weight spectrum even for row weights.
+                                loaded_bytes += (subdt_bg.ds.variables[vis1].size - source.size) * source.dtype.itemsize
                         p1_bytes = pass1_task_bytes(
-                            int(subdt_bg.ds[p1_vars].nbytes),
+                            loaded_bytes,
                             counts_nx * counts_ny,
                             accum_itemsize,
                             ncorr=ncorr_out,
-                            nvis=sizes["time"] * sizes["baseline_id"] * sizes["frequency"],
+                            gain_cells=gain_cells,
+                            nvis=sizes["time"] * sizes[baseline_dim] * sizes["frequency"],
                             itemsize=itemsize,
                         )
                         p1_tasks.append(
                             (
                                 dict(
-                                    dc1=dc1,
-                                    dc2=dc2,
+                                    dc1=vis1,
+                                    dc2=vis2,
+                                    model_column=model_var,
+                                    gain_spec=gain_table[ims] if gain_table is not None else None,
+                                    gain_revision=revisions[ims] if revisions is not None else None,
                                     operator=operator,
                                     node_dt=subdt_bg,
                                     scratch_store=scratch_url,
@@ -2063,7 +2102,8 @@ def imager(
                                     freq_nominal=band_centres[bandid],
                                     precision=precision,
                                     sigma_column=sigma_column,
-                                    weight_column=weight_column,
+                                    weight_column=weights,
+                                    flag_column=flags,
                                     product=product,
                                     uv_selection=uv_selection,
                                     chan_average=chan_average,
