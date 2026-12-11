@@ -24,7 +24,7 @@ from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
 from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
-from pfb_imaging.utils.gains import gain_terms, node_gain_grid
+from pfb_imaging.utils.gains import gain_revision, gain_terms, node_gain_grid
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
@@ -532,8 +532,15 @@ def hci(
         msnames += matches
     ms = msnames
     opts_dict["ms"] = ms
+    gain_revisions = None
     if gain_table is not None:
-        gain_table = gain_terms(gain_table, len(ms))
+        try:
+            gain_table = gain_terms(gain_table, len(ms))
+            # keys the gain caches so an in-place rewrite is never served stale
+            # by a process (or a reused Ray worker) that opened it before
+            gain_revisions = [gain_revision(spec) for spec in gain_table]
+        except (ValueError, FileNotFoundError) as e:
+            log.error_and_raise(str(e), type(e))
         opts_dict["gain_table"] = gain_table
 
     log.log_options_dict(opts_dict, title="HCI options")
@@ -576,6 +583,11 @@ def hci(
         freq_max = np.inf
 
     dc1, dc2, operator = parse_data_column(data_column)
+    if gain_table is not None and operator is not None:
+        log.warning(
+            f"--data-column {data_column} combines {dc2} in the observed frame, before gain correction: "
+            f"{dc2} is not corrupted by the gains. For an uncorrupted model prediction use --model-column {dc2}."
+        )
     if dirty and operator != "-" and model_column is None:
         log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
     visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
@@ -629,6 +641,7 @@ def hci(
                     antenna_names=pn.antenna_names,
                     wgt_mode=wgt_mode,
                     ncorr=pn.ncorr,
+                    revision=gain_revisions[ims],
                 )
             except ValueError as e:
                 log.error_and_raise(
@@ -843,7 +856,9 @@ def hci(
         )
         actors.append(writer)
         workers = [
-            ray.remote(num_cpus=1e-2)(HciWorkerImpl).remote(ms, cfg, nx_psf, ny_psf, data_group, gain_table, beam_ref)
+            ray.remote(num_cpus=1e-2)(HciWorkerImpl).remote(
+                ms, cfg, nx_psf, ny_psf, data_group, gain_table, beam_ref, gain_revisions=gain_revisions
+            )
             for _ in range(nworkers)
         ]
         actors += workers
