@@ -4,13 +4,14 @@ from pathlib import Path
 import numpy as np
 import ray
 import xarray as xr
+import zarr
 from astropy.io import fits
 from astropy.time import Time
 from astropy.wcs import WCS
 
 from pfb_imaging import pfb_version
-from pfb_imaging.utils.hci_xradio import NATIVE_DIMS
-from pfb_imaging.utils.misc import to_unix_time
+from pfb_imaging.utils.hci_xradio import NATIVE_DIMS, HciArray
+from pfb_imaging.utils.misc import fitcleanbeam, to_unix_time
 
 # FITS axis keywords that must be removed/renumbered when changing dimensionality
 FITS_AXIS_KEYWORDS = ("CTYPE", "CRVAL", "CRPIX", "CDELT", "CUNIT", "NAXIS")
@@ -36,19 +37,47 @@ def image_header(wcs, fits_shape, unit):
     return hdr
 
 
-def _stokes_spacing(stokes):
-    codes = [STOKES_FITS_INDEX[s] for s in stokes]
-    step = codes[1] - codes[0] if len(codes) > 1 else 1
-    if any(code != codes[0] + i * step for i, code in enumerate(codes)):
-        return codes[0], None
-    return codes[0], step
+# Comment of the POLAXIS card, which names each plane when the STOKES axis cannot
+POLAXIS_COMMENT = "Stokes of each plane; the STOKES axis is not linear"
 
 
 def fits_stokes_axis(stokes):
-    first, step = _stokes_spacing(stokes)
-    if step is None:
-        raise ValueError(f"Stokes {','.join(stokes)} cannot be represented on a linear FITS axis")
-    return first, step
+    """CRVAL and CDELT of the FITS STOKES axis for planes stored in IQUV order.
+
+    A FITS STOKES axis is linear, so it labels a selection only when the
+    selection's codes are evenly spaced. IV is (CDELT 3). IQV and IUV are not:
+    they keep their planes, unpadded, and fall back to CDELT 1 from the first
+    plane, which mislabels the later planes. Callers then record the true
+    labels in the POLAXIS card.
+
+    Args:
+        stokes: Ordered Stokes labels of the image planes, e.g. ``["I", "V"]``.
+
+    Returns:
+        ``(crval, cdelt, exact)``; ``exact`` is False when the axis mislabels planes.
+    """
+    codes = [STOKES_FITS_INDEX[s] for s in stokes]
+    step = codes[1] - codes[0] if len(codes) > 1 else 1
+    exact = all(code == codes[0] + i * step for i, code in enumerate(codes))
+    return codes[0], step if exact else 1, exact
+
+
+def stokes_axis_warning(stokes):
+    """Warning for a selection the FITS STOKES axis mislabels, or None.
+
+    Args:
+        stokes: Ordered Stokes labels of the image planes.
+    """
+    crval, cdelt, exact = fits_stokes_axis(stokes)
+    if exact:
+        return None
+    labels = "IQUV"
+    shown = [labels[crval - 1 + i * cdelt] for i in range(len(stokes))]
+    return (
+        f"Stokes {','.join(stokes)} are not evenly spaced, so a FITS STOKES axis cannot label them. "
+        f"FITS viewers will show the planes as {','.join(shown)}. The planes are written in IQUV order "
+        "and the POLAXIS card and the stored coordinates carry the true labels."
+    )
 
 
 def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs_label):
@@ -70,16 +99,13 @@ def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs
     w.wcs.crval = [ra, dec, out_times[0], out_freqs[0], 1]
     w.wcs.crpix = [1 + nx // 2, 1 + ny // 2, 1, 1, 1]
     w.wcs.equinox = 2000.0
-    # Zarr carries explicit polarization labels even when no linear FITS axis
-    # can represent the selection. In that case identify this axis as an index.
-    first, step = _stokes_spacing(stokes)
-    if step is None:
-        w.wcs.ctype[4] = "POLINDEX"
-    else:
-        w.wcs.crval[4] = first
-        w.wcs.cdelt[4] = step
+    first, step, exact = fits_stokes_axis(stokes)
+    w.wcs.crval[4] = first
+    w.wcs.cdelt[4] = step
 
     hdr = image_header(w, (nx, ny, out_times.size, out_freqs.size, len(stokes)), "Jy/beam")
+    if not exact:
+        hdr["POLAXIS"] = (",".join(stokes), POLAXIS_COMMENT)
     hdr["TIMESCAL"] = delta_time
     if obs_label is not None:
         hdr["OBSLABEL"] = obs_label
@@ -87,21 +113,31 @@ def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs
     return hdr
 
 
-def hci_uv_header(base: fits.Header, nx: int, ny: int, cell_rad: float) -> dict:
-    """Give a padded HCI weight grid linear Fourier axes centred on its uv bins."""
+def hci_uv_header(base: fits.Header, u: np.ndarray, v: np.ndarray) -> dict:
+    """Header of a padded HCI weight grid: linear UU and VV axes through its cell centres.
+
+    Args:
+        base: Five-axis HCI reference header.
+        u: Cell centres along the grid's first FITS axis, in wavelengths (linear).
+        v: Cell centres along its second FITS axis, in wavelengths (linear).
+
+    Returns:
+        The header as a dict, with zero frequency at the reference pixel of each axis.
+    """
     header = dict(base)
     for key in ("RADESYS", "EQUINOX", "LONPOLE", "LATPOLE"):
         header.pop(key, None)
     header.update(BTYPE="Briggs weight factor", BUNIT="1")
-    for axis, name, size in ((1, "UU", nx), (2, "VV", ny)):
+    for axis, name, centres in ((1, "UU", u), (2, "VV", v)):
+        delta = float(centres[1] - centres[0])
         header.update(
             {
                 f"CTYPE{axis}": name,
-                f"NAXIS{axis}": size,
+                f"NAXIS{axis}": centres.size,
                 f"CUNIT{axis}": "",
                 f"CRVAL{axis}": 0.0,
-                f"CRPIX{axis}": size // 2 + 0.5,
-                f"CDELT{axis}": 1.0 / (size * cell_rad),
+                f"CRPIX{axis}": 1.0 - float(centres[0]) / delta,
+                f"CDELT{axis}": delta,
             }
         )
     return header
@@ -161,7 +197,7 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
         new_axis_kws[f"NAXIS{i}"] = size
 
     # find which new axis is STOKES and set it explicitly
-    stokes_value, stokes_delta = fits_stokes_axis(stokes_params)
+    stokes_value, stokes_delta, exact = fits_stokes_axis(stokes_params)
     stokes_ax = ndim  # STOKES is always the last (slowest) FITS axis
     new_axis_kws[f"CTYPE{stokes_ax}"] = "STOKES"
     new_axis_kws[f"CRPIX{stokes_ax}"] = 1
@@ -186,8 +222,156 @@ def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
 
     # set WCSAXES at the end
     ordered["WCSAXES"] = ndim
+    # a POLAXIS card stored with the 5-axis header is replaced by this selection's
+    ordered.pop("POLAXIS", None)
+    if not exact:
+        ordered["POLAXIS"] = ",".join(stokes_params)
 
-    return fits.Header(ordered)
+    hdr = fits.Header(ordered)
+    if "POLAXIS" in hdr:
+        hdr.comments["POLAXIS"] = POLAXIS_COMMENT
+    return hdr
+
+
+def hci_beams_table(bmaj, bmin, bpa, axis_name):
+    """BEAMS table for an HCI FITS export, one beam per plane.
+
+    The layout follows CASA's multi-beam table: rows run over CHAN, then POL,
+    and both are 0-based plane indices. In HCI exports CHAN indexes FITS axis 3,
+    which is INTEGRATION in a per-band time cube and FREQ in ``cube_mean``.
+
+    Args:
+        bmaj: ``(nchan, npol)`` FWHM major axes in degrees.
+        bmin: ``(nchan, npol)`` FWHM minor axes in degrees.
+        bpa: ``(nchan, npol)`` position angles in degrees.
+        axis_name: CTYPE of FITS axis 3, recorded in the table header.
+
+    Returns:
+        An astropy ``BinTableHDU`` named BEAMS. A plane without a beam (a
+        zero-weight image fits to NaN) gets the null beam 0, 0, 0.
+    """
+    bmaj, bmin, bpa = (np.asarray(a, dtype=np.float64) for a in (bmaj, bmin, bpa))
+    null = ~(np.isfinite(bmaj) & np.isfinite(bmin) & np.isfinite(bpa))
+    bmaj, bmin, bpa = (np.where(null, 0.0, a) for a in (bmaj, bmin, bpa))
+    nchan, npol = bmaj.shape
+    chan, pol = np.meshgrid(np.arange(nchan), np.arange(npol), indexing="ij")
+    cols = fits.ColDefs(
+        [
+            fits.Column(name="BMAJ", format="1E", array=bmaj.ravel(), unit="deg"),
+            fits.Column(name="BMIN", format="1E", array=bmin.ravel(), unit="deg"),
+            fits.Column(name="BPA", format="1E", array=bpa.ravel(), unit="deg"),
+            fits.Column(name="CHAN", format="1J", array=chan.ravel()),
+            fits.Column(name="POL", format="1J", array=pol.ravel()),
+        ]
+    )
+    hdu = fits.BinTableHDU.from_columns(cols, name="BEAMS")
+    hdu.header["EXTVER"] = 1
+    hdu.header["NCHAN"] = nchan
+    hdu.header["NPOL"] = npol
+    hdu.header["COMMENT"] = f"CHAN indexes FITS axis 3 ({axis_name}); POL indexes the STOKES planes"
+    return hdu
+
+
+def _image_beams(cds, f):
+    """Per-image beams of band ``f`` as ``(ntime, nstokes)`` arrays in degrees."""
+    return [cds[v].isel(FREQ=f).values.T for v in ("psf_maj", "psf_min", "psf_pa")]
+
+
+def _fit_mean_psf(psf: HciArray, stokes: int, band: int, weight: np.ndarray, cell_deg: float) -> np.ndarray:
+    """Fit one Stokes/band mean PSF, reading each contributing native chunk once.
+
+    Args:
+        psf: Stored PSF array in (Stokes, band, time, Y, X) order.
+        stokes: Stokes plane index.
+        band: Frequency band index.
+        weight: Per-integration weights, with excluded integrations set to zero.
+        cell_deg: Pixel size in degrees.
+
+    Returns:
+        Major and minor FWHM in degrees and position angle in radians, all NaN for an empty plane.
+    """
+    total = weight.sum()
+    if total == 0:
+        return np.full(3, np.nan)
+
+    ntime, ny, nx = psf.shape[-3:]
+    nt_chunk, ny_chunk, nx_chunk = psf.chunks[-3:]
+    mean = np.zeros((ny, nx), dtype=np.float64)
+    for t in range(0, ntime, nt_chunk):
+        times = slice(t, min(t + nt_chunk, ntime))
+        w = weight[times]
+        use = w > 0
+        if not use.any():
+            continue
+        if not use.all():
+            # Unreceived images can contain NaN fill. Select contributing times before multiplying.
+            times = t + np.flatnonzero(use)
+            w = w[use]
+        for y in range(0, ny, ny_chunk):
+            ys = slice(y, y + ny_chunk)
+            for x in range(0, nx, nx_chunk):
+                xs = slice(x, x + nx_chunk)
+                mean[ys, xs] += np.einsum("t,tyx->yx", w, psf.read((stokes, band, times, ys, xs)))
+    mean /= total
+    return fitcleanbeam(mean[None], level=0.5, pixsize=cell_deg, yx_order=True)[0]
+
+
+def _mean_beams(cds: xr.Dataset, store: str, cell_deg: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Beams of ``cube_mean`` as ``(nband, nstokes)`` arrays in degrees.
+
+    ``cube_mean`` is the weight-averaged cube over the unflagged images, so its
+    PSF is the same average of their PSFs. With stored PSFs, fit that PSF
+    exactly as each image's PSF is fitted. Without them, use the same weighted
+    average of the per-image beam parameters (see :func:`_mean_beam_params`).
+
+    Args:
+        cds: Open HCI cube dataset with per-integration flags and weights.
+        store: Zarr store backing the dataset.
+        cell_deg: Pixel size in degrees.
+
+    Returns:
+        Major FWHM, minor FWHM, and position angle in degrees, each shaped (band, Stokes).
+    """
+    weight = cds.weight.values.astype(np.float64)  # (STOKES, FREQ, TIME)
+    weight[np.asarray(cds.flag.values, dtype=bool) | ~(weight > 0)] = 0
+    if "psf" not in cds:
+        return _mean_beam_params(cds, weight)
+    root = zarr.open_group(store, mode="r")
+    psf = HciArray(root["psf"], root.attrs.get("type") == "image_dataset")
+    pars = np.empty((*weight.shape[:2], 3))
+    for s, b in np.ndindex(weight.shape[:2]):
+        pars[s, b] = _fit_mean_psf(psf, s, b, weight[s, b], cell_deg)
+    return pars[..., 0].T, pars[..., 1].T, np.rad2deg(pars[..., 2]).T
+
+
+def _mean_beam_params(cds, weight):
+    """Weighted mean of the per-image beams, as ``(nband, nstokes)`` arrays in degrees.
+
+    The fallback for a cube that stores no PSFs. It approximates the fit to the
+    mean PSF, which is wider when the PSF rotates across the track. The position
+    angle is an axial mean (of 2 * BPA) in fitcleanbeam's [0, 180) deg range, so
+    10 and 170 deg average to 0, not 90. Images without a beam (NaN) carry no weight.
+
+    Args:
+        cds: HCI dataset with ``psf_maj``, ``psf_min`` and ``psf_pa`` in degrees.
+        weight: ``(STOKES, FREQ, TIME)`` image weights, zero for flagged images.
+    """
+    bmaj, bmin, bpa = (cds[v].values.astype(np.float64) for v in ("psf_maj", "psf_min", "psf_pa"))
+    w = np.where(np.isfinite(bmaj) & np.isfinite(bmin) & np.isfinite(bpa), weight, 0.0)
+    wsum = w.sum(axis=2)
+
+    def wmean(x):
+        num = np.multiply(w, x, out=np.zeros_like(w), where=w > 0).sum(axis=2)
+        return np.divide(num, wsum, out=np.full_like(wsum, np.nan), where=wsum > 0)
+
+    two_pa = np.deg2rad(2 * bpa)
+    pa = np.mod(0.5 * np.rad2deg(np.arctan2(wmean(np.sin(two_pa)), wmean(np.cos(two_pa)))), 180.0)
+    return wmean(bmaj).T, wmean(bmin).T, pa.T
+
+
+def _append_hdu(filename, hdu):
+    with fits.open(filename, mode="append") as hdul:
+        hdul.append(hdu)
 
 
 def _hci_fits_view(ds: xr.Dataset) -> tuple[xr.Dataset, dict]:
@@ -217,7 +401,9 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
 
     Args:
         store: Output zarr store.
-        fits_vars: Names of the cube variables to export.
+        fits_vars: Variables to export (``cube``, ``dirty``, ``psf``, ``psf2``, ``beam_weight``,
+            ``weight_grid``, ``cube_mean``). ``cube``, ``dirty``, ``psf`` and ``cube_mean`` carry a
+            BEAMS table (see :func:`hci_beams_table`).
         fits_output_folder: Destination directory (must exist).
         images_per_chunk: TIME read granularity.
         log: Logger.
@@ -225,6 +411,8 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
     # reopen with chunking aligned to zarr layout for efficient streaming
     cds, base_hdr = _hci_fits_view(xr.open_zarr(store, chunks={}))
     stokes_params = list(cds.coords["STOKES"].values)
+    cell_deg = abs(float(base_hdr["CDELT2"]))
+    has_beams = all(v in cds for v in ("psf_maj", "psf_min", "psf_pa"))
     for var in fits_vars:
         match var:
             case "cube" | "dirty" | "psf" | "beam_weight" | "weight_grid":
@@ -240,8 +428,13 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                 # drop FITS axis 4 (FREQ) from the 5-axis header
                 band_shape = (n_stokes, n_time, ny, nx)
                 var_hdr = dict(cds[var].attrs.get("fits_header", base_hdr))
+                # the per-image beam belongs to the images that share the PSF, not to the beam
+                # pattern or the uv weight grid
+                beams = has_beams and var in ("cube", "dirty", "psf")
                 for f in range(n_freqs):
                     band_hdr = make_fits_header(var_hdr, band_shape, stokes_params, drop_axes={4})
+                    if beams:
+                        band_hdr["CASAMBM"] = (True, "per-plane beams in the BEAMS table")
 
                     filename = fits_output_folder / f"{var}.band{f:04d}.fits"
                     if Path(filename).exists():
@@ -252,9 +445,10 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                     for s in range(n_stokes):
                         for t in range(0, n_time, images_per_chunk):
                             tend = min(t + images_per_chunk, n_time)
-                            chunk = cube[s, f, t:tend, :, :].compute()
-                            shdu.write(chunk)
+                            shdu.write(cube[s, f, t:tend, :, :].compute())
                     shdu.close()
+                    if beams:
+                        _append_hdu(filename, hci_beams_table(*_image_beams(cds, f), band_hdr["CTYPE3"]))
             case "psf2":
                 if var not in cds:
                     log.warning(f"{var} not found in dataset, skipping FITS export")
@@ -272,9 +466,18 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
 
                 mean_filename = fits_output_folder / "cube_mean.fits"
                 log.info(f"Writing mean image to {mean_filename}")
-                mean_data = cube_mean.compute()
-                hdu = fits.PrimaryHDU(mean_data, mean_hdr)
-                hdu.writeto(str(mean_filename), overwrite=True)
+                extra = []
+                if has_beams:
+                    if "psf" not in cds:
+                        log.info(
+                            "cube_mean beams are weighted means of the per-image beams: this cube stores no PSFs "
+                            "to fit (--psf-out)."
+                        )
+                    mean_hdr["CASAMBM"] = (True, "per-plane beams in the BEAMS table")
+                    extra = [hci_beams_table(*_mean_beams(cds, store, cell_deg), mean_hdr["CTYPE3"])]
+                fits.HDUList([fits.PrimaryHDU(cube_mean.compute(), mean_hdr), *extra]).writeto(
+                    str(mean_filename), overwrite=True
+                )
 
         log.info("FITS export complete")
 
@@ -326,7 +529,7 @@ def set_wcs(
     time_is_unix=False,
     header=True,
     casambm=True,
-    ncorr=1,
+    ncorr=None,
     l0=0.0,
     m0=0.0,
     stokes=None,
@@ -336,7 +539,10 @@ def set_wcs(
     nx/y - number of x and y pixels
     radec - right ascention and declination in radians
     freq - frequencies in Hz
-    stokes - ordered polarization labels of the image planes
+    stokes - ordered polarization labels of the image planes; they set the
+        STOKES axis and its length
+    ncorr - number of image planes when stokes is omitted (default 1);
+        given with stokes, it must equal len(stokes)
     unit - Jy/beam or Jy/pixel
     gausspar - MFS beam parameters in degrees
     ms_time - measurement set time
@@ -353,10 +559,14 @@ def set_wcs(
     w.wcs.ctype = ["RA---SIN", "DEC--SIN", "FREQ", "STOKES"]
     w.wcs.cdelt[0] = -cell_x
     w.wcs.cdelt[1] = cell_y
-    stokes_value, step = 1, 1
+    stokes_value, step, exact = 1, 1, True
     if stokes is not None:
-        stokes_value, step = fits_stokes_axis(stokes)
+        stokes_value, step, exact = fits_stokes_axis(stokes)
+        if ncorr is not None and ncorr != len(stokes):
+            raise ValueError(f"ncorr={ncorr} disagrees with the {len(stokes)} Stokes labels {','.join(stokes)}")
         ncorr = len(stokes)
+    elif ncorr is None:
+        ncorr = 1
     w.wcs.cdelt[3] = step
     w.wcs.cunit[0] = "deg"
     w.wcs.cunit[1] = "deg"
@@ -387,6 +597,8 @@ def set_wcs(
 
     if header:
         header = image_header(w, (nx, ny, nchan, ncorr), unit)
+        if not exact:
+            header["POLAXIS"] = (",".join(stokes), POLAXIS_COMMENT)
         header["RESTFRQ"] = ref_freq
         header["ORIGIN"] = f"pfb-imaging: v{pfb_version}"
         header["SPECSYS"] = "TOPOCENT"

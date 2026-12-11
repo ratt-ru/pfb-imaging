@@ -15,7 +15,7 @@ import zarr
 from numba import njit
 from rarg_python_patterns.multiton import Multiton
 
-from pfb_imaging.utils.hci_xradio import WRITER_ORDER
+from pfb_imaging.utils.hci_xradio import HciArray
 from pfb_imaging.utils.memprof import ActorCapture, SectionClock, cpu_seconds, task_memory
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
@@ -49,45 +49,6 @@ def _accumulate(acc, w, img, square):  # pragma: no cover - numba
                     acc[c, i, j] += v * v
                 else:
                     acc[c, i, j] += v
-
-
-class _WriterArray:
-    """Access a zarr variable in the writer's (Stokes, band, time, Y, X) order.
-
-    Only the XRadio format permutes axes. Slices and orthogonal selections
-    address disjoint stored chunks exactly as in the legacy format.
-    """
-
-    def __init__(self, arr: zarr.Array, native: bool) -> None:
-        self.arr = arr
-        self.dtype = arr.dtype
-        self.fill_value = arr.fill_value
-        dims = (arr.attrs.get("_ARRAY_DIMENSIONS") or arr.metadata.dimension_names) if native else ()
-        self.axes = tuple(dims.index(d) for d in WRITER_ORDER if d in dims)
-        self.shape = tuple(arr.shape[i] for i in self.axes) if native else arr.shape
-        self.chunks = tuple(arr.chunks[i] for i in self.axes) if native else arr.chunks
-
-    def _selection(self, key: tuple) -> tuple[tuple, tuple]:
-        """Stored selection and the surviving axes in writer order after integer indexing."""
-        key = key + (slice(None),) * (len(self.axes) - len(key))
-        stored = [slice(None)] * len(key)
-        for axis, sel in zip(self.axes, key):
-            stored[axis] = sel
-        retained = [i for i, sel in enumerate(stored) if not isinstance(sel, (int, np.integer))]
-        return tuple(stored), tuple(retained.index(i) for i in self.axes if i in retained)
-
-    def __setitem__(self, key: slice | tuple, values: np.ndarray) -> None:
-        if not self.axes:
-            self.arr[key] = values
-            return
-        selection, axes = self._selection(key if isinstance(key, tuple) else (key,))
-        self.arr[selection] = values.transpose(np.argsort(axes))
-
-    def read(self, key: tuple) -> np.ndarray:
-        if not self.axes:
-            return self.arr.oindex[key]
-        selection, axes = self._selection(key)
-        return self.arr.oindex[selection].transpose(axes)
 
 
 class CubeWriterImpl:
@@ -124,7 +85,7 @@ class CubeWriterImpl:
         root = zarr.open_group(store, mode="r+")
         native = root.attrs.get("type") == "image_dataset"
         names = (*IMAGE_VARS, *_SCALAR_VARS, *_TIME_VARS, "cube_mean", "psf2", "flag", "channel_width")
-        self._root = {v: _WriterArray(root[v], native) for v in names if v in root}
+        self._root = {v: HciArray(root[v], native) for v in names if v in root}
         self._expected = dict(expected)
         self._ipc = images_per_chunk
         self._channel_width = np.asarray(channel_width)

@@ -1,6 +1,6 @@
 [project]
 name = "pfb-imaging"
-version = "0.0.11"
+version = "0.1.0rc1"
 description = "Radio interferometric imaging suite based on a preconditioned forward-backward approach"
 authors = [
     { name = "landmanbester", email = "lbester@sarao.ac.za" }
@@ -50,10 +50,13 @@ Homepage = "https://github.com/ratt-ru/pfb-imaging"
 # on a partial stack. tests/test_extras.py fails on a line without it.
 full = [
     "katbeam>=0.1 ; python_version >= '3.11'",
-    # spec 0.1 holds for every 0.1.x release; a breaking spec change bumps the minor.
-    # >=0.1.1rc1: the release built on hip-cargo 0.5.0.
-    "pfb-model-spec[full]>=0.1.1rc1,<0.2 ; python_version >= '3.11'",
-    "codex-africanus[dask,scipy,astropy] >= 0.4.4 ; python_version >= '3.11'",
+    # A spec holds for every release in its minor; a breaking spec change bumps the minor.
+    # >=0.2.0: spec 0.2, which records the imaging weighting in the .mds
+    # (landmanbester/pfb-model-spec#58).
+    "pfb-model-spec[full]>=0.2.0,<0.3 ; python_version >= '3.11'",
+    # >=0.4.6: time_and_channel and bda return the input-sample counts that pass 1
+    # chains through averaging (ratt-ru/codex-africanus#367).
+    "codex-africanus[dask,scipy,astropy] >= 0.4.6 ; python_version >= '3.11'",
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
     "numba ; python_version >= '3.11'",
@@ -80,8 +83,10 @@ full = [
     # pfb_imaging.__init__._default_threading_layer()).
     "tbb>=2021.13.1 ; python_version >= '3.11' and platform_machine == 'x86_64'",
     # Not imported by pfb: a security floor on a transitive dependency
-    # (scikit-image, imageio), raised by dependabot in #230.
-    "pillow>=12.2.0 ; python_version >= '3.11'",
+    # (scikit-image, imageio), raised by dependabot in #230 and by hand to 13.0.0,
+    # the first release without the 2026-12 advisories. 13.0.0 needs Python 3.11,
+    # which Dependabot cannot see past (see the dev group below).
+    "pillow>=13.0.0 ; python_version >= '3.11'",
     # With its own [full] extra: BeamWizard(band=...) downloads the beam cube
     # through gdown, which only meerkat-beams[full] installs, so without it
     # --beam-model cannot fetch a beam that is not already staged (#404).
@@ -157,7 +162,7 @@ full = [
 # ABI is in the casacore .so. A NumPy-2 casacore is required; conda-forge has
 # one for linux-aarch64 (casacore 3.8.1). See README's aarch64 section.
 casacore = [
-    "codex-africanus[python-casacore] >= 0.4.4 ; python_version >= '3.11'",
+    "codex-africanus[python-casacore] >= 0.4.6 ; python_version >= '3.11'",
 ]
 
 [project.scripts]
@@ -202,9 +207,8 @@ addopts = [
     # Fast by default: the end-to-end pipeline tests are deselected so the
     # development loop stays short, and `ci.yml` runs exactly this selection on
     # every PR push -- it does NOT override. The slow set runs in
-    # `acceptance.yml` (`-m slow`, opt-in via `/test-acceptance`) and
-    # `publish.yml` (`-m ""`, so a release is gated on the whole suite); a
-    # command-line -m wins over this one. Do not run the slow set locally --
+    # `acceptance.yml` (`-m slow`): opt-in on a PR, and on main by hand
+    # before every release. A command-line -m wins over this one. Do not run the slow set locally --
     # see .agents/rules/testing-and-ci.md section 1.
     "-m",
     "not slow",
@@ -230,13 +234,19 @@ markers = [
 [dependency-groups]
 # Tooling: what the Code Quality job and the hooks need. A uv default group, so
 # every `uv sync` installs it.
+#
+# The 3.10 Code Quality job runs only ruff, so a dev tool whose dependencies need
+# a 3.11-only security fix carries the 3.11 marker: its dependencies then leave
+# the 3.10 lock. Dependabot judges every fix against Python 3.10 and fails on one
+# that needs 3.11, so lift such a fix in uv.lock by hand. pre-commit pulls in
+# filelock and ipykernel pulls in tornado (landmanbester/hip-cargo#157).
 dev = [
     "tbump>=6.11.0",
     "ruff>=0.8.0",
-    "pre-commit>=4.0.0",
+    "pre-commit>=4.0.0 ; python_version >= '3.11'",
     "mypy>=1.0.0",
     "ipdb",
-    "ipykernel>=7.2.0",
+    "ipykernel>=7.2.0 ; python_version >= '3.11'",
     "ipywidgets>=8.1.8",
 ]
 # What the test suite needs on top of an extra: `uv sync --all-extras --group test`.
@@ -250,9 +260,3 @@ test = [
 
 [tool.uv]
 prerelease="allow"
-
-# Until africanus releases the averagers' counts output (ratt-ru/codex-africanus#367, merged) and
-# pfb-model-spec the .mds fit weighting (landmanbester/pfb-model-spec#58)
-[tool.uv.sources]
-codex-africanus = { git = "https://github.com/ratt-ru/codex-africanus", branch = "master" }
-pfb-model-spec = { git = "https://github.com/landmanbester/pfb-model-spec", branch = "feat/mds-weighting" }

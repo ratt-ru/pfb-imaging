@@ -42,6 +42,14 @@ def test_uv_selection_tracks_each_channel_and_includes_boundaries():
     np.testing.assert_allclose(taper[0], -np.expm1(-0.5 * np.array([2.0, 1.0, 0.5]) ** 2))
 
 
+def test_single_precision_frequency_preserves_uv_cut_boundary():
+    freq = np.array([1e9], np.float32)
+    uvw = np.array([[lightspeed / 1e9, 0.0, 0.0]])
+    flag = np.zeros((1, 1, 1), bool)
+    UVSelection(1.0, 1.0).flag_samples(uvw, freq, flag)
+    assert not flag.item()
+
+
 def _counts_grid(value):
     return np.full((1, 4, 4), float(value))
 
@@ -325,6 +333,39 @@ def test_compute_counts_matches_reference(usign, vsign):
     wgt = rng.random((2, nrow, nchan))
     got = _compute_counts(uvw, freq, mask, wgt, n, n, cell, cell, np.float64, usign=usign, vsign=vsign)
     np.testing.assert_allclose(got, _counts_reference(uvw, freq, mask, wgt, n, n, cell, usign, vsign), rtol=1e-12)
+
+
+@pmp("ny,expected_rows", [(112, [56, 56, 56]), (113, [56, 56, 57])])
+def test_folded_v_origin_in_density_and_weight_lookup(ny: int, expected_rows: list[int]) -> None:
+    """Zero v belongs to the stored half; odd grids place it at the central cell's centre."""
+    # Deferred: only this diagnostic exercises HCI's export alongside the shared kernels.
+    from pfb_imaging.utils.stokes2im import weight_grid_factors
+
+    cell = 13.75 * np.pi / 60 / 60 / 180  # 56 pixels padded 2x used to bin v=0 at row 55.
+    uvw = np.zeros((3, 3))
+    uvw[:, 0] = np.array([2.25, 3.25, 4.25]) / (112 * cell)
+    uvw[:, 1] = np.array([0.0, 0.25, -0.75]) / (ny * cell)
+    freq = np.array([lightspeed])  # one-metre wavelength
+    weight = np.array([[[3.0], [7.0], [11.0]]])
+    mask = np.ones((3, 1), dtype=np.uint8)
+    args = 112, ny, cell, cell
+    signs = dict(usign=-1.0, vsign=1.0)
+    density = _compute_counts(uvw, freq, mask, weight, *args, np.float64, **signs, packed_v=True)
+    indices = [53, 52, 60], expected_rows
+    np.testing.assert_array_equal(density[0][indices], weight.ravel())
+    sampled = density > 0
+    imaging = counts_to_weights(density, uvw, freq, weight.copy(), mask, *args, -2.0, **signs, packed_v=True)
+    np.testing.assert_allclose(imaging, 1.0)
+    if ny % 2 == 0:
+        exported = weight_grid_factors(density, sampled)
+        np.testing.assert_allclose(exported[0, 0, indices[0]], (imaging / weight).ravel())
+        assert np.count_nonzero(exported) == 3
+
+        # Older imager scratch stores zero v in row 55 for this geometry.
+        full = _compute_counts(uvw, freq, mask, weight, *args, np.float64, **signs)
+        assert full[0, 53, 55] == 3.0
+        full_imaging = counts_to_weights(full, uvw, freq, weight.copy(), mask, *args, -2.0, **signs)
+        np.testing.assert_allclose(full_imaging, 1.0)
 
 
 @pytest.mark.slow

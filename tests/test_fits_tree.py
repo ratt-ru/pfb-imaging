@@ -5,7 +5,7 @@ import pytest
 import xarray as xr
 from astropy.io import fits as afits
 
-from pfb_imaging.utils.fits import dt2fits
+from pfb_imaging.utils.fits import dt2fits, set_wcs
 
 
 def _band_node(timeid, freq_out, val, wsum=10.0, nx=8, bandid=0):
@@ -177,3 +177,51 @@ def test_export_labels_each_stokes_plane(tmp_path, labels, expected_step):
         assert header["NAXIS4"] == len(labels)
         assert header["CRVAL4"] == "IQUV".index(labels[0]) + 1
         assert header["CDELT4"] == expected_step
+
+
+def test_set_wcs_takes_the_plane_count_from_the_stokes_labels():
+    hdr = set_wcs(1e-3, 1e-3, 8, 8, (0.0, 0.0), np.array([1e9]), stokes=["Q", "U"])
+    assert (hdr["NAXIS4"], hdr["CRVAL4"], hdr["CDELT4"]) == (2, 2, 1)
+    with pytest.raises(ValueError, match="ncorr=1 disagrees"):
+        set_wcs(1e-3, 1e-3, 8, 8, (0.0, 0.0), np.array([1e9]), ncorr=1, stokes=["Q", "U"])
+
+
+@pytest.mark.parametrize("labels", ["IV", "IQV"])
+def test_beams_table_follows_the_stokes_planes(tmp_path, labels):
+    """Each BEAMS row's POL indexes the plane whose Stokes made that PSF, IQV included."""
+    store = str(tmp_path / "beams.dt")
+    ncorr = len(labels)
+    # plane p of band b holds 10*b + p; its PSF has BMAJ 2 + 10*b + p pixels
+    for b in range(2):
+        xr.Dataset(
+            {
+                "DIRTY": (("corr", "y", "x"), np.stack([np.full((8, 8), 10.0 * b + p) for p in range(ncorr)])),
+                "WSUM": (("corr",), np.ones(ncorr)),
+                "PSFPARSN": (("corr", "bpar"), [[2.0 + 10 * b + p, 1.0, 0.1 * p] for p in range(ncorr)]),
+            },
+            coords={"corr": list(labels), "bpar": ["BMAJ", "BMIN", "BPA"]},
+            attrs={**_band_node(0, 1.0e9 + 1e8 * b, 0).attrs, "bandid": b},
+        ).to_zarr(store, group=f"band{b:04d}_time0000", mode="a")
+    mfs_pars = np.array([[30.0 + p, 1.0, 0.1 * p] for p in range(ncorr)])
+    out = str(tmp_path / "img")
+    dt2fits(store, "DIRTY", out, norm_wsum=False, do_mfs=True, do_cube=True, psfpars_mfs={0: mfs_pars})
+
+    cell_deg = np.rad2deg(1.0e-6)
+    for suffix, nband, bmaj in [("", 2, lambda b, p: 2.0 + 10 * b + p), ("_mfs", 1, lambda b, p: 30.0 + p)]:
+        with afits.open(f"{out}_dirty_time0{suffix}.fits") as hdul:
+            hdr, beams = hdul[0].header, hdul["BEAMS"]
+            assert hdr["NAXIS4"] == ncorr
+            assert (hdr["CRVAL4"], hdr["CDELT4"]) == ((1, 3) if labels == "IV" else (1, 1))
+            assert hdr.get("POLAXIS") == (None if labels == "IV" else "I,Q,V")
+            assert (beams.header["NCHAN"], beams.header["NPOL"]) == (nband, ncorr)
+            for row in beams.data:
+                b, p = int(row["CHAN"]), int(row["POL"])
+                np.testing.assert_allclose(row["BMAJ"], bmaj(b, p) * cell_deg, rtol=1e-5)
+                np.testing.assert_allclose(row["BPA"], np.rad2deg(0.1 * p), rtol=1e-5)
+            assert len(beams.data) == nband * ncorr
+            if suffix == "":
+                # the plane POL indexes holds that Stokes (planes in IQUV order)
+                data = hdul[0].data
+                for b in range(nband):
+                    for p in range(ncorr):
+                        assert data[p, b, 0, 0] == 10.0 * b + p

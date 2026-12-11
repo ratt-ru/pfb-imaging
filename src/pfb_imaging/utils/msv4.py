@@ -163,7 +163,6 @@ class VisibilityColumns:
     operand: str | None = None
     operator: str | None = None
     model: str | None = None
-    dirty: str | None = None
     uncertainty: str | None = None
 
     def __post_init__(self) -> None:
@@ -179,7 +178,7 @@ class VisibilityColumns:
 
     def validate(self, ds: xr.Dataset, group: dict | None = None) -> None:
         """Check variable dimension order and the resolved subtraction using metadata alone."""
-        names = (self.data, self.operand, self.model, self.dirty)
+        names = (self.data, self.operand, self.model)
         if group is not None:
             names = tuple(resolve_ms_column(name, group) for name in names)
             self._check_subtraction(names[1], names[2])

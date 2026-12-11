@@ -115,7 +115,7 @@ wiki design-decisions D14).
 `pyproject.toml`'s `addopts` carries `-m "not slow"`, so the bare command is the loop:
 
 ```bash
-uv run pytest tests/          # 1402 tests, ~115 s -- run THIS
+uv run pytest tests/          # 1420 tests, ~115 s -- run THIS
 ```
 
 (Without the `[casacore]` extra 12 of those skip -- casacore's write API and rephasing; the rest pass. Counts here are *collected*
@@ -123,7 +123,7 @@ counts, which `scripts/check_docs.py` measures and checks — pass/skip totals a
 because they depend on which extras are installed.)
 
 **Never run the slow set unless you changed a shared fixture.** `uv run pytest -m slow tests/`
-runs the 83 deselected ones and costs ~465 s; `uv run pytest -m "" tests/` costs ~9.6 min. CI
+runs the 84 deselected ones and costs ~465 s; `uv run pytest -m "" tests/` costs ~9.6 min. CI
 already runs the fast set on every PR push across three legs — x86_64 3.11 and 3.14 with
 `--extra full --extra casacore`, aarch64 3.14 with `--extra full` — plus a lightweight
 3.10 install that runs `pfb --help`, and the slow set separately (see below).
@@ -143,12 +143,12 @@ Which workflow passes what is the whole design:
 | workflow | selection | when |
 |---|---|---|
 | `ci.yml` | the fast set (`addopts`, no override) | every PR push, three legs + lightweight 3.10 |
-| `acceptance.yml` | `-m slow` | opt-in only: `/test-acceptance` on a PR; `workflow_dispatch` |
-| `publish.yml` | `-m ""` | version tags — a release is gated on the whole suite |
+| `acceptance.yml` | `-m slow` | opt-in only: `/test-acceptance` on a PR; `workflow_dispatch`, on `main` before every release (§6) |
+| `publish.yml` | none | version tags: quality, build, and a check that the built wheel installs and runs |
 | `warm-caches.yml` | none | push to `main` — aarch64 build + CASA measures caches only, no tests |
 
 **Nothing re-runs tests after a merge.** A merge to `main` is a PR head that `ci.yml` already
-passed, and a tag is gated by `publish.yml`'s whole-suite run, so `ci.yml` triggers on pull
+passed, and the slow set runs on `main` by hand before a tag (§6), so `ci.yml` triggers on pull
 requests only. It used to also run on every push to `main` and on tags, which re-ran the whole
 matrix (~50 runner-minutes) for nothing. The cost of dropping it is cache scoping: GitHub lets
 a PR restore caches from its own ref or from `main`, never from another PR, so `warm-caches.yml`
@@ -158,7 +158,7 @@ since setup-uv prunes pre-built wheels before saving. The numba cache is not war
 because that means running the suite, so a PR's first run JIT-compiles cold and its later
 pushes restore their own cache.
 
-The slow set is 83 of the 1485 collected tests and ~80% of the suite's wall time, so running it
+The slow set is 84 of the 1504 collected tests and ~80% of the suite's wall time, so running it
 on every leg of every push was the bulk of the repo's CI bill. `ci.yml` still runs
 `pytest -m slow --collect-only` as a guard, so a broken marker or `-m` override cannot silently
 empty `acceptance.yml` (pytest exits 5 when a selection collects nothing) — that guard matters
@@ -167,8 +167,8 @@ newly-slow test surfaces in the fast loop's own output.
 
 **A green PR does not mean the pipeline still images a sky.** Comment `/test-acceptance` once,
 just before merging, on any big PR that touches the imager, deconv, degrid or gridding paths --
-not on every push to an open PR. Nothing runs it after merge, so until the next release's
-`publish.yml` run it is the only signal for the slow set. The command is authorized to
+not on every push to an open PR. Nothing runs it after merge, so until the pre-release run
+on `main` (§6) it is the only signal for the slow set. The command is authorized to
 OWNER/MEMBER/COLLABORATOR, reports a commit status named `acceptance`, and replies on the PR
 with the result. `acceptance.yml`'s install steps are a subset of `ci.yml`'s and must stay in
 step with them.
@@ -225,7 +225,7 @@ The CI pipeline uses a custom `[skip checks]` tag (not GitHub's `[skip ci]`).
   caches that new PRs restore; runs no tests (§1's CI-split table).
 * **`acceptance.yml`**: the slow set (`-m slow`) on x86_64 and aarch64. Triggers and the
   reasoning: §1's CI-split table.
-* **`publish.yml`**: PyPI publishing on version tags. Runs quality and the whole suite (`-m ""`) on `ci.yml`'s three legs before publishing; keep its matrix in step with `ci.yml`'s.
+* **`publish.yml`**: PyPI publishing on version tags. Runs quality, builds, and checks that the built wheel installs and `pfb --help` runs, then publishes. It runs no tests: the tagged commit is a PR head `ci.yml` already passed, and the slow set runs before tagging (§6). A whole-suite (`-m ""`) run here ran out of memory on the arm64 runner and blocked `v0.1.0rc0`, although each half had passed on its own.
 * **`publish-container.yml`**: Build and push container images to GHCR -- automatically as `:latest`
   on push to `main` and as semver on version tags; a feature-branch image only on demand, via
   `gh workflow run publish-container.yml --ref <branch>` (tagged with the branch name).
@@ -233,11 +233,22 @@ The CI pipeline uses a custom `[skip checks]` tag (not GitHub's `[skip ci]`).
 
 ## 6. Releases
 
+Run the slow set on `main` first, and tag only once it is green. A failure there costs a fix
+PR; a failure after the tag costs a burnt version, since re-running a tag's workflow uses the
+tag's own copy of it.
+
 ```bash
+gh workflow run acceptance.yml --ref main   # or Actions -> pfb-imaging Acceptance Tests
+# wait for both legs to pass, then
 tbump <new_version>
 ```
 
-This generates a changelog (git-cliff), updates version strings and `_container_image.py` tag, regenerates cabs, creates a git tag, and triggers publish workflows.
+The run reports as the `acceptance` commit status on the `main` commit it tested, and
+`gh api repos/ratt-ru/pfb-imaging/commits/main/status` shows it while that commit is still
+`main`'s head. Run `tbump` on that commit. If `main` has moved since, run the tests again,
+whether a merge moved it or a commit from the `update-cabs` bot.
+
+`tbump` generates a changelog (git-cliff), updates version strings and `_container_image.py` tag, regenerates cabs, creates a git tag, and triggers publish workflows.
 
 ## 7. Contributing Workflow
 

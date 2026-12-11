@@ -2,6 +2,7 @@
 
 import numpy as np
 import xarray as xr
+import zarr
 from astropy.io import fits
 from astropy.wcs import WCS
 
@@ -17,7 +18,46 @@ NATIVE_DIMS = {
 # Beyond the schema's sky axes, retain a separate PSF grid when requested.
 STORED_ORDER = tuple(NATIVE_DIMS.values())
 # Workers hand the writer images in (Stokes, Y, X) order in both formats.
-WRITER_ORDER = ("polarization", "frequency", "time", "m", "l", "m_psf", "l_psf", "Y_PAD", "X_PAD")
+WRITER_ORDER = ("polarization", "frequency", "time", "m", "l", "m_psf", "l_psf", "V", "U")
+
+
+class HciArray:
+    """Access a stored HCI variable in (Stokes, band, time, Y, X) order.
+
+    Only the XRadio format permutes axes. Slices and orthogonal selections
+    address disjoint stored chunks exactly as in the legacy format.
+    """
+
+    def __init__(self, arr: zarr.Array, native: bool) -> None:
+        self.arr = arr
+        self.dtype = arr.dtype
+        self.fill_value = arr.fill_value
+        dims = (arr.attrs.get("_ARRAY_DIMENSIONS") or arr.metadata.dimension_names) if native else ()
+        self.axes = tuple(dims.index(d) for d in WRITER_ORDER if d in dims)
+        self.shape = tuple(arr.shape[i] for i in self.axes) if native else arr.shape
+        self.chunks = tuple(arr.chunks[i] for i in self.axes) if native else arr.chunks
+
+    def _selection(self, key: tuple) -> tuple[tuple, tuple]:
+        """Stored selection and the surviving axes in writer order after integer indexing."""
+        key = key + (slice(None),) * (len(self.axes) - len(key))
+        stored = [slice(None)] * len(key)
+        for axis, sel in zip(self.axes, key):
+            stored[axis] = sel
+        retained = [i for i, sel in enumerate(stored) if not isinstance(sel, (int, np.integer))]
+        return tuple(stored), tuple(retained.index(i) for i in self.axes if i in retained)
+
+    def __setitem__(self, key: slice | tuple, values: np.ndarray) -> None:
+        if not self.axes:
+            self.arr[key] = values
+            return
+        selection, axes = self._selection(key if isinstance(key, tuple) else (key,))
+        self.arr[selection] = values.transpose(np.argsort(axes))
+
+    def read(self, key: tuple) -> np.ndarray:
+        if not self.axes:
+            return self.arr.oindex[key]
+        selection, axes = self._selection(key)
+        return self.arr.oindex[selection].transpose(axes)
 
 
 def _measure(value: float | np.ndarray, attrs: dict, dim: str | None = None, labels: tuple = ()) -> dict:

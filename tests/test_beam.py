@@ -112,14 +112,19 @@ def test_check_beam_reach_measures_from_each_pointing_and_refuses_past_the_axis(
     [
         ([1712, 856], "", "L"),
         ([544, 1050], "", "U"),
-        ([1770, 2500], "", "S0"),
-        ([2700, 3400], "", "S4"),
+        ([1750, 2625], "", "S0"),
+        ([2625, 3500], "", "S4"),
         ([950, 1000], "UHF", "U"),
         ([950, 1000], "L", "L"),
         ([950, 1000], "", None),
         ([1600, 2700], "", None),
         ([1400], "U", None),
-        ([2900], "S3", None),
+        ([2500], "", None),
+        ([2900], "", None),
+        ([2500], "S0", "S0"),
+        ([2900], "S4", "S4"),
+        ([2000, 2800], "", "no measured beam"),
+        ([2900], "S3", "no measured beam"),
         ([np.nan], "L", None),
     ],
 )
@@ -136,8 +141,8 @@ def test_detect_beam_band_from_full_spw(freqs, spw, want):
             "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT+"}),
         }
     )
-    if want is None:
-        with pytest.raises(ValueError):
+    if want in (None, "no measured beam"):
+        with pytest.raises(ValueError, match=want):
             detect_beam_band(node)
     else:
         assert detect_beam_band(node) == want
