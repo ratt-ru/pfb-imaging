@@ -891,7 +891,7 @@ def scan_ms(
             ds = node.ds.isel(frequency=slice(sel.chan0, sel.chan0 + sel.nchan))
             freqs_node = ds.frequency.load().values
             all_freqs.append(freqs_node)
-            all_chan_widths.append(ds.frequency.attrs["channel_width"]["data"])
+            all_chan_widths.append(sel.chan_width)
             # xarray-ms establishes a regular grid over irregular or missing data,
             # inserting nans (xarray reads them as missing data)
             uvw = ds.UVW.load().values

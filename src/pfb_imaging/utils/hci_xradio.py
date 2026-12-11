@@ -136,7 +136,7 @@ def xradio_scaffold(ds: xr.Dataset, channel_width: float) -> xr.Dataset:
         "frame": "TOPO",
         "rest_frequency": _measure(0.0, hz),
         "reference_frequency": _measure(float(out.frequency[0]), spectral),
-        "channel_width": _measure(float(ds.channel_width.dtype.type(channel_width)), hz),
+        "channel_width": _measure(float(channel_width), hz),
     }
     for name in ("cube", "cube_mean", "rms"):
         out[name].attrs["units"] = hdr["BUNIT"]
