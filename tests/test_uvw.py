@@ -99,3 +99,22 @@ def test_nonfinite_engine_prediction_cannot_win_auto(ms_name, monkeypatch):
         assert choose_uvw_plan(tree[sel.path], sel.field_radec, "auto").engine == "katpoint"
         with pytest.raises(ValueError, match="No usable"):
             choose_uvw_plan(tree[sel.path], sel.field_radec, "measures")
+
+
+@pytest.mark.parametrize("unusable", ["measures", "katpoint"])
+def test_auto_uses_the_working_engine_if_one_probe_fails(ms_name, monkeypatch, unusable: str) -> None:
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "pyrap" else real(name))
+    working = "katpoint" if unusable == "measures" else "measures"
+
+    def predict(engine, stations, times, a1, a2, radec):
+        if engine == unusable:
+            raise RuntimeError(f"{engine} could not project the station positions")
+        return np.zeros((times.size, 3))
+
+    monkeypatch.setattr(uvw_module, "_synthesize", predict)
+    with xr.open_datatree(ms_name, **get_engine(ms_name)) as tree:
+        sel = select_vis_nodes(tree)[0]
+        assert choose_uvw_plan(tree[sel.path], sel.field_radec, "auto") == UVWPlan(working, False)
+        with pytest.raises(RuntimeError, match=unusable):
+            choose_uvw_plan(tree[sel.path], sel.field_radec, unusable)

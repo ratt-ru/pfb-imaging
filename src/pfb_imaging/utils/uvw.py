@@ -111,9 +111,9 @@ def choose_uvw_plan(node: xr.DataTree, field_dir: np.ndarray, requested: str) ->
     for engine in engines:
         try:
             synth = _synthesize(engine, stations, times, a1[ib], a2[ib], field_dir)
-        except (ImportError, RuntimeError):
-            if engine == "measures" and requested == "auto":
-                continue  # an installed but unusable optional measures runtime
+        except (ImportError, RuntimeError, ValueError):
+            if requested == "auto":
+                continue  # the other projection may still reproduce the measured coordinates
             raise
         error = np.linalg.norm(synth - recorded, axis=1)
         if np.isfinite(error).all():

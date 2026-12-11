@@ -390,7 +390,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   the field barycentre for multi-field selections) BEFORE weighting/averaging/COUNTS,
   chgcentre-style (w-difference phase rotation). Both imagers preflight the selected UVW engine per measurement set (#280).
   Auto compares katpoint and available casacore measures on recorded nonzero baselines at up
-  to three timestamps. Workers synthesize just the new centre if every sampled row agrees to
+  to three timestamps. An unusable engine is skipped in auto mode; an explicitly selected engine reports its error. Workers synthesize just the new centre if every sampled row agrees to
   1 micrometre plus 10⁻⁸ of the baseline length. Otherwise they apply the chosen engine's
   old-to-new differential rotation to the MS's own UVW. `--target` shifts the
   image centre within the tangent plane via the existing `center_x/center_y` machinery; the
