@@ -42,6 +42,9 @@ def _write_cubes(path, padded):
     def plane(ny, nx):
         return np.arange(2 * ny * nx, dtype=np.float32).reshape(2, ny, nx)
 
+    y, x = np.mgrid[:py, :px]
+    x, y = x - px // 2, y - py // 2
+
     for layout, scaffold in (("legacy", ds), ("native", xradio_scaffold(ds, widths[0]))):
         store = str(path / layout)
         scaffold.to_zarr(store, mode="w", compute=False)
@@ -56,7 +59,12 @@ def _write_cubes(path, padded):
                     band_index=b,
                     cube=plane(ny, nx) + offset,
                     dirty=-plane(ny, nx) - offset,
-                    psf=plane(py, px) + offset,
+                    psf=np.stack(
+                        [
+                            np.exp(-0.5 * ((x + 0.3 * y) ** 2 / width**2 + y**2 / 1.5**2))
+                            for width in (2 + t / 8, 2 + b / 4)
+                        ]
+                    ).astype(np.float32),
                     beam_weight=plane(ny, nx) / (1 + offset),
                     weight=np.array([1, 2], np.float32),
                     rms=np.array([10 if t == 2 else 1, 1], np.float32),
@@ -67,7 +75,7 @@ def _write_cubes(path, padded):
                 for key in ("psf_maj", "psf_min", "psf_pa"):
                     r[key] = np.array([t, b], np.float32)
                 if padded:
-                    r["weight_grid"] = plane(16, 20) + offset
+                    r["weight_grid"] = plane(8, 20) + offset
                 w.add(r)
         assert w.finalise()["nflagged"] == 2
 
@@ -102,6 +110,10 @@ def test_xradio_direct_writes_match_legacy_planes_and_fits(cubes):
         "X_PSF": "l_psf" if padded else "l",
         "Y_PSF": "m_psf" if padded else "m",
     }
+    if padded:
+        assert native.weight_grid.dims == ("time", "frequency", "polarization", "V", "U")
+        xr.testing.assert_identical(native.U, legacy.U)
+        xr.testing.assert_identical(native.V, legacy.V)
     assert set(legacy.data_vars) == set(native.data_vars)
     for v in legacy.data_vars:
         as_written = native[v].transpose(*(dims.get(d, d) for d in legacy[v].dims))
@@ -119,10 +131,19 @@ def test_xradio_direct_writes_match_legacy_planes_and_fits(cubes):
         assert_array_equal(v, v2)
         for k in ("CTYPE1", "CTYPE2", "CTYPE3", "CTYPE4", "OBSLABEL", "BUNIT"):
             assert h.get(k) == h2.get(k)
+        if f.name.split(".")[0] in {"cube", "dirty", "psf", "cube_mean"}:
+            with fits.open(f) as legacy_fits, fits.open(tmp_path / "native-fits" / f.name) as native_fits:
+                ref, got = legacy_fits["BEAMS"], native_fits["BEAMS"]
+                assert h["CASAMBM"] and h2["CASAMBM"]
+                assert (got.header["NCHAN"], got.header["NPOL"]) == (ref.header["NCHAN"], ref.header["NPOL"])
+                for col in ref.columns.names:
+                    assert_array_equal(got.data[col], ref.data[col])
+                if f.name == "cube_mean.fits":
+                    assert (got.data["BMAJ"] > 0).all()  # the missing timestamp leaves valid beams in both bands
         if f.name.startswith("psf"):
             assert (h2["CRPIX1"], h2["CRPIX2"]) == ((4, 3) if padded else (7, 5))
         if f.name.startswith("weight_grid"):
-            assert (h2["CRPIX1"], h2["CRPIX2"]) == (10.5, 8.5)
+            assert (h2["CRPIX1"], h2["CRPIX2"]) == pytest.approx((10.5, 0.5))
         for k in ("CRPIX1", "CRPIX2", "CRVAL1", "CRVAL2", "CDELT1", "CDELT2", "TIMESCAL"):
             assert h[k] == pytest.approx(h2[k])
 

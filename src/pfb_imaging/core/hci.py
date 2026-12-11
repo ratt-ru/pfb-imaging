@@ -21,7 +21,7 @@ from ducc0.misc import resize_thread_pool
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.fits import fits_stokes_axis, write_fits_vars
+from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
 from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
@@ -389,6 +389,7 @@ def hci(
     target: str | None = None,
     eta: float = 1e-05,
     psf_out: bool = False,
+    dirty: bool = False,
     weight_grid_out: bool = False,
     natural_grad: bool = False,
     inject_transients: str | None = None,
@@ -411,7 +412,6 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
-    dirty_column: str | None = None,
     output_format: str = "legacy",
     quack: int = 0,
     uv_min: float | None = None,
@@ -579,6 +579,8 @@ def hci(
         dc1 = dc
         dc2 = None
         operator = None
+    if dirty and operator != "-" and model_column is None:
+        log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
 
     # MSv2 column names -> the data group's MSv4 variables
     grp = plan.nodes[(plan.items[0].ms_index, plan.items[0].node_path)].data_group
@@ -587,7 +589,7 @@ def hci(
     def resolve(name: str | None) -> str | None:
         return None if name is None else col_map.get(name, name)
 
-    wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
         missing = [n for n in wanted if n is not None and resolve(n) not in pn.data_vars]
         if missing:
@@ -674,19 +676,21 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
-        dirty_out=dirty_column is not None,
+        dirty_out=dirty,
         weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
         if weight_grid_out
         else None,
     )
-    # Only FITS images need linearly spaced Stokes codes. Scalar diagnostics
-    # and the explicit polarization coordinates in Zarr retain any subset.
+    # Any subset of IQUV is imaged, its planes in IQUV order. Say up front when
+    # a requested FITS image cannot label them on its STOKES axis (IQV, IUV).
     if fits_vars and any(
-        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1].startswith("X")
+        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1] in ("X", "X_PSF", "U")
         for var in fits_vars
         if var in scaffold.data_vars
     ):
-        fits_stokes_axis(scaffold.STOKES.values)
+        warning = stokes_axis_warning(list(scaffold.STOKES.values))
+        if warning is not None:
+            log.warning(warning)
 
     if output_format == "xradio":
         scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
@@ -726,7 +730,7 @@ def hci(
         dc2=resolve(dc2),
         operator=operator,
         model_column=resolve(model_column),
-        dirty_column=resolve(dirty_column),
+        dirty=dirty,
         weight_grid_out=weight_grid_out,
         weight_column=resolve(weight_column),
         sigma_column=sigma_column,

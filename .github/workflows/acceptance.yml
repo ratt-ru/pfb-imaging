@@ -18,8 +18,9 @@ name: pfb-imaging Acceptance Tests
 #   * when an authorized user comments `/test-acceptance` on a PR
 #   * manually via the Actions UI (workflow_dispatch), optionally against a PR
 #
-# A release is gated on the whole suite independently: `publish.yml` runs
-# `pytest -m ""` before publishing.
+# It is also the release gate: before every version tag, dispatch it on main
+# (no PR input) and tag only once it is green. publish.yml runs no tests
+# (.agents/rules/testing-and-ci.md section 6).
 #
 # NOTE: the install steps below are deliberately a subset of `ci.yml`'s and
 # must stay in step with them. Factoring them into a composite action is the

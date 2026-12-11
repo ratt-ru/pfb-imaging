@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-09T17:24:31Z
-last_verified_commit: e75da74
+timestamp: 2026-12-11T13:56:41Z
+last_verified_commit: b76325e
 ---
 
 # Image and beam orientation conventions (hci)
@@ -37,7 +37,9 @@ With `--output-format xradio`, the cube writes
 `(time, frequency, polarization, l, m)`. Its `l` axis follows FITS X and its
 `m` axis follows FITS Y. Workers and reductions still use the same image order.
 The writer maps slices into the stored axis order and transposes the corresponding
-views on writes and on flagged-plane readback. Each slab still writes once.
+views on writes and on flagged-plane readback. The FITS mean-beam fit uses the
+same chunk adapter to read contributing PSFs in (time, Y, X) order from either
+layout. Missing integrations are excluded before weighting. Each slab still writes once.
 The native layout's metadata and pixels match breifast's
 `conform(from_legacy(ds))`, including MJD seconds and the first band's channel
 width. `tests/test_hci_xradio.py` checks rectangular images, time gaps,
@@ -46,11 +48,19 @@ The 0.0.2 schema accepts PSFs on the sky grid. Breifast retains off-grid
 PSFs and padded UV products as extra dimensions, which its schema checker
 reports (#412).
 
-The optional `weight_grid` is in Fourier space (#360). Its padded axes
-`(Y_PAD, X_PAD)` are folded `(v, u)` cell centres in wavelengths. Their spacings
-are `1 / (ny_pad * cell_rad)` and `1 / (nx_pad * cell_rad)`.
-The nearest-cell kernel floors its coordinates, which puts zero on a bin edge.
-FITS uses linear `UU` and `VV` axes for this product.
+The optional `weight_grid` is in Fourier space (#360). Its axes `(V, U)` are
+cell centres in wavelengths, spaced `1 / (ny_pad * cell_rad)` and
+`1 / (nx_pad * cell_rad)`. The Briggs kernels bin `usign * u` and `vsign * v`
+(`hci_common.weight_grid_signs`, from the wgridder conventions: `usign = -1`,
+`vsign = +1`) after folding each sample onto `vsign * v >= 0`. The kernel's u
+axis therefore runs against u, just as the image's X axis runs against l. The
+coordinates undo the signs: a sample at `(u, v)` lands in the cell labelled
+`(u, v)` or `(-u, -v)`. Only the folded half is stored (`ny_pad // 2` rows).
+Before this was pinned, the labels used `+u` and mirrored the grid in u. FITS uses
+linear `UU` and `VV` axes, and `UU`'s `CDELT1` is negative like the image's.
+HCI bins folded v relative to the exact origin in grid cells. On its even padded grid,
+`v = 0` falls in the first stored row for both the density scatter and the weight lookup.
+Pinned by `tests/test_stokes2im.py::test_weight_grid_labels_each_sample_by_its_folded_uv`.
 
 ## 2. Measured ground truth for the wgridder image
 
@@ -74,9 +84,22 @@ barycentre target, **not** the per-scan pointing).
 
 HCI FITS exports of `psf` and `psf2` use the PSF array’s own dimensions for
 the reference pixel. On a 6 × 4 PSF from a 12 × 8 image, the phase centre is at
-FITS pixel (4, 3), while the sky image is centred at (7, 5). HCI checks that a
-requested image export can encode the selected Stokes planes before replacing
-an output store. The Zarr polarization coordinate can carry arbitrary subsets.
+FITS pixel (4, 3), while the sky image is centred at (7, 5).
+
+Any subset of IQUV is accepted, in any order, and its planes are stored in IQUV
+order. A FITS STOKES axis is linear, so it labels evenly spaced selections
+exactly (IV has CDELT 3). IQV and IUV keep their three planes unpadded. Their
+axis falls back to CDELT 1 from the first plane, a `POLAXIS` card names the
+true planes, and `imager` and `hci` log a warning before imaging. The Zarr
+polarization coordinate and the `.dt` `corr` coordinate always carry the true
+labels. A BEAMS table's `POL` column is the 0-based plane index.
+
+HCI's `cube`, `dirty` and `psf` exports carry a BEAMS table of the per-image beams
+(`psf_maj`, `psf_min`, `psf_pa`), with `CHAN` indexing the INTEGRATION axis.
+`cube_mean`'s table has one beam per band and Stokes, with `CHAN` indexing FREQ.
+That beam is the fit to the weighted mean of the unflagged PSFs when `--psf-out`
+stored them, and otherwise the same weighted mean of the per-image beam
+parameters. A zero-weight image gets the null beam 0, 0, 0.
 
 ## 3. BeamWizard semantics that matter here
 
