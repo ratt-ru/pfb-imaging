@@ -45,17 +45,21 @@ class UVSelection:
         if self.minimum is None and self.maximum is None and self.sigma is None:
             return None
         # Broadcast two vectors in numexpr so a cut never allocates a float uv-distance grid.
-        radius = np.hypot(uvw[:, 0], uvw[:, 1])[:, None]
-        scale = freq / lightspeed
+        radius = np.hypot(uvw[:, 0], uvw[:, 1], dtype=np.float64)[:, None]
         if self.minimum is not None or self.maximum is not None:
-            limits = dict(
-                radius=radius, scale=scale, lo=self.minimum or 0, hi=np.inf if self.maximum is None else self.maximum
+            # Compare radius * frequency directly. Scaling frequency first can
+            # round a sample on an inclusive boundary out of the interval.
+            lo = (self.minimum or 0.0) * lightspeed
+            hi = np.inf if self.maximum is None else self.maximum * lightspeed
+            outside = ne.evaluate(
+                "~((radius * freq >= lo) & (radius * freq <= hi))",
+                local_dict=dict(radius=radius, freq=freq, lo=lo, hi=hi),
             )
-            outside = ne.evaluate("~((radius * scale >= lo) & (radius * scale <= hi))", local_dict=limits)
             flag |= outside[:, :, None]
             del outside
         if self.sigma is None:
             return None
+        scale = np.divide(freq, lightspeed, dtype=np.float64)
         taper = ne.evaluate(
             "where(radius > 0, -expm1(-0.5 * ((radius * scale) / sigma)**2), 0.0)",
             local_dict=dict(radius=radius, scale=scale, sigma=self.sigma),

@@ -35,9 +35,17 @@ BEAM_CELL_TOL = 1e-4
 BEAM_DISH_DIAMETER = {None: 13.5, "MM": 13.5, "MPM": 15.0, "MPMP": 15.0}
 
 
-# Nominal edges (Hz) of the measured MeerKAT receiver beams. A narrow SPW
-# in the U/L overlap cannot identify its receiver by frequency alone.
+# Measured MeerKAT beam products and their nominal passbands (Hz).
 BEAM_BANDS_HZ = {"U": (544e6, 1088e6), "L": (856e6, 1712e6), "S0": (1750e6, 2625e6), "S4": (2625e6, 3500e6)}
+
+# All physical receiver tunings are candidates when interpreting a narrow SPW,
+# including those without a measured beam. See wiki design-decisions D25.
+RECEIVER_BANDS_HZ = {
+    **BEAM_BANDS_HZ,
+    "S1": (1968.75e6, 2843.75e6),
+    "S2": (2187.5e6, 3062.5e6),
+    "S3": (2406.25e6, 3281.25e6),
+}
 
 
 def detect_beam_band(node: xr.DataTree) -> str:
@@ -50,13 +58,13 @@ def detect_beam_band(node: xr.DataTree) -> str:
     if not values.size or not np.isfinite(values).all():
         raise ValueError(f"--beam-model auto requires finite channel frequencies in {node.path}")
     lo, hi = values.min(), values.max()
-    bands = [band for band, (start, stop) in BEAM_BANDS_HZ.items() if start <= lo and hi <= stop]
+    bands = [band for band, (start, stop) in RECEIVER_BANDS_HZ.items() if start <= lo and hi <= stop]
     # Known receiver labels may disambiguate a narrow overlapping SPW. Both
     # MS fields are free text, so a generic name such as spw0 is uninformative.
     labels = set()
     for key in ("frequency_group_name", "spectral_window_name"):
         label = str(freq.attrs.get(key, "")).strip().upper().removesuffix("-BAND")
-        if label in ("S1", "S2", "S3"):
+        if label in RECEIVER_BANDS_HZ and label not in BEAM_BANDS_HZ:
             raise ValueError(f"{node.path} identifies {label}, which has no measured beam for --beam-model auto")
         if label == "UHF":
             label = "U"
@@ -72,10 +80,13 @@ def detect_beam_band(node: xr.DataTree) -> str:
             )
         return label
     if len(bands) == 1:
-        return bands[0]
+        band = bands[0]
+        if band not in BEAM_BANDS_HZ:
+            raise ValueError(f"{node.path} matches {band}, which has no measured beam for --beam-model auto")
+        return band
     raise ValueError(
         f"--beam-model auto cannot identify one beam for {node.path} ({lo / 1e6:g}–{hi / 1e6:g} MHz; "
-        f"matching bands: {', '.join(bands) or 'none'}). Select an explicit --beam-model."
+        f"matching receiver bands: {', '.join(bands) or 'none'}). Select an explicit --beam-model."
     )
 
 
