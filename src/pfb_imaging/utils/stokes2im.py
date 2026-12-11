@@ -28,6 +28,7 @@ from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
 from pfb_imaging.utils.weighting import (
+    UVSelection,
     _compute_counts,
     as_contiguous_readonly_view,
     box_sum_counts,
@@ -74,6 +75,7 @@ class HciConfig:
     nthreads: int
     dirty: bool = False  # also image the data before any model subtraction
     weight_grid_out: bool = False
+    uv_selection: UVSelection = UVSelection()
 
 
 @dataclass
@@ -101,7 +103,7 @@ class ItemData:
 
 def read_item(
     node: xr.DataTree,
-    region: Mapping[str, slice],
+    region: Mapping[str, slice | np.ndarray],
     cfg: HciConfig,
     data_group: str = "base",
     gain_spec: str | None = None,
@@ -407,6 +409,7 @@ def image_item(
         x0 = 0.0
         y0 = 0.0
 
+    taper = cfg.uv_selection.flag_samples(uvw, freq, flag)
     stokes_args = (
         as_contiguous_readonly_view(weight.reshape(ntime_i, nbl, nchan, ncorr)),
         as_contiguous_readonly_view(flag.reshape(ntime_i, nbl, nchan, ncorr)),
@@ -547,6 +550,13 @@ def image_item(
             # counts_to_weights replaced the density with the actual Briggs divisor in place
             weight_grid = weight_grid_factors(counts, sampled)
         del counts, sampled
+
+    # Taper the imaging weight only after the density is formed. The density
+    # here is the sum of the weights in each cell, so a tapered density would
+    # divide the taper straight back out at uniform weighting.
+    if taper is not None:
+        weight *= taper[None, :, :]
+        del taper
 
     channels_per_bin = cfg.channels_per_bin
     if channels_per_bin in (0, None, -1):

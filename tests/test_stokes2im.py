@@ -9,12 +9,15 @@ import xarray as xr
 from numpy.testing import assert_allclose
 from scipy.constants import c as lightspeed
 
+from pfb_imaging.core.hci import plan_images, plan_ms
+from pfb_imaging.core.imager import scan_ms
 from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
 from pfb_imaging.utils.hci_common import padded_axis_size, weight_grid_axes
+from pfb_imaging.utils.misc import to_mjd_time
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item, weight_grid_factors
-from pfb_imaging.utils.weighting import _compute_counts, box_sum_counts, counts_to_weights
+from pfb_imaging.utils.weighting import UVSelection, _compute_counts, box_sum_counts, counts_to_weights
 
 
 def _cfg(**over):
@@ -62,6 +65,58 @@ def node(ms_name):
     return dt[sel.path], sel
 
 
+def test_shuffled_ms_keeps_transient_in_its_chronological_plane(tmp_path, node):
+    # Two native MSv4s handed to the driver in reverse time order. Both have
+    # scrambled rows. In the earlier scan a pulse occupies one two-integration bin.
+    tree, _ = node
+    paths = []
+    times = tree.time.values[:16]
+    cfg = _cfg(robustness=None)
+    for start in (8, 0):
+        ds = tree.to_dataset()[["VISIBILITY", "UVW", "FLAG", "WEIGHT"]].isel(time=slice(start, start + 8))
+        data = np.zeros(ds.VISIBILITY.shape, dtype=np.complex64)
+        if start == 0:
+            data[3:5] = 1
+        ds["VISIBILITY"] = (ds.VISIBILITY.dims, data)
+        ms = xr.DataTree()
+        ms["vis"] = ds.isel(time=[4, 0, 7, 3, 2, 5, 1, 6])
+        for key in ("antenna_xds", ds.attrs["data_groups"]["base"]["field_and_source"].split("/")[-1]):
+            ms["vis"][key] = tree[key].to_dataset(inherit=False)
+        path = tmp_path / f"{start}.zarr"
+        ms.to_zarr(path, mode="w", zarr_format=2)
+        paths.append(str(path))
+
+    plan = plan_ms(paths, quack=1, integrations_per_image=2, channels_per_image=-1, images_per_chunk=2)
+    expected = np.concatenate([times[1:7], times[9:15]]).reshape(-1, 2)
+    np.testing.assert_array_equal(plan.out_times, to_mjd_time(expected).mean(axis=1))
+    for item in plan.items:
+        with xr.open_datatree(paths[item.ms_index], **get_engine(paths[item.ms_index])) as root:
+            inp = read_item(root[item.node_path], item.region, cfg)
+        np.testing.assert_array_equal(inp.time_mjd, to_mjd_time(expected[item.time_index]))
+        image = image_item(inp, cfg, None, 128, 128)
+        assert image["cube"][0, 64, 64] == pytest.approx(float(item.time_index == 1), abs=2e-5)
+
+    _, selected, *_ = scan_ms(
+        paths,
+        partition_columns=None,
+        data_group="base",
+        field_names=None,
+        spw_names=None,
+        scan_names=None,
+        freq_min=0,
+        freq_max=np.inf,
+        check_telescope=False,
+        phase_dir=None,
+        channels_per_image=-1,
+        quack=1,
+    )
+    for ims, node, _, selected_times, _, _ in selected:
+        start = 8 if ims == 0 else 0
+        np.testing.assert_array_equal(selected_times, times[start + 1 : start + 7])
+        expected_pulse = (selected_times >= times[3]) & (selected_times <= times[4])
+        np.testing.assert_array_equal(node.isel(time=slice(1, 5)).VISIBILITY.values[:, 0, 0, 0], expected_pulse[1:5])
+
+
 def test_read_item_shapes_and_dtypes(node):
     tree, sel = node
     inp = read_item(tree, {"time": slice(0, 2), "frequency": slice(0, sel.nchan)}, _cfg())
@@ -92,6 +147,54 @@ def test_image_item_fully_flagged_returns_zero_weight(node):
     # a zero-weight image stores NaN beam parameters, as the retired dask hci did
     for key in ("psf_maj", "psf_min", "psf_pa"):
         assert out[key].shape == (1,) and np.isnan(out[key]).all()
+
+
+def _uv_selection_case(node):
+    tree, sel = node
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}, _cfg())
+    r = np.linalg.norm(inp.uvw[..., :2], axis=-1)[..., None] * inp.freq / lightspeed
+    lo, hi = np.quantile(r, [0.25, 0.75])
+    reject = (r < lo) | (r > hi)
+    assert reject.any() and (~reject).any()
+    rng = np.random.default_rng(418)
+    inp = replace(inp, data=rng.normal(size=inp.data.shape).astype(inp.data.dtype))
+    return inp, r, lo, hi, np.median(r), reject
+
+
+def test_uv_cuts_match_flagged_input_under_briggs(node):
+    inp, _, lo, hi, _, reject = _uv_selection_case(node)
+    want = image_item(replace(inp, flag=inp.flag | reject[..., None]), _cfg(), None, 128, 128)
+    got = image_item(inp, _cfg(uv_selection=UVSelection(lo, hi)), None, 128, 128)
+    assert got["weight"][0] > 0
+    for key in ("cube", "psf", "weight"):
+        assert_allclose(got[key], want[key], rtol=1e-6, atol=1e-7)
+
+
+def test_uv_taper_matches_tapered_input_under_natural_weighting(node):
+    inp, r, lo, hi, sigma, reject = _uv_selection_case(node)
+    reference = replace(
+        inp,
+        flag=inp.flag | reject[..., None],
+        weight=inp.weight * -np.expm1(-0.5 * (r / sigma) ** 2)[..., None],
+    )
+    want = image_item(reference, _cfg(robustness=None), None, 128, 128)
+    got = image_item(inp, _cfg(robustness=None, uv_selection=UVSelection(lo, hi, sigma)), None, 128, 128)
+    for key in ("cube", "psf", "weight"):
+        assert_allclose(got[key], want[key], rtol=1e-6, atol=1e-7)
+
+
+def test_uv_taper_survives_uniform_weighting(node):
+    # The HCI density is the weight sum per cell. A tapered density would divide
+    # the taper straight back out at robust -2, so the density must stay untapered.
+    inp, _, lo, hi, sigma, _ = _uv_selection_case(node)
+    cfg = dict(robustness=-2.0, filter_counts_level=0, weight_grid_out=True)
+    untapered = image_item(inp, _cfg(**cfg, uv_selection=UVSelection(lo, hi)), None, 128, 128)
+    tapered = image_item(inp, _cfg(**cfg, uv_selection=UVSelection(lo, hi, sigma)), None, 128, 128)
+    assert untapered["weight_grid"].any()
+    np.testing.assert_array_equal(tapered["weight_grid"], untapered["weight_grid"])
+    # every kept sample has taper < 1, so the uniform weight sum must drop
+    assert tapered["weight"][0] < 0.9 * untapered["weight"][0]
+    assert np.abs(tapered["psf"] - untapered["psf"]).max() > 1e-2
 
 
 def test_worker_telemetry_times_the_read_and_each_imaging_section(ms_name, node, tmp_path, monkeypatch):
@@ -135,6 +238,7 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
     def fake_gains(spec, scan_name, times_unix, freqs, antenna_names, field_name=None):
         seen.update(
             spec=spec,
+            times=times_unix.tolist(),
             scan=scan_name,
             field=field_name,
             ntime=times_unix.size,
@@ -146,12 +250,23 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
         flags[0, 1, 3] = True  # antenna 3, second channel of the region
         return NodeGains(np.full((1, freqs.size, nant, 1, 2), 2.0 + 0j), flags)
 
-    region = {"time": slice(0, 2), "frequency": slice(4, 7)}
+    plan = plan_images(
+        [tree.root],
+        integrations_per_image=2,
+        channels_per_image=3,
+        images_per_chunk=1,
+        quack=2,
+        freq_min=tree.frequency.values[4],
+        freq_max=tree.frequency.values[6],
+    )
+    region = plan.items[0].region
+    assert region == {"time": slice(2, 4), "frequency": slice(4, 7)}
     base = read_item(tree, region, _cfg()).flag
     monkeypatch.setattr(stokes2im, "load_node_gains", fake_gains)
     inp = read_item(tree, region, _cfg(), gain_spec="g.qc/NET")
     assert seen == {
         "spec": "g.qc/NET",
+        "times": tree.time.values[2:4].tolist(),
         "scan": sel.scan_name,
         "field": sel.field_name,
         "ntime": 2,

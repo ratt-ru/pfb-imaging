@@ -1,4 +1,7 @@
+from dataclasses import dataclass
+
 import numba
+import numexpr as ne
 import numpy as np
 import xarray as xr
 from numba import literally, njit, prange
@@ -18,6 +21,51 @@ JIT_OPTIONS = {
     "error_model": "numpy",
     # "fastmath": True  # causes weighting tests to fail
 }
+
+
+@dataclass(frozen=True)
+class UVSelection:
+    """Per-channel projected baseline limits and inner taper width, in wavelengths."""
+
+    minimum: float | None = None
+    maximum: float | None = None
+    sigma: float | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (("--uv-min", self.minimum), ("--uv-max", self.maximum)):
+            if value is not None and (not np.isfinite(value) or value < 0):
+                raise ValueError(f"{name} must be finite and non-negative")
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("--uv-min must be at most --uv-max")
+        if self.sigma is not None and (not np.isfinite(self.sigma) or self.sigma <= 0):
+            raise ValueError("--uv-taper must be finite and positive")
+
+    def flag_samples(self, uvw: np.ndarray, freq: np.ndarray, flag: np.ndarray) -> np.ndarray | None:
+        """Flag excluded (row, channel) samples across all hands and return any imaging taper."""
+        if self.minimum is None and self.maximum is None and self.sigma is None:
+            return None
+        # Broadcast two vectors in numexpr so a cut never allocates a float uv-distance grid.
+        radius = np.hypot(uvw[:, 0], uvw[:, 1], dtype=np.float64)[:, None]
+        if self.minimum is not None or self.maximum is not None:
+            # Compare radius * frequency directly. Scaling frequency first can
+            # round a sample on an inclusive boundary out of the interval.
+            lo = (self.minimum or 0.0) * lightspeed
+            hi = np.inf if self.maximum is None else self.maximum * lightspeed
+            outside = ne.evaluate(
+                "~((radius * freq >= lo) & (radius * freq <= hi))",
+                local_dict=dict(radius=radius, freq=freq, lo=lo, hi=hi),
+            )
+            flag |= outside[:, :, None]
+            del outside
+        if self.sigma is None:
+            return None
+        scale = np.divide(freq, lightspeed, dtype=np.float64)
+        taper = ne.evaluate(
+            "where(radius > 0, -expm1(-0.5 * ((radius * scale) / sigma)**2), 0.0)",
+            local_dict=dict(radius=radius, scale=scale, sigma=self.sigma),
+        )
+        flag |= (taper == 0)[:, :, None]
+        return taper
 
 
 @register_jitable(inline="always")

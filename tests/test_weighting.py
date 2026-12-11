@@ -11,6 +11,7 @@ from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.weighting import (
+    UVSelection,
     _compute_counts,
     box_sum_counts,
     compute_sparse_counts,
@@ -21,6 +22,32 @@ from pfb_imaging.utils.weighting import (
 )
 
 pmp = pytest.mark.parametrize
+
+
+@pmp("params", [(-1, None, None), (0, np.inf, None), (2, 1, None), (None, None, 0), (None, None, np.nan)])
+def test_invalid_uv_selection(params):
+    with pytest.raises(ValueError, match="--uv-"):
+        UVSelection(*params)
+
+
+def test_uv_selection_tracks_each_channel_and_includes_boundaries():
+    uvw = np.array([[3.0, 4.0, 1000.0], [0.0, 0.0, 1.0], [np.nan, 0.0, 0.0]])
+    freq = np.array([2.0, 1.0, 0.5]) * lightspeed
+    flag = np.zeros((3, 3, 2), bool)
+    flag[0, 1, 0] = True
+    assert UVSelection().flag_samples(uvw, freq, flag) is None and flag.sum() == 1
+    taper = UVSelection(5.0, 10.0, 5.0).flag_samples(uvw, freq, flag)
+    np.testing.assert_array_equal(flag[0], [[False, False], [True, False], [True, True]])
+    assert flag[1:].all()
+    np.testing.assert_allclose(taper[0], -np.expm1(-0.5 * np.array([2.0, 1.0, 0.5]) ** 2))
+
+
+def test_single_precision_frequency_preserves_uv_cut_boundary():
+    freq = np.array([1e9], np.float32)
+    uvw = np.array([[lightspeed / 1e9, 0.0, 0.0]])
+    flag = np.zeros((1, 1, 1), bool)
+    UVSelection(1.0, 1.0).flag_samples(uvw, freq, flag)
+    assert not flag.item()
 
 
 def _counts_grid(value):

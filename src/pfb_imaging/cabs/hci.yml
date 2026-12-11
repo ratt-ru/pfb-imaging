@@ -144,6 +144,13 @@ cabs:
         default: 128
         metadata:
           rich_help_panel: Performance
+      quack:
+        info:
+          Discard this many timestamps from each end of every scan before forming images.
+        dtype: int
+        default: 0
+        metadata:
+          rich_help_panel: Input
       integrations-per-image:
         info:
           Number of time integrations per image.
@@ -228,6 +235,24 @@ cabs:
         dtype: Optional[float]
         metadata:
           rich_help_panel: Imaging
+      uv-min:
+        info:
+          Minimum projected baseline in wavelengths at each channel (inclusive).
+        dtype: Optional[float]
+        metadata:
+          rich_help_panel: Imaging
+      uv-max:
+        info:
+          Maximum projected baseline in wavelengths at each channel (inclusive).
+        dtype: Optional[float]
+        metadata:
+          rich_help_panel: Imaging
+      uv-taper:
+        info:
+          Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).
+        dtype: Optional[float]
+        metadata:
+          rich_help_panel: Imaging
       robustness:
         info:
           Robustness factor for Briggs weighting.
@@ -281,7 +306,7 @@ cabs:
           rich_help_panel: Output
       weight-grid-out:
         info:
-          Write the applied Briggs weight factors on the occupied half of the padded uv grid.
+          Write Briggs factors on the occupied half of the padded uv grid, before the per-visibility UV taper.
           Requires --robustness and adds half a padded image per Stokes, band and time.
         dtype: bool
         default: false

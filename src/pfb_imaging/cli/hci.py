@@ -230,6 +230,13 @@ def hci(
             rich_help_panel="Performance",
         ),
     ] = 128,
+    quack: Annotated[
+        int,
+        typer.Option(
+            help="Discard this many timestamps from each end of every scan before forming images.",
+            rich_help_panel="Input",
+        ),
+    ] = 0,
     integrations_per_image: Annotated[
         int,
         typer.Option(
@@ -316,6 +323,27 @@ def hci(
             rich_help_panel="Imaging",
         ),
     ] = None,
+    uv_min: Annotated[
+        float | None,
+        typer.Option(
+            help="Minimum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_max: Annotated[
+        float | None,
+        typer.Option(
+            help="Maximum projected baseline in wavelengths at each channel (inclusive).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
+    uv_taper: Annotated[
+        float | None,
+        typer.Option(
+            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).",
+            rich_help_panel="Imaging",
+        ),
+    ] = None,
     robustness: Annotated[
         float | None,
         typer.Option(
@@ -373,7 +401,7 @@ def hci(
     weight_grid_out: Annotated[
         bool,
         typer.Option(
-            help="Write the applied Briggs weight factors on the occupied half of the padded uv grid. "
+            help="Write Briggs factors on the occupied half of the padded uv grid, before the per-visibility UV taper. "
             "Requires --robustness and adds half a padded image per Stokes, band and time.",
             rich_help_panel="Output",
         ),
@@ -603,6 +631,7 @@ def hci(
         max_simul_chunks=max_simul_chunks,
         images_per_chunk=images_per_chunk,
         spatial_chunk=spatial_chunk,
+        quack=quack,
         integrations_per_image=integrations_per_image,
         channels_per_image=channels_per_image,
         channels_per_bin=channels_per_bin,
@@ -614,6 +643,9 @@ def hci(
         nx=nx,
         ny=ny,
         psf_relative_size=psf_relative_size,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
         robustness=robustness,
         target=target,
         eta=eta,

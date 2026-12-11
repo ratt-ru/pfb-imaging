@@ -20,7 +20,7 @@ from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, be
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import channel_widths, load_detached
-from pfb_imaging.utils.weighting import as_contiguous_readonly_view, compute_sparse_counts, weight_data
+from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
 
 def needed_variables(ds: xr.Dataset, dc1: str, dc2: str | None, sigma_column: str | None, weight_column: str | None):
@@ -255,6 +255,7 @@ def stokes_vis(
     beam_lm=None,
     nthreads=1,
     double_accum=True,
+    uv_selection: UVSelection = UVSelection(),
 ):
     """
     MSv4 version of stokes2vis.
@@ -481,6 +482,7 @@ def stokes_vis(
     # Convert to Stokes. No gains are applied on this path -- the MSv2 stokes2vis
     # did, and `imager --gain-table` is refused rather than silently ignored (#333).
     # weight_data works on the MSv4 (time, baseline) grid; ant1_bl/ant2_bl are per baseline
+    taper = uv_selection.flag_samples(uvw, freq, flag)
     vis4, wgt4 = weight_data(
         as_contiguous_readonly_view(data.reshape(ntime, nbl, nchan, ncorr)),
         as_contiguous_readonly_view(weight.reshape(ntime, nbl, nchan, ncorr)),
@@ -499,6 +501,9 @@ def stokes_vis(
     data = np.moveaxis(vis4.reshape(ns, nrow, nchan), 0, -1)
     hand_weight = weight
     weight = np.moveaxis(wgt4.reshape(ns, nrow, nchan), 0, -1)
+    if taper is not None:
+        weight *= taper[:, :, None]
+        del taper
     corr = sorted(set(product))
     companion = _stokes_weighted_variance(hand_weight, weight, corr, poltype)
     del hand_weight, vis4, wgt4
