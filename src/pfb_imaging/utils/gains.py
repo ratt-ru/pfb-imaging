@@ -75,6 +75,24 @@ def gain_revision(term: str) -> str:
     return digest.hexdigest()
 
 
+def resolve_gain_terms(specs: Sequence[str | Path], nms: int) -> tuple[list[str], list[str]]:
+    """Pair terms with MSs and fingerprint each distinct term once, in the driver."""
+    terms = gain_terms(specs, nms)
+    paths = [os.path.realpath(term) for term in terms]
+    revisions = {path: gain_revision(path) for path in dict.fromkeys(paths)}
+    return terms, [revisions[path] for path in paths]
+
+
+def gain_arithmetic_warning(left: str, right: str, operator: str) -> str:
+    """Explain observed-frame column arithmetic when a DI gain correction follows."""
+    if operator == "+":
+        return f"--data-column {left}+{right} adds {right} in the observed frame before gain correction."
+    return (
+        f"--data-column {left}-{right} subtracts {right} in the observed frame before gain correction. "
+        f"To subtract an uncorrupted model prediction, use --data-column {left} --model-column {right}."
+    )
+
+
 def read_jones(
     flags: np.ndarray,
     gain_spec: str | None,
