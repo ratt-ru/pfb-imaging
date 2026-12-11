@@ -388,11 +388,15 @@ update it (and this page's `last_verified_commit`) in the same session.
   the abandoned `imager_rephase_and_interp_beam` branch onto the (Y, X) imager.
 - **Decision:** Pass 1 rephases data+UVW to a common phase centre (`--phase-dir`, defaulting to
   the field barycentre for multi-field selections) BEFORE weighting/averaging/COUNTS,
-  chgcentre-style (w-difference phase rotation). Both imagers preflight the selected UVW engine per measurement set (#280).
-  Auto compares katpoint and available casacore measures on recorded nonzero baselines at up
-  to three timestamps. An unusable engine is skipped in auto mode; an explicitly selected engine reports its error. Workers synthesize just the new centre if every sampled row agrees to
-  1 micrometre plus 10⁻⁸ of the baseline length. Otherwise they apply the chosen engine's
-  old-to-new differential rotation to the MS's own UVW. `--target` shifts the
+  chgcentre-style (w-difference phase rotation). Both imagers preflight the selected UVW
+  engine per measurement set (#280). Auto compares katpoint and available casacore measures
+  on recorded nonzero baselines at up to three timestamps, or every timestamp when those
+  three hold none. An unusable engine is skipped in auto mode; an explicitly selected engine
+  reports its error. Workers synthesize just the new centre if every sampled row agrees to
+  1 micrometre plus 10⁻⁸ of the baseline length and every row's `TIME_CENTROID` equals its
+  `TIME`; a row whose UVW was computed at an offset centroid would otherwise carry a w error
+  of about |b|·ω⊕·offset (0.65 m for 10 s on the VLA fixture). Otherwise they apply the
+  chosen engine's old-to-new differential rotation to the MS's own UVW. `--target` shifts the
   image centre within the tangent plane via the existing `center_x/center_y` machinery; the
   off-centre PSF ramp is predicted adjoint-by-construction (dirty2vis of a unit delta), and
   `set_wcs` carries the offset as a CRPIX shift (CRVAL stays the tangent point — facet

@@ -72,7 +72,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.uvw import choose_uvw_plan, same_phase_centre
+from pfb_imaging.utils.uvw import choose_uvw_plan, log_uvw_plans, same_phase_centre
 from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, UVSelection, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
@@ -1761,8 +1761,11 @@ def imager(
     if rephase:
         for ims, node, _, _, _, field_dir in selected:
             if ims not in uvw_plans and not same_phase_centre(radec_new, field_dir):
-                uvw_plans[ims] = choose_uvw_plan(node, field_dir, uvw_engine)
-                log.info(f"UVW preflight for {ms[ims]}: {uvw_plans[ims]}")
+                try:
+                    uvw_plans[ims] = choose_uvw_plan(node, field_dir, uvw_engine)
+                except (ImportError, ValueError) as e:
+                    log.error_and_raise(f"{ms[ims]}: {e}", type(e))
+        log_uvw_plans(log, ms, uvw_plans)
 
     def target_offset(time_out):
         """(l0, m0) of --target w.r.t. the tangent point, at time_out (unix s)."""

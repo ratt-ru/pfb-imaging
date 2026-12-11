@@ -81,6 +81,36 @@ def test_auto_katpoint_matches_independent_station_uvw_and_unix_time(ms_name, mo
         node["UVW"] = node.UVW.copy(data=np.zeros_like(recorded))
         assert choose_uvw_plan(node, old, "auto") == fallback
 
+        # A row whose UVW belongs to a TIME_CENTROID off its TIME cannot be
+        # resynthesised at TIME, so the exact match must fall back to differential.
+        node["UVW"] = node.UVW.copy(data=recorded)
+        assert choose_uvw_plan(node, old, "auto") == UVWPlan("katpoint", True)
+        centroid = node.TIME_CENTROID.values.copy()
+        centroid[-1, 0] += 10.0
+        node["TIME_CENTROID"] = node.TIME_CENTROID.copy(data=centroid)
+        assert choose_uvw_plan(node, old, "auto") == UVWPlan("katpoint", False)
+
+
+def test_probe_samples_every_timestamp_when_the_spread_ones_are_unusable(ms_name, monkeypatch):
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "pyrap" else real(name))
+    original = uvw_module._synthesize
+    probed = []
+
+    def spy(engine, stations, times, a1, a2, radec):
+        probed.append(np.unique(times))
+        return original(engine, stations, times, a1, a2, radec)
+
+    monkeypatch.setattr(uvw_module, "_synthesize", spy)
+    with xr.open_datatree(ms_name, **get_engine(ms_name)) as dt:
+        sel = select_vis_nodes(dt)[0]
+        node = dt[sel.path].isel(time=slice(0, 5))
+        coord = node.UVW.values.copy()
+        coord[[0, 2, 4]] = 0  # the three spread timestamps
+        node["UVW"] = node.UVW.copy(data=coord)
+        choose_uvw_plan(node, sel.field_radec, "auto")
+        assert probed and set(probed[0]) <= set(node.time.values[[1, 3]])
+
 
 def test_nonfinite_engine_prediction_cannot_win_auto(ms_name, monkeypatch):
     # Simulate a broken measures result without requiring the optional runtime.

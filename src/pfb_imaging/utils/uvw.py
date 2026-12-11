@@ -51,7 +51,8 @@ def _synthesize(
 class UVWPlan:
     """Engine selected for one MS and whether it reproduced the recorded UVW."""
 
-    engine: str = "measures"
+    # katpoint ships with [full]; measures needs the optional casacore extra
+    engine: str = "katpoint"
     direct: bool = False
 
     def rephase(
@@ -74,12 +75,26 @@ class UVWPlan:
         return recorded + delta, delta[:, 2:]
 
 
+def _centroids_at_time(node: xr.DataTree, tol: float = 1e-6) -> bool:
+    """Whether every recorded row's TIME_CENTROID equals its nominal TIME.
+
+    Direct mode synthesises at TIME. A row whose UVW was computed at a different
+    centroid (time averaging over partly flagged data, say) would then carry a
+    w error of order |b| * omega_earth * offset, which the differential form cancels.
+    """
+    if "TIME_CENTROID" not in node.ds:
+        return True
+    offset = np.abs(node.TIME_CENTROID.values - node.time.values[:, None])
+    return bool(np.all(offset[np.isfinite(offset)] <= tol))
+
+
 def choose_uvw_plan(node: xr.DataTree, field_dir: np.ndarray, requested: str) -> UVWPlan:
     """Compare available engines on up to three times and twelve real baselines per time.
 
     Direct substitution requires agreement on every sampled row to one micrometre
-    plus one part in 10^8 of its 3-D length. Otherwise retain the recorded sampling
-    and apply the best engine's old-to-new differential rotation.
+    plus one part in 10^8 of its 3-D length, and every row's TIME_CENTROID to equal
+    its TIME. Otherwise retain the recorded sampling and apply the best engine's
+    old-to-new differential rotation.
     """
     if requested not in ("auto", "katpoint", "measures"):
         raise ValueError(f"Unknown --uvw-engine {requested!r}")
@@ -92,11 +107,15 @@ def choose_uvw_plan(node: xr.DataTree, field_dir: np.ndarray, requested: str) ->
     antennas = node["antenna_xds"]
     a1, a2 = baseline_antennas(node, antennas.antenna_name.values)
     stations = antennas.ANTENNA_POSITION.values
-    ti = np.unique(np.linspace(0, node.sizes["time"] - 1, 3, dtype=int))
-    coord = node.UVW.isel(time=ti).values
-    lengths = np.linalg.norm(coord, axis=-1)
-    it, ib = np.nonzero(np.isfinite(lengths) & (lengths > 1) & (a1 != a2))
-    if not it.size:
+    # Three spread timestamps normally suffice; if all of their rows are padded
+    # or zero, fall back to every timestamp before giving up on the probe.
+    for ti in (np.unique(np.linspace(0, node.sizes["time"] - 1, 3, dtype=int)), np.arange(node.sizes["time"])):
+        coord = node.UVW.isel(time=ti).values
+        lengths = np.linalg.norm(coord, axis=-1)
+        it, ib = np.nonzero(np.isfinite(lengths) & (lengths > 1) & (a1 != a2))
+        if it.size:
+            break
+    else:
         return UVWPlan("katpoint" if requested == "auto" else requested)
     # Cover the range of lengths, including the longest measured spacing at each time.
     picks = []
@@ -123,4 +142,14 @@ def choose_uvw_plan(node: xr.DataTree, field_dir: np.ndarray, requested: str) ->
             f"No usable --uvw-engine {requested} prediction on {node.path}; check station positions and times"
         )
     best = min(scores, key=scores.get)
-    return UVWPlan(best, scores[best] <= 1)
+    return UVWPlan(best, scores[best] <= 1 and _centroids_at_time(node))
+
+
+def log_uvw_plans(log, ms: list[str], plans: dict) -> None:
+    """Log the UVW engine choice once per distinct plan, naming MSs only for short lists."""
+    by_plan = {}
+    for ims, plan in sorted(plans.items()):
+        by_plan.setdefault(plan, []).append(ms[ims])
+    for plan, names in by_plan.items():
+        where = ", ".join(names) if len(names) <= 8 else f"{len(names)} measurement sets"
+        log.info(f"UVW preflight {plan}: {where}")

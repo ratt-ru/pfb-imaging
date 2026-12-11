@@ -49,7 +49,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
-from pfb_imaging.utils.uvw import UVWPlan, choose_uvw_plan, same_phase_centre
+from pfb_imaging.utils.uvw import UVWPlan, choose_uvw_plan, log_uvw_plans, same_phase_centre
 from pfb_imaging.utils.weighting import UVSelection
 
 # module scope so the spawned planning processes, which re-import this module, filter too
@@ -717,8 +717,7 @@ def hci(
         else:
             for ims, args in missing.items():
                 plan.uvw_plans[ims] = _probe_uvw_ms(*args)
-        for ims, uvw_plan in plan.uvw_plans.items():
-            log.info(f"UVW preflight for {ms[ims]}: {uvw_plan}")
+        log_uvw_plans(log, ms, plan.uvw_plans)
     out_ra_deg, out_dec_deg = image_centre_deg(
         plan.field_radecs[:, 0], plan.field_radecs[:, 1], phase_dir, target, plan.out_times
     )
