@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T13:56:41Z
-last_verified_commit: b76325e
+timestamp: 2026-12-11T15:45:54Z
+last_verified_commit: 5be8893
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -615,6 +615,23 @@ update it (and this page's `last_verified_commit`) in the same session.
   `beam_gain_for_source`); `tests/test_hci_common.py::test_hci_beam_band_*`,
   `tests/test_hci.py::test_hci_refusals_before_ray`;
   image-and-beam-orientation.md §5, §7.
+
+- **Per-window beam selection (#359).** `--beam-model auto` resolves each selected node's
+  full spectral window on MeerKAT and MeerKAT+. This precedes frequency cuts because a cut
+  can put a UHF or L observation wholly inside their overlap. Consistent receiver labels
+  in the SPW or frequency-group name can disambiguate it. The measured products are U, L,
+  S0 and S4. Detection also considers the physical S1, S2 and S3 tunings. A narrow
+  unlabelled 2.5 GHz SPW fits S0, S1, S2 and S3 and requires a receiver label or an
+  explicit beam. A full-width S0 or S4 SPW identifies its tuning by frequency alone.
+  Nominal edges take priority. If a channel centre overshoots its nominal edge, its own
+  absolute channel width supplies up to one channel of tolerance. The two edge widths come
+  from MSv4 `CHANNEL_WIDTH` for irregular channels or frequency metadata for regular channels.
+  Ambiguous, contradictory or unsupported metadata raises before imaging or MS
+  column creation. A mixed-band job builds one recipe per detected band and baseline group.
+  The actual frequencies checked are those used on the selected channels (D28, D59).
+  Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py` and the nominal passbands
+  published in [SARAO's MeerKAT instrument table](https://www.sarao.ac.za/wp-content/uploads/2024/04/SARAO_Anniversary_Report20_Resized.pdf#page=43)
+  and [Table A1, "Frequency range of the MeerKAT S sub-bands"](https://academic.oup.com/view-large/500078162).
 
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
 
@@ -2518,7 +2535,9 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `--rebuild-scratch`. The package version is recorded but not compared, so a release does not discard
   every cache (a reuse across versions warns); `SCRATCH_SCHEMA` is bumped when what pass 1
   writes changes. A beam model
-  passed as an object (tests) cannot be compared and never matches. Under
+  passed as an object (tests) cannot be compared and never matches. Automatic beam selection
+  has a distinct, case-normalised pass-1 key (#359). As with any input edited in place,
+  changing the MS receiver metadata requires `--rebuild-scratch`. Under
   `--weight-on-image-grid` (the default, D66) the counts follow the image, so a change of cell
   or field of view rebuilds, while robustness, `--filter-counts-level`, `--npix-super`,
   `--weight-grouping`, `--concat-row`, `--transfer-model-from` and product selection reuse.

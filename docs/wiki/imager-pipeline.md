@@ -148,6 +148,11 @@ scan and pass 1 entirely and goes straight to the counts reduction, replacing th
 `--overwrite` governs only the `.dt`, which is refused before anything runs when it exists
 without it.
 
+For `--beam-model auto`, a fresh pass 1 resolves the receiver on each node’s full
+spectral window. The wizard for a receiver validates the selected frequency extent
+of its own windows. Each piece carries the recipe for its receiver and baseline
+group. Reuse skips that metadata scan and all wizard construction (D25, D67).
+
 1. **Pass 1** (`utils/stokes2vis.stokes_vis`, one Ray task per fine piece): load the
    node subset, column arithmetic (`dc1 [+|-] dc2`), Stokes conversion via `weight_data`,
    channel-average/BDA, the piece's **effective frequency** (natural-weight-weighted mean

@@ -1,4 +1,7 @@
+from collections.abc import Iterable
+
 import numpy as np
+import xarray as xr
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from meerkat_beams.utils import beam_on_grid
@@ -6,6 +9,8 @@ from pfb_model_spec.utils.degrid import pixel_lm
 from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
+from pfb_imaging.utils.baselines import MEERKAT_TELESCOPE_NAMES
+from pfb_imaging.utils.msv4 import channel_widths
 
 # meerkat-beams merges parallactic angles that agree to within this many degrees
 # before rotation-averaging (landmanbester/meerkat-beams#39). Within 1 deg of the
@@ -29,6 +34,93 @@ BEAM_CELL_TOL = 1e-4
 # dish diameter (m) behind each meerkat-beams product: the largest dish in the
 # group, which bounds the error from above for every group
 BEAM_DISH_DIAMETER = {None: 13.5, "MM": 13.5, "MPM": 15.0, "MPMP": 15.0}
+
+
+# Measured MeerKAT beam products and their nominal passbands (Hz).
+BEAM_BANDS_HZ = {"U": (544e6, 1088e6), "L": (856e6, 1712e6), "S0": (1750e6, 2625e6), "S4": (2625e6, 3500e6)}
+
+# All physical receiver tunings are candidates when interpreting a narrow SPW,
+# including those without a measured beam. See wiki design-decisions D25.
+RECEIVER_BANDS_HZ = {
+    **BEAM_BANDS_HZ,
+    "S1": (1968.75e6, 2843.75e6),
+    "S2": (2187.5e6, 3062.5e6),
+    "S3": (2406.25e6, 3281.25e6),
+}
+
+
+def detect_beam_band(node: xr.DataTree) -> str:
+    """Select the MeerKAT beam from a node's telescope and full, uncut spectral window."""
+    telescope = node["antenna_xds"].attrs.get("overall_telescope_name")
+    if str(telescope).strip().lower() not in MEERKAT_TELESCOPE_NAMES:
+        raise ValueError(f"--beam-model auto needs a MeerKAT telescope; {node.path} reports {telescope!r}")
+    freq = node.ds.frequency
+    values = freq.values
+    if not values.size or not np.isfinite(values).all():
+        raise ValueError(f"--beam-model auto requires finite channel frequencies in {node.path}")
+    lo, hi = values.min(), values.max()
+
+    def matching(lo: float, hi: float) -> list[str]:
+        return [band for band, (start, stop) in RECEIVER_BANDS_HZ.items() if start <= lo and hi <= stop]
+
+    bands = matching(lo, hi)
+    # Known receiver labels may disambiguate a narrow overlapping SPW. Both
+    # MS fields are free text, so a generic name such as spw0 is uninformative.
+    labels = set()
+    for key in ("frequency_group_name", "spectral_window_name"):
+        label = str(freq.attrs.get(key, "")).strip().upper().removesuffix("-BAND")
+        if label in RECEIVER_BANDS_HZ and label not in BEAM_BANDS_HZ:
+            raise ValueError(f"{node.path} identifies {label}, which has no measured beam for --beam-model auto")
+        if label == "UHF":
+            label = "U"
+        if label in BEAM_BANDS_HZ:
+            labels.add(label)
+    if len(labels) > 1:
+        raise ValueError(f"{node.path} has conflicting receiver labels {sorted(labels)}")
+    label = next(iter(labels), None)
+    if not bands or (label is not None and label not in bands):
+        # A regrid can move a channel centre just outside the nominal band. Only
+        # its own width supplies tolerance; descending SPWs reverse the two edges.
+        edge_idx = [int(values.argmin()), int(values.argmax())]
+        widths = np.abs(channel_widths(node.ds).isel(frequency=edge_idx).values)
+        lo_slack, hi_slack = np.where(np.isfinite(widths), widths, 0.0)
+        bands = matching(lo + lo_slack, hi - hi_slack)
+    if label is not None:
+        if label not in bands:
+            raise ValueError(
+                f"{node.path} identifies receiver {label}, outside its beam range at {lo / 1e6:g}–{hi / 1e6:g} MHz"
+            )
+        return label
+    if len(bands) == 1:
+        band = bands[0]
+        if band not in BEAM_BANDS_HZ:
+            raise ValueError(f"{node.path} matches {band}, which has no measured beam for --beam-model auto")
+        return band
+    raise ValueError(
+        f"--beam-model auto cannot identify one beam for {node.path} ({lo / 1e6:g}–{hi / 1e6:g} MHz; "
+        f"matching receiver bands: {', '.join(bands) or 'none'}). Select an explicit --beam-model."
+    )
+
+
+def beam_frequency_ranges(nodes: Iterable[tuple[str, np.ndarray]]) -> dict[str, tuple[float, float]]:
+    """Bound the selected frequencies per receiver without concatenating scans' channel arrays.
+
+    Automatic detection already checked that each full spectral window is finite.
+    The beam wizard checks a continuous interval, so its two extrema suffice.
+    """
+    ranges = {}
+    for band, freq in nodes:
+        lo, hi = ranges.get(band, (np.inf, -np.inf))
+        ranges[band] = (min(lo, float(freq.min())), max(hi, float(freq.max())))
+    return ranges
+
+
+def beam_wizard_options(band: str, group: str | None = None) -> dict[str, str]:
+    """Build a detached wizard recipe for the requested band and baseline group."""
+    options = {"band": band, "freq_extrapolation": BEAM_FREQ_EXTRAPOLATION}
+    if group not in (None, "all"):
+        options["group"] = group
+    return options
 
 
 def beam_grid(max_freq: float, dish_diameter: float, radius_deg: float, tol: float = BEAM_CELL_TOL) -> np.ndarray:

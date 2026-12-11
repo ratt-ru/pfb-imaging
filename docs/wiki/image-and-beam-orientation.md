@@ -110,7 +110,7 @@ parameters. A zero-weight image gets the null beam 0, 0, 0.
 
 ## 3. BeamWizard semantics that matter here
 
-* `hci_beam_wizard` builds a **BDS-only** `BeamWizard(band=<--beam-model>,
+* `hci_beam_wizard` builds a **BDS-only** `BeamWizard(band=<resolved band>,
   freq_extrapolation="scale")`, as imager and degrid do, so it has no default
   pointing and every call passes one (design-decisions.md D69). Until #402/#417
   it attached the hci scaffold, which made the wizard's pointing default to the
@@ -254,7 +254,7 @@ single-precision threading noise ~1e-7; `psf_pa` exactly). The interim
 no-reprojection state (`a516530`, the jagged-gain sampling experiment for
 breifast#208 — which ruled out coarse sampling as the cause) is gone. So is the
 zarr-beam branch, along with its hack and the pre-D19 reproject bugs: `hci`'s
-`--beam-model` accepts only a meerkat-beams band name (design-decisions.md D25),
+`--beam-model` selects a meerkat-beams band explicitly or per window with `auto` (design-decisions.md D25),
 after which `utils/beam.reproject_and_interp_beam` was removed as dead code.
 
 hci's placement against the cube's own pixel convention, rephased and with a

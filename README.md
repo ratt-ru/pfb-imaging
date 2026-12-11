@@ -234,6 +234,14 @@ The `--suffix` parameter (default `main`) namespaces the deconvolution outputs.
 In `pfb hci`, the sun can be imaged by setting `--target sun --suffix sun`;
 `--target` accepts any object recognised by `astropy` or `HH:MM:SS,DD:MM:SS` format.
 
+### Automatic MeerKAT beam selection
+
+Use `--beam-model auto` with `pfb imager`, `pfb degrid` or `pfb hci` to select a measured
+beam for each spectral window of a MeerKAT or MeerKAT+ observation. Supported bands are U,
+L, S0 and S4. Detection uses the full window, including channels outside your frequency
+selection. A receiver label can distinguish UHF and L in their overlapping range.
+If the metadata leaves the choice ambiguous, supply the receiver explicitly.
+
 ## Parallelism settings
 
 `pfb imager` takes two budgets and shares them out afresh in each of its passes:
