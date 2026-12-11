@@ -320,6 +320,7 @@ class HciWorkerImpl:
         ny_psf: PSF size in y.
         data_group: MSv4 data group.
         gain_specs: One gain term (or None) per MS.
+        gain_revisions: Each gain term's on-disk revision, keying the gain cache (or None).
         beam_model: A BeamWizard, a receiver-keyed map of Multiton recipes for automatic selection, or None.
     """
 
@@ -333,6 +334,7 @@ class HciWorkerImpl:
         gain_specs: list[str | None] | None = None,
         beam_model=None,
         uvw_plans: dict[int, UVWPlan] | None = None,
+        gain_revisions: list[str | None] | None = None,
     ) -> None:
         self._dts = [Multiton(xr.open_datatree, name, **get_engine(name)) for name in msnames]
         self._cfg = cfg
@@ -340,6 +342,7 @@ class HciWorkerImpl:
         self._ny_psf = ny_psf
         self._data_group = data_group
         self._gain_specs = gain_specs or [None] * len(msnames)
+        self._gain_revisions = gain_revisions or [None] * len(msnames)
         self._beam_model = beam_model
         self._uvw_plans = uvw_plans or {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hci-read")
@@ -353,7 +356,14 @@ class HciWorkerImpl:
         """Read one item; returns ``(ItemData, wall seconds)``, timed on whichever thread ran it."""
         t0 = time.perf_counter()
         node = self._dts[item.ms_index].instance[item.node_path]
-        inp = read_item(node, item.region, self._cfg, self._data_group, self._gain_specs[item.ms_index])
+        inp = read_item(
+            node,
+            item.region,
+            self._cfg,
+            self._data_group,
+            self._gain_specs[item.ms_index],
+            gain_revision=self._gain_revisions[item.ms_index],
+        )
         return inp, time.perf_counter() - t0
 
     def image(self, item, next_item=None) -> tuple[dict, dict]:

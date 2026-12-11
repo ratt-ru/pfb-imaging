@@ -113,6 +113,7 @@ def read_item(
     cfg: HciConfig,
     data_group: str = "base",
     gain_spec: str | None = None,
+    gain_revision: str | None = None,
 ) -> ItemData:
     """Read one image's visibilities from an MSv4 node into plain numpy.
 
@@ -127,6 +128,7 @@ def read_item(
         cfg: Imaging options; only the column names and precision are used here.
         data_group: Data group whose field_and_source subtable gives the phase centre.
         gain_spec: Optional QuartiCal gain term (``gains.qc/NET``) to apply.
+        gain_revision: The term's on-disk revision, keying the process-local gain cache.
 
     Returns:
         The image's :class:`ItemData`.
@@ -200,7 +202,19 @@ def read_item(
     del ds, fns, grp
 
     complex_type = np.complex64 if cfg.precision.lower() == "single" else np.complex128
-    jones = read_jones(flag, gain_spec, scan_name, times_unix, freq, ant_names, ant1, ant2, field_name, complex_type)
+    jones = read_jones(
+        flag,
+        gain_spec,
+        scan_name,
+        times_unix,
+        freq,
+        ant_names,
+        ant1,
+        ant2,
+        field_name,
+        complex_type,
+        revision=gain_revision,
+    )
 
     return ItemData(
         data=data,

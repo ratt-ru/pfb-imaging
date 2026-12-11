@@ -1512,8 +1512,11 @@ def imager(
 
     revisions = None
     if gain_table is not None:
-        gain_table = gain_terms(gain_table, len(ms))
-        revisions = [gain_revision(spec) for spec in gain_table]
+        try:
+            gain_table = gain_terms(gain_table, len(ms))
+            revisions = [gain_revision(spec) for spec in gain_table]
+        except (ValueError, FileNotFoundError) as e:
+            log.error_and_raise(str(e), type(e))
         opts_dict["gain_table"] = gain_table
 
     if l2_reweight_dof is not None:
@@ -1606,6 +1609,16 @@ def imager(
     # matches is reused and pass 1 is skipped; the image grid enters through
     # the counts grid, compared below once the record's data extent is known.
     dc1, dc2, operator = parse_data_column(data_column)
+    if gain_table is not None and operator is not None:
+        log.warning(
+            f"--data-column {data_column} combines {dc2} in the observed frame, before gain correction: "
+            f"{dc2} is not corrupted by the gains. For an uncorrupted model prediction use --model-column {dc2}."
+        )
+    if model_column is not None and transfer_model_from is not None:
+        log.warning(
+            f"--model-column {model_column} is subtracted in pass 1 and --transfer-model-from subtracts its model "
+            "again in pass 2: make sure the two models are disjoint, or the residual is subtracted twice."
+        )
     visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
     inputs = pass1_inputs(
         ms=ms,

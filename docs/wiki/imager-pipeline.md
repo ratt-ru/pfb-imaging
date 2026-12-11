@@ -175,8 +175,12 @@ observed-frame input expression before these operations. An expression can subtr
 different observed component. Specifying the same subtracted column again as the explicit
 model is an error, including when the two spellings resolve to the same variable in a data
 group. Use the plain observed column with `--model-column` for gain-aware subtraction.
-The imager fingerprints the gain term's metadata and chunk file paths, sizes and
-timestamps for scratch reuse.
+Both drivers warn when an `A±B` expression meets `--gain-table`, because `B` is then not
+corrupted by the gains. The imager also warns when `--model-column` meets
+`--transfer-model-from`, whose model pass 2 subtracts again.
+Both drivers fingerprint the gain term's metadata and chunk file paths, sizes and
+timestamps. The imager keys scratch reuse on it, and both key the process-local gain
+cache on it, so a term rewritten in place is never served stale.
 For a paired HCI dirty image the worker also calibrates the unsubtracted column. When that
 column is the observed input, it supplies both products from one MS read. Both products
 use the final selected samples, including gain flags and per-channel uv cuts.
