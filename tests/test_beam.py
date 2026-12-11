@@ -272,9 +272,11 @@ def test_auto_beam_uses_full_spw_for_chronological_quacked_views(mixed_beam_ms):
         np.testing.assert_allclose(overlap.out_freqs, [1e9], rtol=1e-14)
 
 
-def test_degrid_mixed_spw_preflights_only_its_beams_evaluation_frequencies(
+def test_degrid_mixed_spw_preflight_and_replica_route_the_matching_beam(
     mixed_beam_ms, simple_mds, tmp_path, monkeypatch
 ):
+    from unittest.mock import Mock
+
     from pfb_imaging.core import degrid as degrid_mod
 
     checked = {}
@@ -286,12 +288,32 @@ def test_degrid_mixed_spw_preflights_only_its_beams_evaluation_frequencies(
         def check_freqs(self, freq):
             checked[self.band] = np.unique(freq)
 
-    def stop(*args, **kwargs):
-        raise RuntimeError("stop before column creation")
+    class PredictionReachedError(Exception):
+        pass
+
+    routed = []
+
+    def probe(node_ds, *, wizards, **kwargs):
+        routed.append((node_ds.frequency.values.copy(), wizards["all"].band))
+        raise PredictionReachedError
+
+    def run_replica(**kwargs):
+        replica = degrid_mod.Degridder.func_or_class(**kwargs)
+        try:
+            for ims, path in kwargs["beam_bands"]:
+                item = degrid_mod.WorkItem(ims, path, {"frequency": slice(0, 1), "time": slice(0, 1)})
+                with pytest.raises(PredictionReachedError):
+                    replica._degrid(item)
+        finally:
+            replica._executor.shutdown()
+        raise RuntimeError("replica dispatch checked")
 
     monkeypatch.setattr(degrid_mod, "BeamWizard", Wizard)
-    monkeypatch.setattr(degrid_mod, "ensure_model_columns", stop)
-    with pytest.raises(RuntimeError, match="stop before column creation"):
+    monkeypatch.setattr(degrid_mod, "ensure_model_columns", Mock())
+    monkeypatch.setattr(degrid_mod, "init_ray", Mock())
+    monkeypatch.setattr(degrid_mod.Degridder, "options", Mock(return_value=Mock(bind=run_replica)))
+    monkeypatch.setattr(degrid_mod, "degrid_region", probe)
+    with pytest.raises(RuntimeError, match="replica dispatch checked"):
         degrid_mod.degrid(
             [mixed_beam_ms],
             str(tmp_path / "out"),
@@ -303,12 +325,15 @@ def test_degrid_mixed_spw_preflights_only_its_beams_evaluation_frequencies(
             freq_range="1.2e9:2.2e9",
             spectral="linear",
         )
+    assert sorted((freq.max(), band) for freq, band in routed) == [(1.7e9, "L"), (2.5e9, "S0")]
     # Three-channel chunks evaluate their beam at each endpoint.
     np.testing.assert_array_equal(checked["L"], np.array([1200, 1400, 1500, 1700]) * 1e6)
     np.testing.assert_array_equal(checked["S0"], np.array([1800, 1900, 2000, 2200]) * 1e6)
 
 
-def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_beam_ms, tmp_path, monkeypatch):
+def test_imager_mixed_spw_preflight_and_pass_one_route_the_matching_beam(mixed_beam_ms, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
     from pfb_imaging.core import imager as imager_mod
 
     checked = {}
@@ -321,12 +346,15 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
         def check_freqs(self, freq):
             checked[self.band] = np.asarray(freq)
 
-    def stop(*args, **kwargs):
-        raise RuntimeError("stop before pass one")
+    routed = []
+
+    def probe(*, node_dt, beam_model, baseline_group, **kwargs):
+        routed.append((node_dt.frequency.values.copy(), beam_model.instance.band, baseline_group))
 
     monkeypatch.setattr(imager_mod, "BeamWizard", Wizard)
-    monkeypatch.setattr(imager_mod, "init_ray", stop)
-    with pytest.raises(RuntimeError, match="stop before pass one"):
+    monkeypatch.setattr(imager_mod.safe_stokes_vis, "options", Mock(return_value=Mock(remote=probe)))
+    monkeypatch.setattr(imager_mod.ray, "wait", Mock(side_effect=RuntimeError("pass one submitted")))
+    with pytest.raises(RuntimeError, match="pass one submitted"):
         imager_mod.imager(
             [mixed_beam_ms],
             str(tmp_path / "out"),
@@ -336,6 +364,10 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
             field_of_view=1.0,
             keep_ray_alive=True,
         )
+    assert {band for _, (band, _), _ in routed} == {"L", "S0"}
+    for freq, (band, group), baseline_group in routed:
+        assert band == ("L" if freq.max() < 1.75e9 else "S0")
+        assert group is None and baseline_group == "all"
     np.testing.assert_array_equal(checked[("L", None)], np.array([1200, 1700]) * 1e6)
     np.testing.assert_array_equal(checked[("S0", None)], np.array([1800, 2200]) * 1e6)
     assert imager_mod.pass1_inputs(beam_model="AUTO") == imager_mod.pass1_inputs(beam_model="auto")
@@ -344,8 +376,9 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
     # Group products exist only in L. The narrow selection reaches the wizard
     # through the chronologically trimmed node and preserves all three groups.
     checked.clear()
+    routed.clear()
     monkeypatch.setattr(imager_mod, "resolve_group_beam_cache", lambda band, groups: None)
-    with pytest.raises(RuntimeError, match="stop before pass one"):
+    with pytest.raises(RuntimeError, match="pass one submitted"):
         imager_mod.imager(
             [mixed_beam_ms],
             str(tmp_path / "grouped"),
@@ -357,6 +390,8 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
             field_of_view=1.0,
             keep_ray_alive=True,
         )
+    assert {baseline_group for _, _, baseline_group in routed} == {"MM", "MPM", "MPMP"}
+    assert all(recipe == ("L", group) for _, recipe, group in routed)
     assert set(checked) == {("L", "MM"), ("L", "MPM"), ("L", "MPMP")}
     for frequencies in checked.values():
         np.testing.assert_allclose(frequencies, [1e9], rtol=1e-14)
