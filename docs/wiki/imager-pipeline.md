@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-09T17:38:43Z
-last_verified_commit: 3704642
+timestamp: 2026-12-11T15:16:22Z
+last_verified_commit: aec08aa
 ---
 
 # MSv4 DataTree imager pipeline
@@ -227,8 +227,15 @@ group. Reuse skips that metadata scan and all wizard construction (D25, D67).
    Both imaging commands evaluate the inclusive wavelength limits (`--uv-min`, `--uv-max`)
    and inner taper (`--uv-taper`, Gaussian sigma in wavelengths) at each raw channel's
    projected baseline after rephasing (#418). Cut samples drop out of the image and its density
-   grid. The taper scales the Stokes weights before density weighting and averaging.
-   The original hand precisions supply the imager's propagated noise.
+   grid. HCI exports the Briggs-only factor in `weight_grid`. It multiplies the per-visibility taper into the imaging weights
+   after its Briggs weighting, because its density is the sum of the weights in each cell and a
+   tapered density would divide the taper back out under uniform weighting. The imager scales
+   the Stokes weights before averaging; its default `--weight-density counts` counts raw
+   samples, so the taper survives. It refuses `--uv-taper` with `--weight-density weights`
+   under robust weighting, whose density would hold the tapered weights. The same limit
+   applies when L2 reconstructs the transferred model's Briggs fit, even if the current
+   run uses natural or counts weighting. With a UV taper, use a model fitted with counts
+   density or natural weighting. The original hand precisions supply the imager's propagated noise.
 
    **The beam grid** is sized once by the driver, in `core/imager.field_beam_axis` (katbeam
    uses the same cell and reach, uncapped, and rotates coordinates for its rotation average,
@@ -408,8 +415,10 @@ apply `--quack N` to the distinct timestamps of each selected scan before dividi
 image regions. A scan with at most 2N timestamps drops out. Both planners group integrations
 in chronological order (#212). Ordered MSv4 nodes keep contiguous time slices. Permuted nodes
 carry the original indices of each chronological block through to the visibility and gain reads.
-For an existing imager scratch made from an unordered MS before #212, use `--rebuild-scratch`
-once to regenerate its time bins. The imager's
+The imager numbers blocks by their first selected time across MSs. Matching scan names
+and integration times share a block across SPWs. Separate observations can reuse scan
+numbers and still receive distinct IDs. Use `--rebuild-scratch` once for an older scratch
+from permuted times, out-of-order MSs or repeated scan names to regenerate those time bins. The imager's
 transfer tangent-point check (D52) uses `wrapped_angle_diff`.
 
 `degrid` also shares the baseline-group machinery in `utils/baselines.py`

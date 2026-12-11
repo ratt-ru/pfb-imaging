@@ -10,6 +10,7 @@ from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.baselines import MEERKAT_TELESCOPE_NAMES
+from pfb_imaging.utils.msv4 import channel_widths
 
 # meerkat-beams merges parallactic angles that agree to within this many degrees
 # before rotation-averaging (landmanbester/meerkat-beams#39). Within 1 deg of the
@@ -58,7 +59,11 @@ def detect_beam_band(node: xr.DataTree) -> str:
     if not values.size or not np.isfinite(values).all():
         raise ValueError(f"--beam-model auto requires finite channel frequencies in {node.path}")
     lo, hi = values.min(), values.max()
-    bands = [band for band, (start, stop) in RECEIVER_BANDS_HZ.items() if start <= lo and hi <= stop]
+
+    def matching(lo: float, hi: float) -> list[str]:
+        return [band for band, (start, stop) in RECEIVER_BANDS_HZ.items() if start <= lo and hi <= stop]
+
+    bands = matching(lo, hi)
     # Known receiver labels may disambiguate a narrow overlapping SPW. Both
     # MS fields are free text, so a generic name such as spw0 is uninformative.
     labels = set()
@@ -72,8 +77,15 @@ def detect_beam_band(node: xr.DataTree) -> str:
             labels.add(label)
     if len(labels) > 1:
         raise ValueError(f"{node.path} has conflicting receiver labels {sorted(labels)}")
-    if labels:
-        label = labels.pop()
+    label = next(iter(labels), None)
+    if not bands or (label is not None and label not in bands):
+        # A regrid can move a channel centre just outside the nominal band. Only
+        # its own width supplies tolerance; descending SPWs reverse the two edges.
+        edge_idx = [int(values.argmin()), int(values.argmax())]
+        widths = np.abs(channel_widths(node.ds).isel(frequency=edge_idx).values)
+        lo_slack, hi_slack = np.where(np.isfinite(widths), widths, 0.0)
+        bands = matching(lo + lo_slack, hi - hi_slack)
+    if label is not None:
         if label not in bands:
             raise ValueError(
                 f"{node.path} identifies receiver {label}, outside its beam range at {lo / 1e6:g}–{hi / 1e6:g} MHz"

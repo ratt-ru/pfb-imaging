@@ -21,7 +21,14 @@ from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, be
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.memprof import profile_task, task_memory
 from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
-from pfb_imaging.utils.msv4 import VisibilityColumns, imaging_basis, load_detached, sample_flags, sample_weights
+from pfb_imaging.utils.msv4 import (
+    VisibilityColumns,
+    channel_widths,
+    imaging_basis,
+    load_detached,
+    sample_flags,
+    sample_weights,
+)
 from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
 
@@ -491,12 +498,7 @@ def stokes_vis(
     fns = node_dt[grp["field_and_source"].rsplit("/", 1)[-1]].ds
     radec = fns.FIELD_PHASE_CENTER_DIRECTION.sel(field_name=field_name).values
 
-    # CHANNEL_WIDTH will only be in data_vars if it's not regular, otherwise it's an attr of frequency coord
-    if "CHANNEL_WIDTH" in ds.data_vars:
-        chan_width = ds.CHANNEL_WIDTH.values
-    else:
-        cw = ds.frequency.attrs["channel_width"]["data"]
-        chan_width = np.full(freq.size, cw, dtype=np.float64)
+    chan_width = channel_widths(ds).values
 
     # Everything this task needs is now extracted into plain numpy arrays;
     # release the loaded input Dataset/DataTree so the raw c64/f32 inputs die

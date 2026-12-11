@@ -909,7 +909,7 @@ def scan_ms(
             ds = node.ds.isel(frequency=slice(sel.chan0, sel.chan0 + sel.nchan))
             freqs_node = ds.frequency.load().values
             all_freqs.append(freqs_node)
-            all_chan_widths.append(ds.frequency.attrs["channel_width"]["data"])
+            all_chan_widths.append(sel.chan_width)
             # xarray-ms establishes a regular grid over irregular or missing data,
             # inserting nans (xarray reads them as missing data)
             uvw = ds.UVW.load().values
@@ -1266,6 +1266,29 @@ def check_beam_reach(field_centres, grid_radec, offsets, nx, ny, cell_rad, axis_
         )
 
 
+def chronological_time_ids(
+    scan_times: list[tuple[str, np.ndarray]], integrations_per_image: int | None
+) -> list[list[int]]:
+    """Return chronological block IDs for each selected node, in input order.
+
+    Different observations can reuse scan numbers. Blocks share an ID only when
+    the scan and its selected integration times coincide, including across SPWs.
+    """
+    node_blocks = []
+    for scan_name, times in scan_times:
+        times = np.asarray(times, dtype=np.float64)
+        ipi = times.size if integrations_per_image in (0, None, -1) else integrations_per_image
+        blocks = []
+        for start in range(0, times.size, ipi):
+            # Compare the leading timestamp numerically for time ordering; the
+            # remaining times distinguish irregular blocks with the same start.
+            blocks.append((times[start], scan_name, times[start + 1 : start + ipi].tobytes()))
+        node_blocks.append(blocks)
+    unique_blocks = {block for blocks in node_blocks for block in blocks}
+    tids = {block: tid for tid, block in enumerate(sorted(unique_blocks))}
+    return [[tids[block] for block in blocks] for blocks in node_blocks]
+
+
 @pfb_logging.log_exceptions
 def imager(
     ms: list[Path],
@@ -1412,6 +1435,16 @@ def imager(
         log.error_and_raise(f"weight_density must be one of {DENSITIES}, got {weight_density!r}", ValueError)
     if robustness is None and weight_density != "counts":
         log.warning(f"weight_density {weight_density!r} has no effect under natural weighting")
+    if quack < 0:
+        log.error_and_raise("--quack must be non-negative", ValueError)
+    if uv_taper is not None and robustness is not None and weight_density == "weights":
+        # Pass 1 sums the already tapered (and averaged) weights into WSUM_VALUE,
+        # so this density would divide the taper back out of the Briggs weights.
+        log.error_and_raise(
+            "--uv-taper with --weight-density weights would cancel the taper under robust "
+            "weighting; use --weight-density counts",
+            ValueError,
+        )
 
     msnames = []
     for ms_path in ms:
@@ -1482,6 +1515,12 @@ def imager(
             l2 = l2_config(l2_reweight_dof, transfer_ds.attrs)
         except ValueError as e:
             log.error_and_raise(str(e), ValueError)
+        if uv_taper is not None and l2.fit_robustness is not None and l2.fit_density == "weights":
+            log.error_and_raise(
+                "--uv-taper cannot reconstruct the L2 model's Briggs weight-sum density from tapered sample weights. "
+                "Use a model fitted with --weight-density counts or omit --uv-taper.",
+                ValueError,
+            )
         if l2.fit_weighting == "unknown":
             log.warning(
                 f"{transfer_model_from} does not record the weighting its model was fitted with: L2 reweighting "
@@ -1749,10 +1788,16 @@ def imager(
         # subsets, so baseline_id indices are only valid for their own node.
         node_bands = [beam_model] * len(selected)
         if isinstance(beam_model, str) and beam_model.lower() == "auto":
-            node_bands = [detect_beam_band(node) for _, node, *_ in selected]
+            try:
+                node_bands = [detect_beam_band(node) for _, node, *_ in selected]
+            except ValueError as e:
+                log.error_and_raise(str(e), ValueError)
             if baseline_groups:
                 for band in set(node_bands):
-                    preflight_baseline_groups(band, antenna_groups)
+                    try:
+                        preflight_baseline_groups(band, antenna_groups)
+                    except ValueError as e:
+                        log.error_and_raise(f"--beam-model auto detected {band}: {e}", ValueError)
         node_masks_list = []
         for _ims, node, _f, _t, _c, _r in selected:
             if not baseline_groups:
@@ -1915,16 +1960,20 @@ def imager(
         # (kwargs, estimated peak) per pass-1 task: planned once all are known
         p1_tasks = []
         accum_itemsize = 8 if double_accum or precision.lower() == "double" else 4
-        scan_block_to_tid = {}  # (scan_name, block_idx) -> tid
-        next_tid = 0
+        node_time_ids = chronological_time_ids(
+            [(np.unique(node.ds.scan_name.load().values).item(), times) for _, node, _, times, _, _ in selected],
+            integrations_per_image,
+        )
         # the band/time parent groups, created once the pass is planned
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
-        for node_index, ((ims, node, freqs_node, times_node, chan0, _field_radec), node_masks, node_band) in enumerate(
-            zip(selected, node_masks_list, node_bands)
-        ):
-            scan_name = np.unique(node.ds.scan_name.load().values).item()
+        for node_index, (
+            (ims, node, freqs_node, times_node, chan0, _field_radec),
+            node_masks,
+            node_band,
+            time_ids,
+        ) in enumerate(zip(selected, node_masks_list, node_bands, node_time_ids, strict=True)):
             group = node.ds.attrs["data_groups"][data_group]
             baseline_dim = baseline_dimension(node.ds)
             vis1 = resolve_ms_column(dc1, group)
@@ -1945,11 +1994,7 @@ def imager(
             for tlow in range(0, ntimes_node, ipi_node):
                 thigh = min(tlow + ipi_node, ntimes_node)
                 t_index = slice(tlow, thigh)
-                key = (scan_name, tlow // ipi_node)
-                if key not in scan_block_to_tid:
-                    scan_block_to_tid[key] = next_tid
-                    next_tid += 1
-                timeid = scan_block_to_tid[key]
+                timeid = time_ids[tlow // ipi_node]
                 for flow in range(0, nchan_node, cpi_node):
                     fhigh = min(flow + cpi_node, nchan_node)
                     # flow/fhigh index the freq-range-trimmed axis; isel below acts

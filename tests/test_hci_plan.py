@@ -94,9 +94,45 @@ def test_plan_freq_range_offsets_regions_by_chan0(dts):
     np.testing.assert_allclose(plan.channel_width, [freqs[-2] - freqs[2]])
 
 
+@pytest.mark.parametrize("layout", ["variable", "measure-array", "measure-scalar", "scalar"])
+def test_selected_bandwidths_follow_descending_channels(dts, layout):
+    node = _node(dts)
+    freq = node.frequency.values[::-1]
+    widths = -1e5 * np.arange(1, 1 + freq.size)
+    attrs = dict(node.frequency.attrs)
+    if layout == "variable":
+        attrs.pop("channel_width", None)
+        node["CHANNEL_WIDTH"] = xr.DataArray(widths, dims="frequency")
+    elif layout == "measure-array":
+        attrs["channel_width"] = {"data": widths}
+    else:
+        widths[:] = -2e5
+        attrs["channel_width"] = {"data": widths[0]} if layout == "measure-scalar" else widths[0]
+    node.ds = node.ds.assign_coords(frequency=("frequency", freq, attrs))
+    selection = dict(freq_min=freq[5], freq_max=freq[2])
+    (sel,) = select_vis_nodes(dts[0], **selection)
+    np.testing.assert_array_equal(sel.chan_widths, widths[2:6])
+    assert sel.chan_width == np.abs(widths[2:6]).min()
+    plan = plan_images(dts, integrations_per_image=1, channels_per_image=2, images_per_chunk=4, **selection)
+    for i, band in enumerate((slice(4, 6), slice(2, 4))):
+        assert plan.out_freqs[i] == freq[band].mean()
+        assert plan.bandwidth[i] == np.abs(widths[band]).sum()
+        assert plan.channel_width[i] == np.ptp(freq[band])
+
+
 def test_duplicate_output_images_are_refused(dts):
     with pytest.raises(ValueError, match="same output image"):
         plan_images(dts + dts, integrations_per_image=1, channels_per_image=-1, images_per_chunk=4)
+
+
+def test_bandwidth_is_unknown_when_the_same_band_changes_width(dts):
+    second = dts[0].copy()
+    node = _node([second])
+    node.ds = node.ds.assign_coords(time=node.time + 1e5)
+    node.frequency.attrs["channel_width"] = {"data": 2 * node.frequency.attrs["channel_width"]["data"]}
+    plan = plan_images([dts[0], second], integrations_per_image=-1, channels_per_image=-1, images_per_chunk=2)
+    assert plan.out_times.size == 2 and plan.out_freqs.size == 1
+    assert np.isnan(plan.bandwidth.item())
 
 
 def test_empty_selection_is_refused(dts):
@@ -140,6 +176,10 @@ def test_several_bands_regions_frequencies_and_expected(dts):
     assert plan.out_freqs.size == len(bands)
     np.testing.assert_allclose(plan.out_freqs, [freqs[b].mean() for b in bands])
     np.testing.assert_allclose(plan.channel_width, [freqs[b].max() - freqs[b].min() for b in bands])
+    # XRadio's channel_width is the band's summed CHAN_WIDTH, not its centre spread
+    widths = np.abs(np.broadcast_to(node.ds.frequency.attrs["channel_width"]["data"], freqs.shape))
+    np.testing.assert_allclose(plan.bandwidth, [widths[b].sum() for b in bands])
+    assert np.all(plan.bandwidth > plan.channel_width)
     for it in plan.items:
         assert it.frequency == bands[it.band_index]
         assert it.time == slice(it.time_index, it.time_index + 1)
@@ -154,7 +194,7 @@ def test_several_bands_regions_frequencies_and_expected(dts):
 def _same_plan(a, b):
     assert a.items == b.items
     assert a.expected == b.expected and a.nodes.keys() == b.nodes.keys()
-    for k in ("out_times", "out_freqs", "channel_width", "field_radecs", "all_times", "all_freqs"):
+    for k in ("out_times", "out_freqs", "channel_width", "bandwidth", "field_radecs", "all_times", "all_freqs"):
         np.testing.assert_array_equal(getattr(a, k), getattr(b, k))
     assert (a.max_blength, a.max_freq) == (b.max_blength, b.max_freq)
 

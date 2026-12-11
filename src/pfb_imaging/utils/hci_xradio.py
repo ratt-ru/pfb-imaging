@@ -34,6 +34,8 @@ class HciArray:
         self.fill_value = arr.fill_value
         dims = (arr.attrs.get("_ARRAY_DIMENSIONS") or arr.metadata.dimension_names) if native else ()
         self.axes = tuple(dims.index(d) for d in WRITER_ORDER if d in dims)
+        if native and len(self.axes) != arr.ndim:
+            raise ValueError(f"Stored dimensions {tuple(dims)} are not all in the writer order {WRITER_ORDER}")
         self.shape = tuple(arr.shape[i] for i in self.axes) if native else arr.shape
         self.chunks = tuple(arr.chunks[i] for i in self.axes) if native else arr.chunks
 
@@ -134,7 +136,7 @@ def xradio_scaffold(ds: xr.Dataset, channel_width: float) -> xr.Dataset:
         "frame": "TOPO",
         "rest_frequency": _measure(0.0, hz),
         "reference_frequency": _measure(float(out.frequency[0]), spectral),
-        "channel_width": _measure(float(ds.channel_width.dtype.type(channel_width)), hz),
+        "channel_width": _measure(float(channel_width), hz),
     }
     for name in ("cube", "cube_mean", "rms"):
         out[name].attrs["units"] = hdr["BUNIT"]

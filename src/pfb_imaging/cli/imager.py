@@ -265,7 +265,8 @@ def imager(
             help="Beam model to use. "
             "Use auto to select the MeerKAT receiver from each full spectral window. "
             "Either katbeam or a MeerKAT band name. "
-            "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache.",
+            "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache. "
+            "Multi-node clusters need MBEAMS_CACHE_DIR on shared storage.",
             rich_help_panel="Input",
         ),
     ] = None,
@@ -394,7 +395,8 @@ def imager(
     uv_taper: Annotated[
         float | None,
         typer.Option(
-            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).",
+            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2). "
+            "Requires counts density for Briggs weighting, including the transferred model's fit when using L2.",
             rich_help_panel="Imaging",
         ),
     ] = None,

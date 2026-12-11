@@ -12,6 +12,7 @@ from numpy.testing import assert_allclose
 import pfb_imaging.core.imager as imager_mod
 from pfb_imaging.core.imager import (
     SCRATCH_SCHEMA,
+    chronological_time_ids,
     image_geometry,
     pass1_inputs,
     read_scratch_record,
@@ -103,6 +104,44 @@ def test_a_scratch_without_a_record_is_refused_before_the_ms_is_read(ms_name, tm
     assert read_scratch_record(str(out) + "_I.scratch") is None
     with pytest.raises(RuntimeError, match="no validity record(.|\n)*--rebuild-scratch"):
         imager_core([Path(ms_name)], str(out), product="I", field_of_view=1.0, keep_ray_alive=True)
+
+
+def test_a_taper_under_weight_sum_density_is_refused_before_the_ms_is_read(ms_name, tmp_path, monkeypatch):
+    """The weight-sum density holds the tapered weights, so it would cancel the taper."""
+    _no_ray(monkeypatch)
+    monkeypatch.setattr(imager_mod, "scan_ms", lambda *a, **k: (_ for _ in ()).throw(AssertionError("MS read")))
+    with pytest.raises(ValueError, match="--uv-taper"):
+        imager_core(
+            [Path(ms_name)],
+            str(tmp_path / "taper"),
+            product="I",
+            field_of_view=1.0,
+            robustness=0.0,
+            weight_density="weights",
+            uv_taper=100.0,
+            keep_ray_alive=True,
+        )
+
+
+def test_time_ids_follow_block_start_times_across_measurement_sets():
+    # MSs handed over latest first; the later scan spans two spectral windows
+    later = np.arange(100.0, 106.0)
+    earlier = np.arange(0.0, 6.0)
+    tids = chronological_time_ids([("2", later), ("1", earlier), ("2", later)], integrations_per_image=2)
+    assert tids == [[3, 4, 5], [0, 1, 2], [3, 4, 5]]
+
+
+def test_time_ids_separate_reused_scan_names_and_group_coincident_spws():
+    morning = np.arange(6.0)
+    evening = 100.0 + morning
+    nodes = [("1", evening), ("1", morning), ("1", evening.copy())]
+    assert chronological_time_ids(nodes, 2) == [[3, 4, 5], [0, 1, 2], [3, 4, 5]]
+    assert chronological_time_ids(nodes, -1) == [[1], [0], [1]]
+    # Matching endpoints do not imply the same integrations on irregular time axes.
+    uneven = morning.copy()
+    uneven[2] += 0.25
+    distinct = chronological_time_ids([("1", morning), ("1", uneven)], -1)
+    assert distinct[0] != distinct[1]
 
 
 def test_an_existing_dt_is_refused_before_pass_1(ms_name, tmp_path, monkeypatch):

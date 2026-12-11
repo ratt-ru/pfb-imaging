@@ -116,16 +116,16 @@ def test_check_beam_reach_measures_from_each_pointing_and_refuses_past_the_axis(
         ([2625, 3500], "", "S4"),
         ([950, 1000], "UHF", "U"),
         ([950, 1000], "L", "L"),
-        ([950, 1000], "", None),
-        ([1600, 2700], "", None),
-        ([1400], "U", None),
-        ([2500], "", None),
-        ([2900], "", None),
+        ([950, 1000], "", "cannot identify"),
+        ([1600, 2700], "", "cannot identify"),
+        ([1400], "U", "outside its beam range"),
+        ([2500], "", "cannot identify"),
+        ([2900], "", "cannot identify"),
         ([2500], "S0", "S0"),
         ([2900], "S4", "S4"),
         ([2000, 2800], "", "no measured beam"),
         ([2900], "S3", "no measured beam"),
-        ([np.nan], "L", None),
+        ([np.nan], "L", "finite"),
     ],
 )
 def test_detect_beam_band_from_full_spw(freqs, spw, want):
@@ -141,11 +141,64 @@ def test_detect_beam_band_from_full_spw(freqs, spw, want):
             "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT+"}),
         }
     )
-    if want in (None, "no measured beam"):
+    if want not in ("U", "L", "S0", "S4"):
         with pytest.raises(ValueError, match=want):
             detect_beam_band(node)
     else:
         assert detect_beam_band(node) == want
+
+
+@pytest.mark.parametrize(
+    ("offset", "spw", "want"),
+    [
+        (-50e3, "", "L"),  # a Doppler regrid moves the low edge below 856 MHz
+        (-50e3, "L", "L"),
+        (-104.5e3, "", "L"),  # channel 0 centred half a channel below the edge
+        (-300e3, "", "cannot identify"),  # more than one channel width out
+    ],
+)
+def test_detect_beam_band_allows_one_channel_width_past_the_edge(offset, spw, want):
+    import xarray as xr
+
+    from pfb_imaging.utils.beam import detect_beam_band
+
+    width = 856e6 / 4096
+    freqs = 856e6 + offset + width * np.arange(4096)
+    attrs = {"spectral_window_name": spw, "channel_width": {"data": width, "attrs": {"units": "Hz"}}}
+    node = xr.DataTree.from_dict(
+        {
+            "/": xr.Dataset(coords={"frequency": ("frequency", freqs, attrs)}),
+            "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT"}),
+        }
+    )
+    if want == "L":
+        assert detect_beam_band(node) == want
+    else:
+        with pytest.raises(ValueError, match=want):
+            detect_beam_band(node)
+
+
+@pytest.mark.parametrize(
+    ("lo_width", "hi_width", "want"),
+    [(60e3, 160e3, "L"), (40e3, 160e3, None), (60e3, 100e3, None)],
+)
+def test_detect_beam_band_uses_each_physical_edge_width(lo_width, hi_width, want):
+    import xarray as xr
+
+    from pfb_imaging.utils.beam import detect_beam_band
+
+    # The lower edge is 50 kHz below L; the upper edge is 150 kHz above L.
+    # A wide interior channel cannot supply tolerance to either edge.
+    ds = xr.Dataset(
+        {"CHANNEL_WIDTH": ("frequency", [-hi_width, -4e6, -lo_width])},
+        coords={"frequency": [1712.15e6, 1300e6, 855.95e6]},
+    )
+    tree = xr.DataTree.from_dict({"/": ds, "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT"})})
+    if want is None:
+        with pytest.raises(ValueError, match="cannot identify"):
+            detect_beam_band(tree)
+    else:
+        assert detect_beam_band(tree) == want
 
 
 def test_conflicting_band_labels_are_refused():
@@ -242,9 +295,11 @@ def test_auto_beam_uses_full_spw_for_chronological_quacked_views(mixed_beam_ms):
         np.testing.assert_allclose(overlap.out_freqs, [1e9], rtol=1e-14)
 
 
-def test_degrid_mixed_spw_preflights_only_its_beams_evaluation_frequencies(
+def test_degrid_mixed_spw_preflight_and_replica_route_the_matching_beam(
     mixed_beam_ms, simple_mds, tmp_path, monkeypatch
 ):
+    from unittest.mock import Mock
+
     from pfb_imaging.core import degrid as degrid_mod
 
     checked = {}
@@ -256,12 +311,32 @@ def test_degrid_mixed_spw_preflights_only_its_beams_evaluation_frequencies(
         def check_freqs(self, freq):
             checked[self.band] = np.unique(freq)
 
-    def stop(*args, **kwargs):
-        raise RuntimeError("stop before column creation")
+    class PredictionReachedError(Exception):
+        pass
+
+    routed = []
+
+    def probe(node_ds, *, wizards, **kwargs):
+        routed.append((node_ds.frequency.values.copy(), wizards["all"].band))
+        raise PredictionReachedError
+
+    def run_replica(**kwargs):
+        replica = degrid_mod.Degridder.func_or_class(**kwargs)
+        try:
+            for ims, path in kwargs["beam_bands"]:
+                item = degrid_mod.WorkItem(ims, path, {"frequency": slice(0, 1), "time": slice(0, 1)})
+                with pytest.raises(PredictionReachedError):
+                    replica._degrid(item)
+        finally:
+            replica._executor.shutdown()
+        raise RuntimeError("replica dispatch checked")
 
     monkeypatch.setattr(degrid_mod, "BeamWizard", Wizard)
-    monkeypatch.setattr(degrid_mod, "ensure_model_columns", stop)
-    with pytest.raises(RuntimeError, match="stop before column creation"):
+    monkeypatch.setattr(degrid_mod, "ensure_model_columns", Mock())
+    monkeypatch.setattr(degrid_mod, "init_ray", Mock())
+    monkeypatch.setattr(degrid_mod.Degridder, "options", Mock(return_value=Mock(bind=run_replica)))
+    monkeypatch.setattr(degrid_mod, "degrid_region", probe)
+    with pytest.raises(RuntimeError, match="replica dispatch checked"):
         degrid_mod.degrid(
             [mixed_beam_ms],
             str(tmp_path / "out"),
@@ -273,12 +348,15 @@ def test_degrid_mixed_spw_preflights_only_its_beams_evaluation_frequencies(
             freq_range="1.2e9:2.2e9",
             spectral="linear",
         )
+    assert sorted((freq.max(), band) for freq, band in routed) == [(1.7e9, "L"), (2.5e9, "S0")]
     # Three-channel chunks evaluate their beam at each endpoint.
     np.testing.assert_array_equal(checked["L"], np.array([1200, 1400, 1500, 1700]) * 1e6)
     np.testing.assert_array_equal(checked["S0"], np.array([1800, 1900, 2000, 2200]) * 1e6)
 
 
-def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_beam_ms, tmp_path, monkeypatch):
+def test_imager_mixed_spw_preflight_and_pass_one_route_the_matching_beam(mixed_beam_ms, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
     from pfb_imaging.core import imager as imager_mod
 
     checked = {}
@@ -291,12 +369,15 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
         def check_freqs(self, freq):
             checked[self.band] = np.asarray(freq)
 
-    def stop(*args, **kwargs):
-        raise RuntimeError("stop before pass one")
+    routed = []
+
+    def probe(*, node_dt, beam_model, baseline_group, **kwargs):
+        routed.append((node_dt.frequency.values.copy(), beam_model.instance.band, baseline_group))
 
     monkeypatch.setattr(imager_mod, "BeamWizard", Wizard)
-    monkeypatch.setattr(imager_mod, "init_ray", stop)
-    with pytest.raises(RuntimeError, match="stop before pass one"):
+    monkeypatch.setattr(imager_mod.safe_stokes_vis, "options", Mock(return_value=Mock(remote=probe)))
+    monkeypatch.setattr(imager_mod.ray, "wait", Mock(side_effect=RuntimeError("pass one submitted")))
+    with pytest.raises(RuntimeError, match="pass one submitted"):
         imager_mod.imager(
             [mixed_beam_ms],
             str(tmp_path / "out"),
@@ -306,6 +387,10 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
             field_of_view=1.0,
             keep_ray_alive=True,
         )
+    assert {band for _, (band, _), _ in routed} == {"L", "S0"}
+    for freq, (band, group), baseline_group in routed:
+        assert band == ("L" if freq.max() < 1.75e9 else "S0")
+        assert group is None and baseline_group == "all"
     np.testing.assert_array_equal(checked[("L", None)], np.array([1200, 1700]) * 1e6)
     np.testing.assert_array_equal(checked[("S0", None)], np.array([1800, 2200]) * 1e6)
     assert imager_mod.pass1_inputs(beam_model="AUTO") == imager_mod.pass1_inputs(beam_model="auto")
@@ -314,8 +399,9 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
     # Group products exist only in L. The narrow selection reaches the wizard
     # through the chronologically trimmed node and preserves all three groups.
     checked.clear()
+    routed.clear()
     monkeypatch.setattr(imager_mod, "resolve_group_beam_cache", lambda band, groups: None)
-    with pytest.raises(RuntimeError, match="stop before pass one"):
+    with pytest.raises(RuntimeError, match="pass one submitted"):
         imager_mod.imager(
             [mixed_beam_ms],
             str(tmp_path / "grouped"),
@@ -327,6 +413,8 @@ def test_imager_mixed_spw_validates_each_beam_at_its_selected_channels(mixed_bea
             field_of_view=1.0,
             keep_ray_alive=True,
         )
+    assert {baseline_group for _, _, baseline_group in routed} == {"MM", "MPM", "MPMP"}
+    assert all(recipe == ("L", group) for _, recipe, group in routed)
     assert set(checked) == {("L", "MM"), ("L", "MPM"), ("L", "MPMP")}
     for frequencies in checked.values():
         np.testing.assert_allclose(frequencies, [1e9], rtol=1e-14)

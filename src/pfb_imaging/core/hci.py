@@ -110,13 +110,16 @@ class HciPlan:
     all_times: np.ndarray  # unique MJD integration times over the selection (transients)
     all_freqs: np.ndarray  # unique channel frequencies of the selected nodes' full spws (transients)
     nodes: dict[tuple[int, str], PlannedNode] = field(default_factory=dict)  # (ms_index, path) -> node
+    # (nband,) Hz, the summed CHAN_WIDTH of each band's channels: the XRadio channel_width
+    bandwidth: np.ndarray | None = None
 
 
 @dataclass
 class _MsScan:
     """What one measurement set contributes to the plan (picklable, so it can come from a process)."""
 
-    raw: list = field(default_factory=list)  # (ms_index, path, tslice, fslice, tmean_mjd, fmean, fwidth)
+    raw: list = field(default_factory=list)  # (ms_index, path, tslice, fslice, tmean_mjd, fmean)
+    bands: list = field(default_factory=list)  # (centre, centre spread, summed absolute channel widths) per node band
     radecs: list = field(default_factory=list)
     all_times: list = field(default_factory=list)
     all_freqs: list = field(default_factory=list)
@@ -176,7 +179,8 @@ def _scan_tree(
             visibility_columns.validate(node.ds, group)
         ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
         tmjd = to_mjd_time(ds.time.values)
-        freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
+        freqs = sel.freq
+        widths = np.abs(sel.chan_widths)
         uvw = ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
@@ -200,21 +204,20 @@ def _scan_tree(
         )
         ipi = tmjd.size if integrations_per_image in _WHOLE else integrations_per_image
         cpi = freqs.size if channels_per_image in _WHOLE else min(channels_per_image, freqs.size)
-        for t0 in range(0, tmjd.size, ipi):
-            t1 = min(t0 + ipi, tmjd.size)
-            for f0 in range(0, freqs.size, cpi):
-                f1 = min(f0 + cpi, freqs.size)
-                raw.append(
-                    (
-                        ims,
-                        sel.path,
-                        sel.time_index(t0, t1),
-                        slice(sel.chan0 + f0, sel.chan0 + f1),
-                        float(np.mean(tmjd[t0:t1])),
-                        float(np.mean(freqs[f0:f1])),
-                        float(freqs[f0:f1].max() - freqs[f0:f1].min()),
-                    )
-                )
+        times = [
+            (sel.time_index(t, min(t + ipi, tmjd.size)), float(np.mean(tmjd[t : t + ipi])))
+            for t in range(0, tmjd.size, ipi)
+        ]
+        for f0 in range(0, freqs.size, cpi):
+            f1 = min(f0 + cpi, freqs.size)
+            band = freqs[f0:f1]
+            frequency = slice(sel.chan0 + f0, sel.chan0 + f1)
+            centre, spread = float(band.mean()), float(np.ptp(band))
+            band_widths = widths[f0:f1]
+            bandwidth = float(band_widths.sum(dtype=np.float64)) if (band_widths > 0).all() else np.nan
+            scan.bands.append((centre, spread, bandwidth))
+            for ts, tm in times:
+                raw.append((ims, sel.path, ts, frequency, tm, centre))
     scan.max_blength, scan.max_freq = max_blength, max_freq
     return scan
 
@@ -232,7 +235,12 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
     """Merge per-MS scans, in MS order, into the plan."""
     raw, radecs, all_times, all_freqs, nodes = [], [], [], [], {}
     max_blength, max_freq = 0.0, 0.0
+    bands = {}
     for sc in scans:
+        for centre, spread, bandwidth in sc.bands:
+            if centre in bands and bands[centre][1] != bandwidth:
+                bandwidth = np.nan  # one frequency coordinate must describe every snapshot of this band
+            bands[centre] = (spread, bandwidth)
         raw += sc.raw
         radecs += sc.radecs
         all_times += sc.all_times
@@ -244,10 +252,10 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         raise ValueError("Selection matched no data")
 
     out_times = np.unique([r[4] for r in raw])
-    out_freqs = np.unique([r[5] for r in raw])
-    channel_width = np.zeros(out_freqs.size)
+    out_freqs = np.array(sorted(bands))
+    channel_width, bandwidth = np.array([bands[f] for f in out_freqs]).T
     items, seen = [], set()
-    for ims, path, ts, fs, tm, fm, fw in raw:
+    for ims, path, ts, fs, tm, fm in raw:
         ti = int(np.searchsorted(out_times, tm))
         bi = int(np.searchsorted(out_freqs, fm))
         if (ti, bi) in seen:
@@ -256,7 +264,6 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
                 "select fields/spws/scans so each output image has one source"
             )
         seen.add((ti, bi))
-        channel_width[bi] = fw
         items.append(WorkItem(ims, path, ts, fs, ti, bi, ti // images_per_chunk, nodes[(ims, path)].beam_band))
     items.sort(key=lambda it: (it.block, it.band_index, it.time_index))
     expected = Counter((it.band_index, it.block) for it in items)
@@ -272,6 +279,7 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         all_times=np.unique(np.concatenate(all_times)),
         all_freqs=np.unique(np.concatenate(all_freqs)),
         nodes=nodes,
+        bandwidth=bandwidth,
     )
 
 
@@ -533,6 +541,8 @@ def hci(
     # refusals before any I/O-heavy work
     if output_format not in ("legacy", "xradio"):
         log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
+    if quack < 0:
+        log.error_and_raise("--quack must be non-negative", ValueError)
     if weight_grid_out and robustness is None:
         log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
@@ -571,23 +581,27 @@ def hci(
     visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
-    plan = plan_ms(
-        ms,
-        nprocs=min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0))),
-        log=log,
-        integrations_per_image=integrations_per_image,
-        channels_per_image=channels_per_image,
-        images_per_chunk=images_per_chunk,
-        data_group=data_group,
-        field_names=field_names,
-        spw_names=spw_names,
-        scan_names=scan_names,
-        freq_min=freq_min,
-        freq_max=freq_max,
-        auto_beam=beam_band == "AUTO",
-        visibility_columns=visibility_columns,
-        quack=quack,
-    )
+    try:
+        plan = plan_ms(
+            ms,
+            nprocs=min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0))),
+            log=log,
+            integrations_per_image=integrations_per_image,
+            channels_per_image=channels_per_image,
+            images_per_chunk=images_per_chunk,
+            data_group=data_group,
+            field_names=field_names,
+            spw_names=spw_names,
+            scan_names=scan_names,
+            freq_min=freq_min,
+            freq_max=freq_max,
+            auto_beam=beam_band == "AUTO",
+            visibility_columns=visibility_columns,
+            quack=quack,
+        )
+    except ValueError as e:
+        # receiver detection and scan selection refuse here; keep it in the log
+        log.error_and_raise(str(e), ValueError)
     phases.lap("Plan")
 
     # MSv2 column names -> the data group's MSv4 variables
@@ -663,14 +677,30 @@ def hci(
         plan.field_radecs[:, 0], plan.field_radecs[:, 1], phase_dir, target, plan.out_times
     )
 
+    # Build and check every beam before the scaffold, so a staging failure or a
+    # beam that cannot cover the selected channels stops the run before an
+    # existing cube is deleted. An explicit band ships its built wizard; auto
+    # ships one Multiton recipe per receiver, built once per worker.
     auto_wizards = {}
-    if beam_band == "AUTO":
-        ranges = beam_frequency_ranges((node.beam_band, node.freqs) for node in plan.nodes.values())
+    beam_wizard = None
+    if beam_band is not None:
+        auto = beam_band == "AUTO"
+        ranges = beam_frequency_ranges(
+            (node.beam_band if auto else beam_band, node.freqs) for node in plan.nodes.values()
+        )
+        log.info(f"Initialising meerkat-beams BeamWizards for {', '.join(sorted(ranges))}")
         for band, bounds in ranges.items():
             wizard = hci_beam_wizard(band)
-            wizard.check_freqs(bounds)
-            auto_wizards[band] = Multiton(hci_beam_wizard, band)
+            try:
+                wizard.check_freqs(bounds)
+            except ValueError as e:
+                log.error_and_raise(f"beam {band}: {e}", ValueError)
+            if auto:
+                auto_wizards[band] = Multiton(hci_beam_wizard, band)
+            else:
+                beam_wizard = wizard
             del wizard
+        phases.lap("Beam wizard")
 
     log.info("Creating scaffold for stacked cube")
     scaffold, _ = build_scaffold(
@@ -706,7 +736,19 @@ def hci(
             log.warning(warning)
 
     if output_format == "xradio":
-        scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
+        # the legacy channel_width variable is max - min of the channel centres
+        # (0 Hz for one channel); XRadio's channel_width is the band's actual width
+        if (
+            plan.bandwidth is None
+            or plan.bandwidth.shape != plan.out_freqs.shape
+            or not plan.bandwidth.size
+            or not np.all(np.isfinite(plan.bandwidth) & (plan.bandwidth > 0))
+        ):
+            log.error_and_raise(
+                "--output-format xradio needs a consistent, finite positive CHAN_WIDTH on every selected band",
+                ValueError,
+            )
+        scaffold = xradio_scaffold(scaffold, plan.bandwidth[0])
 
     # every refusal is behind us: only now may an existing cube go
     if fds_fs.exists(fds_url):
@@ -792,10 +834,9 @@ def hci(
         beam_ref = None
         if auto_wizards:
             beam_ref = ray.put(auto_wizards)
-        elif beam_model is not None:
-            log.info(f"Initialising a meerkat-beams BeamWizard for band {beam_band}")
-            beam_ref = ray.put(hci_beam_wizard(beam_band))
-            phases.lap("Beam wizard")
+        elif beam_wizard is not None:
+            beam_ref = ray.put(beam_wizard)
+            del beam_wizard
         # nominal CPU claims: a real claim can deadlock scheduling (D8)
         writer = ray.remote(num_cpus=1e-2)(CubeWriterImpl).remote(
             output_dataset, plan.expected, images_per_chunk, plan.channel_width, flag_excess_rms
