@@ -295,6 +295,54 @@ def test_hci_overwrite_keeps_the_cube_when_validation_fails(ms_name, tmp_path):
     assert (out / "keep").read_text() == "previous cube"
 
 
+def test_hci_single_channel_xradio_frequency_measure(writable_ms, tmp_path, monkeypatch):
+    # Force xarray-ms to publish CHANNEL_WIDTH(frequency), with NaN in its scalar measure.
+    with arcae.table(f"{writable_ms}::SPECTRAL_WINDOW", readonly=False) as spw:
+        widths = spw.getcol("CHAN_WIDTH").copy()
+        widths[0] = np.arange(1, 1 + widths.shape[1]) * 1e5 + 0.123456789
+        spw.putcol("CHAN_WIDTH", widths)
+        centre = spw.getcol("CHAN_FREQ")[0, 2]
+        width = widths[0, 2]
+
+    def stop_before_workers(*args, **kwargs):
+        raise RuntimeError("scaffold written")
+
+    monkeypatch.setattr(hci_module, "init_ray", stop_before_workers)
+    out = tmp_path / "one.zarr"
+    with pytest.raises(RuntimeError, match="scaffold written"):
+        hci_core([writable_ms], str(out), output_format="xradio", freq_range=f"{centre}:{centre}", **COMMON)
+    with xr.open_zarr(out) as ds:
+        assert ds.frequency.values.tolist() == [centre]
+        assert ds.frequency.attrs["channel_width"]["data"] == width > 0
+
+
+@pytest.mark.parametrize("width", [None, [], 0, np.nan, np.inf])
+def test_hci_invalid_xradio_bandwidth_preserves_cube(ms_name, tmp_path, monkeypatch, width):
+    # Keep the real MS coordinates and scan; substitute only the recorded channel widths.
+    real_scan = hci_module._scan_tree
+
+    def scan(ims, dt, **kw):
+        node = next(n for n in dt.subtree if n.attrs.get("type") == "visibility")
+        if width is None:
+            node.frequency.attrs.pop("channel_width")
+        elif isinstance(width, list):
+            node.frequency.attrs["channel_width"] = {"data": width}
+        else:
+            widths = np.ones(node.frequency.size)
+            widths[-1] = width  # the first band is usable; a bad channel in the last band is sufficient
+            node["CHANNEL_WIDTH"] = xr.DataArray(widths, dims="frequency")
+        return real_scan(ims, dt, **kw)
+
+    monkeypatch.setattr(hci_module, "_scan_tree", scan)
+    out = tmp_path / "previous.zarr"
+    out.mkdir()
+    marker = out / "keep"
+    marker.write_text("previous cube")
+    with pytest.raises(ValueError, match="positive CHAN_WIDTH"):
+        hci_core([ms_name], str(out), output_format="xradio", channels_per_image=2, **COMMON)
+    assert marker.read_text() == "previous cube"
+
+
 def test_hci_refuses_rephasing_without_casacore_before_ray(ms_name, tmp_path, monkeypatch):
     real = hci_module.importlib.util.find_spec
     monkeypatch.setattr(
