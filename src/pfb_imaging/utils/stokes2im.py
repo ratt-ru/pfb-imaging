@@ -23,7 +23,7 @@ from scipy.constants import c as lightspeed
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
-from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
+from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size, weight_grid_signs
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import (
@@ -81,7 +81,7 @@ class HciConfig:
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
     uv_selection: UVSelection = UVSelection()
-    dirty_column: str | None = None
+    dirty: bool = False
     weight_grid_out: bool = False
 
 
@@ -105,7 +105,7 @@ class ItemData:
     field_name: str
     spw_name: str
     scan_name: str
-    dirty: np.ndarray | None = None  # separate dirty input only when it differs from data
+    dirty: np.ndarray | None = None  # dc1 alone, read only when --data-column subtracts dc2
 
 
 def read_item(
@@ -140,11 +140,10 @@ def read_item(
     dc1 = resolve_ms_column(cfg.dc1, grp)
     dc2 = resolve_ms_column(cfg.dc2, grp)
     model_column = resolve_ms_column(cfg.model_column, grp)
-    dirty_column = resolve_ms_column(cfg.dirty_column, grp)
     weight_column = resolve_ms_column(cfg.weight_column, grp)
     flag_column = resolve_ms_column(cfg.flag_column, grp)
     needed = [dc1] + ([dc2] if dc2 else [])
-    for name in (dirty_column, model_column, cfg.sigma_column if cfg.sigma_column else weight_column):
+    for name in (model_column, cfg.sigma_column if cfg.sigma_column else weight_column):
         if name is not None:
             needed.append(name)
     needed += [flag_column, "UVW"]
@@ -153,18 +152,17 @@ def read_item(
     if missing:
         raise KeyError(f"{node.path} has no {missing}; have {sorted(node.ds.data_vars)}")
     uncertainty = cfg.sigma_column or weight_column
-    VisibilityColumns(dc1, dc2, cfg.operator, model_column, dirty_column, uncertainty).validate(node.ds)
+    VisibilityColumns(dc1, dc2, cfg.operator, model_column, uncertainty=uncertainty).validate(node.ds)
     poltype = imaging_basis(node.ds.polarization.values)
     ds = load_detached(node.ds[needed].isel(region))
 
     data = ds[dc1].values
+    dirty = data if cfg.dirty and cfg.operator == "-" else None
     if dc2 is not None:
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
         data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[dc2].values}, casting="same_kind")
     model = ds[model_column].values if model_column else None
-    separate_dirty = dirty_column is not None and (dirty_column != dc1 or dc2 is not None)
-    dirty = ds[dirty_column].values if separate_dirty else None
     if uncertainty is not None:
         weight = sample_weights(ds[uncertainty], ds[dc1], cfg.sigma_column is not None)
     else:
@@ -180,6 +178,9 @@ def read_item(
     bad |= ~np.isfinite(uvw).all(axis=-1)[:, :, None, None]
     flag |= bad
     data = np.where(bad, 0, data)
+    # A nonfinite dc1 makes dc1 - dc2 nonfinite, so the shared mask already covers it.
+    if dirty is not None:
+        dirty = np.where(bad, 0, dirty)
     weight = np.where(bad, 0, weight)
     uvw = np.nan_to_num(uvw)
 
@@ -227,6 +228,27 @@ def read_item(
 
 
 IMAGE_SECTIONS = ("prep", "beam", "dirty", "psf", "post")
+
+
+def weight_grid_factors(divisor: np.ndarray, sampled: np.ndarray) -> np.ndarray:
+    """Applied Briggs factors on the occupied half of the padded grid.
+
+    Args:
+        divisor: ``(plane, u, v)`` Briggs divisor from ``counts_to_weights``.
+        sampled: ``(plane, u, v)`` cells that held a weighted sample.
+
+    Returns:
+        ``(plane, v, u)`` float32 factors on the ``v >= 0`` half
+        (``hci_common.weight_grid_axes``). Sampled cells get ``1 / divisor`` when
+        the divisor is positive, or 1 when the kernel retains the natural weight.
+        Unsampled cells get 0.
+    """
+    half = divisor.shape[-1] // 2
+    divisor = divisor[..., half:].swapaxes(-2, -1)
+    sampled = sampled[..., half:].swapaxes(-2, -1)
+    factors = sampled.astype(np.float32, order="C")
+    np.divide(1.0, divisor, out=factors, where=sampled & (divisor > 0))
+    return factors
 
 
 def image_item(
@@ -313,7 +335,7 @@ def image_item(
         jones = jones.astype(complex_type)
 
     if inp.model is not None:
-        if cfg.dirty_column is not None and dirty_input is None:
+        if cfg.dirty and dirty_input is None:
             dirty_input = data
         data = subtract_gained_model(
             data.reshape(inp.data.shape), inp.model, flag.reshape(inp.data.shape), jones, inp.ant1, inp.ant2
@@ -395,16 +417,6 @@ def image_item(
     del vis4, wgt4
     dirty_vis = None
     if dirty_input is not None:
-        if inp.dirty is not None:
-            # The optional column shares the primary mask, including UV cuts, invalid
-            # gains, non-finite model values and the selected Stokes estimator's weights.
-            nonfinite = ~np.isfinite(dirty_input)
-            if nonfinite.any():
-                if (nonfinite.any(axis=-1) & weight.any(axis=0)).any():
-                    raise ValueError(
-                        f"--dirty-column {cfg.dirty_column} is non-finite on a sample used by the primary image"
-                    )
-                dirty_input = np.where(nonfinite, 0, dirty_input)
         dirty_stokes, dirty_weights = weight_data(
             as_contiguous_readonly_view(dirty_input.reshape(inp.data.shape)), *stokes_args
         )
@@ -482,6 +494,7 @@ def image_item(
         # parameters so assume a minimum
         nx_pad = padded_axis_size(nx, cfg.min_padding)
         ny_pad = padded_axis_size(ny, cfg.min_padding)
+        usign, vsign = weight_grid_signs()
         # TODO(#432): this density is the weight sums; the imager's default is the
         # counts of raw samples (D71), so the two differ at the same robustness
         counts = _compute_counts(
@@ -494,9 +507,12 @@ def image_item(
             cell_rad,
             cell_rad,
             real_type,
-            usign=1.0 if flip_u else -1.0,
-            vsign=1.0 if flip_v else -1.0,
+            usign=usign,
+            vsign=vsign,
+            packed_v=True,
         )
+        # only cells holding a weighted sample have a Briggs factor that was applied
+        sampled = counts > 0 if cfg.weight_grid_out else None
 
         counts = filter_extreme_counts(counts, level=cfg.filter_counts_level)
         counts = box_sum_counts(counts, cfg.npix_super)
@@ -512,17 +528,15 @@ def image_item(
             cell_rad,
             cell_rad,
             cfg.robustness,
-            usign=1.0 if flip_u else -1.0,
-            vsign=1.0 if flip_v else -1.0,
+            usign=usign,
+            vsign=vsign,
+            packed_v=True,
         )
 
         if cfg.weight_grid_out:
-            # counts_to_weights replaced the density with the actual Briggs divisor in place.
-            divisor = counts.swapaxes(-2, -1)
-            weight_grid = np.zeros(divisor.shape, dtype=np.float32)
-            np.divide(1.0, divisor, out=weight_grid, where=divisor > 0)
-            del divisor
-        del counts
+            # counts_to_weights replaced the density with the actual Briggs divisor in place
+            weight_grid = weight_grid_factors(counts, sampled)
+        del counts, sampled
 
     channels_per_bin = cfg.channels_per_bin
     if channels_per_bin in (0, None, -1):
@@ -646,7 +660,7 @@ def image_item(
     gausspars = np.asarray(fitcleanbeam(psf, level=0.5, pixsize=cell_deg, yx_order=True), dtype=np.float64)
 
     out = {"cube": residual.astype(np.float32)}
-    if cfg.dirty_column is not None:
+    if cfg.dirty:
         out["dirty"] = dirty.astype(np.float32) if dirty_vis is not None else out["cube"]
     if weight_grid is not None:
         out["weight_grid"] = weight_grid

@@ -23,7 +23,7 @@ from rarg_python_patterns.multiton import Multiton
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
-from pfb_imaging.utils.fits import fits_stokes_axis, write_fits_vars
+from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
 from pfb_imaging.utils.gains import gain_terms, node_gain_grid
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
@@ -416,6 +416,7 @@ def hci(
     target: str | None = None,
     eta: float = 1e-05,
     psf_out: bool = False,
+    dirty: bool = False,
     weight_grid_out: bool = False,
     natural_grad: bool = False,
     inject_transients: str | None = None,
@@ -438,7 +439,6 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
-    dirty_column: str | None = None,
     output_format: str = "legacy",
     quack: int = 0,
     uv_min: float | None = None,
@@ -566,9 +566,9 @@ def hci(
         freq_max = np.inf
 
     dc1, dc2, operator = parse_data_column(data_column)
-    visibility_columns = VisibilityColumns(
-        dc1, dc2, operator, model_column, dirty_column, sigma_column or weight_column
-    )
+    if dirty and operator != "-" and model_column is None:
+        log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
+    visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
     plan = plan_ms(
@@ -591,7 +591,7 @@ def hci(
     phases.lap("Plan")
 
     # MSv2 column names -> the data group's MSv4 variables
-    wanted = [dc1, dc2, model_column, dirty_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
         missing = [n for n in wanted if n is not None and resolve_ms_column(n, pn.data_group) not in pn.data_vars]
         if missing:
@@ -689,19 +689,21 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
-        dirty_out=dirty_column is not None,
+        dirty_out=dirty,
         weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
         if weight_grid_out
         else None,
     )
-    # Only FITS images need linearly spaced Stokes codes. Scalar diagnostics
-    # and the explicit polarization coordinates in Zarr retain any subset.
+    # Any subset of IQUV is imaged, its planes in IQUV order. Say up front when
+    # a requested FITS image cannot label them on its STOKES axis (IQV, IUV).
     if fits_vars and any(
-        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1].startswith("X")
+        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1] in ("X", "X_PSF", "U")
         for var in fits_vars
         if var in scaffold.data_vars
     ):
-        fits_stokes_axis(scaffold.STOKES.values)
+        warning = stokes_axis_warning(list(scaffold.STOKES.values))
+        if warning is not None:
+            log.warning(warning)
 
     if output_format == "xradio":
         scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
@@ -742,7 +744,7 @@ def hci(
         operator=operator,
         model_column=model_column,
         weight_column=weight_column,
-        dirty_column=dirty_column,
+        dirty=dirty,
         weight_grid_out=weight_grid_out,
         sigma_column=sigma_column,
         flag_column=flag_column,
