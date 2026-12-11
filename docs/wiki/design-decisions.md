@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T17:14:08Z
-last_verified_commit: 6f8504a
+timestamp: 2026-12-11T18:48:18Z
+last_verified_commit: e3f8314
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -393,8 +393,11 @@ update it (and this page's `last_verified_commit`) in the same session.
   on the first rephased partition. The chosen engine must reproduce the sampled UVW and pass the
   centroid check in every selected partition requiring a rotation before the MS can use direct
   resynthesis. A failed match fixes differential mode for that MS and stops further probes.
-  The probe uses nonzero baselines at up to three timestamps, or every timestamp when those
-  three hold none. An unusable engine is skipped in auto mode; an explicitly selected engine
+  The probe tries three spread timestamps. If they have no usable cross baselines, it scans
+  contiguous time slices until it finds three usable timestamps or exhausts the partition.
+  Each time slice for the UVW or centroid check contains at most 65,536 rows or a single
+  integration when its baseline count exceeds that limit. The centroid scan stops at the
+  first offset. An unusable engine is skipped in auto mode; an explicitly selected engine
   reports its error. Workers synthesize just the new centre if every sampled row agrees to
   1 micrometre plus 10⁻⁸ of the baseline length and every row's `TIME_CENTROID` equals its
   `TIME`; a row whose UVW was computed at an offset centroid would otherwise carry a w error

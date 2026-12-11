@@ -91,7 +91,7 @@ def test_auto_katpoint_matches_independent_station_uvw_and_unix_time(ms_name, mo
         assert choose_uvw_plan(node, old, "auto") == UVWPlan("katpoint", False)
 
 
-def test_probe_samples_every_timestamp_when_the_spread_ones_are_unusable(ms_name, monkeypatch):
+def test_probe_finds_usable_timestamps_outside_the_spread_sample(ms_name, monkeypatch):
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "pyrap" else real(name))
     original = uvw_module._synthesize
@@ -148,3 +148,58 @@ def test_auto_uses_the_working_engine_if_one_probe_fails(ms_name, monkeypatch, u
         assert choose_uvw_plan(tree[sel.path], sel.field_radec, "auto") == UVWPlan(working, False)
         with pytest.raises(RuntimeError, match=unusable):
             choose_uvw_plan(tree[sel.path], sel.field_radec, unusable)
+
+
+@pytest.mark.parametrize("offset_time", [None, 1, 99])
+def test_sparse_probe_bounds_reads_and_checks_centroids_until_the_first_offset(monkeypatch, offset_time):
+    nt, nb = 100, 24
+    times = np.arange(nt, dtype=float)
+    coord = np.zeros((nt, nb, 3))
+    coord[[1, 2, 3, 80], :, 0] = 50  # the three spread probe timestamps contain no real rows
+    centroid = np.broadcast_to(times[:, None], (nt, nb)).copy()
+    centroid[0, 0] = np.nan  # padding has no centroid
+    if offset_time is not None:
+        centroid[offset_time, -1] += 10
+    node = xr.DataTree.from_dict(
+        {
+            "/": xr.Dataset(
+                {"UVW": (("time", "bl", "xyz"), coord), "TIME_CENTROID": (("time", "bl"), centroid)},
+                coords={
+                    "time": times,
+                    "baseline_antenna1_name": ("bl", ["A"] * nb),
+                    "baseline_antenna2_name": ("bl", ["B"] * nb),
+                },
+            ),
+            "antenna_xds": xr.Dataset(
+                {"ANTENNA_POSITION": (("antenna", "xyz"), np.ones((2, 3)))},
+                coords={"antenna_name": ("antenna", ["A", "B"])},
+            ),
+        }
+    )
+    monkeypatch.setattr(uvw_module, "_PROBE_ROWS", 4 * nb)
+    blocks = {"UVW": [], "TIME_CENTROID": []}
+    original = xr.DataArray.values
+
+    def measure(block):
+        if block.name in blocks:
+            epochs = original.fget(block.time)
+            blocks[block.name].extend(np.atleast_1d(epochs).tolist())
+            assert epochs.size <= 4, f"{block.name} materialised {epochs.size} timestamps"
+        return original.fget(block)
+
+    monkeypatch.setattr(xr.DataArray, "values", property(measure))
+    predictions = []
+
+    def synth(engine, stations, times, a1, a2, direction):
+        predictions.extend(times)
+        return np.tile([50, 0, 0], (len(times), 1))
+
+    monkeypatch.setattr(uvw_module, "_synthesize", synth)
+    plan = choose_uvw_plan(node, np.array([0.0, 0.0]), "katpoint")
+    assert plan == UVWPlan("katpoint", offset_time is None)
+    sampled_times, per_time = np.unique(predictions, return_counts=True)
+    np.testing.assert_array_equal(sampled_times, [1, 2, 3])
+    assert np.all(per_time == 12)
+    assert len(blocks["UVW"]) <= 3 + 4
+    end = 4 if offset_time == 1 else nt
+    np.testing.assert_array_equal(blocks["TIME_CENTROID"], times[:end])

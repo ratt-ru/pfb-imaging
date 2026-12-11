@@ -75,6 +75,45 @@ class UVWPlan:
         return recorded + delta, delta[:, 2:]
 
 
+# Bound each metadata read to about 1.5 MiB of float64 UVW, or one timestamp
+# when a single integration already contains more baselines than this.
+_PROBE_ROWS = 65536
+
+
+def _uvw_samples(uvw: xr.DataArray, cross: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Sample at most three usable timestamps and twelve baselines of spread lengths at each."""
+    nt = uvw.sizes["time"]
+    if nt == 0 or not np.any(cross):
+        return None
+
+    def sample(start: int, stop: int, max_times: int) -> list[tuple[int, np.ndarray, np.ndarray]]:
+        coord = uvw.isel(time=slice(start, stop)).values
+        lengths = np.linalg.norm(coord, axis=-1)
+        valid = cross & (lengths > 1) & np.isfinite(lengths)
+        times = np.flatnonzero(valid.any(axis=1))
+        picked = []
+        for t in times[np.linspace(0, times.size - 1, min(times.size, max_times), dtype=int)]:
+            baselines = np.flatnonzero(valid[t])
+            by_length = baselines[np.argsort(lengths[t, baselines])]
+            ib = by_length[np.linspace(0, by_length.size - 1, min(by_length.size, 12), dtype=int)]
+            picked.append((start + t, ib, coord[t, ib]))
+        return picked
+
+    picks = []
+    for t in np.unique(np.linspace(0, nt - 1, 3, dtype=int)):
+        picks.extend(sample(t, t + 1, 1))
+    if not picks and nt > 3:
+        step = max(1, _PROBE_ROWS // cross.size)
+        for start in range(0, nt, step):
+            picks.extend(sample(start, min(nt, start + step), 3 - len(picks)))
+            if len(picks) == 3:
+                break
+    if not picks:
+        return None
+    times, baselines, recorded = zip(*picks)
+    return np.repeat(times, [b.size for b in baselines]), np.concatenate(baselines), np.concatenate(recorded)
+
+
 def _centroids_at_time(node: xr.DataTree, tol: float = 1e-6) -> bool:
     """Whether every recorded row's TIME_CENTROID equals its nominal TIME.
 
@@ -84,8 +123,15 @@ def _centroids_at_time(node: xr.DataTree, tol: float = 1e-6) -> bool:
     """
     if "TIME_CENTROID" not in node.ds:
         return True
-    offset = np.abs(node.TIME_CENTROID.values - node.time.values[:, None])
-    return bool(np.all(offset[np.isfinite(offset)] <= tol))
+    centroids = node.TIME_CENTROID.transpose("time", ...)
+    step = max(1, _PROBE_ROWS // max(1, int(np.prod(centroids.shape[1:]))))
+    for start in range(0, centroids.sizes["time"], step):
+        block = centroids.isel(time=slice(start, start + step))
+        actual = block.values
+        nominal = block.time.values.reshape((-1,) + (1,) * (actual.ndim - 1))
+        if np.any(np.isfinite(actual) & (np.abs(actual - nominal) > tol)):
+            return False
+    return True
 
 
 def choose_uvw_plan(
@@ -115,25 +161,12 @@ def choose_uvw_plan(
     antennas = node["antenna_xds"]
     a1, a2 = baseline_antennas(node, antennas.antenna_name.values)
     stations = antennas.ANTENNA_POSITION.values
-    # Three spread timestamps normally suffice; if all of their rows are padded
-    # or zero, fall back to every timestamp before giving up on the probe.
-    for ti in (np.unique(np.linspace(0, node.sizes["time"] - 1, 3, dtype=int)), np.arange(node.sizes["time"])):
-        coord = node.UVW.isel(time=ti).values
-        lengths = np.linalg.norm(coord, axis=-1)
-        it, ib = np.nonzero(np.isfinite(lengths) & (lengths > 1) & (a1 != a2))
-        if it.size:
-            break
-    else:
+    sample = _uvw_samples(node.UVW, a1 != a2)
+    if sample is None:
         return UVWPlan("katpoint" if requested == "auto" else requested)
-    # Cover the range of lengths, including the longest measured spacing at each time.
-    picks = []
-    for t in np.unique(it):
-        group = np.flatnonzero(it == t)
-        by_length = group[np.argsort(lengths[t, ib[group]])]
-        picks.extend(by_length[np.linspace(0, len(group) - 1, min(len(group), 12), dtype=int)])
-    it, ib = it[picks], ib[picks]
-    recorded = coord[it, ib]
-    times = node.time.values[ti[it]]
+    it, ib, recorded = sample
+    times = node.time.isel(time=it).values
+    tolerances = 1e-6 + 1e-8 * np.linalg.norm(recorded, axis=1)
     scores = {}
     for engine in engines:
         try:
@@ -144,7 +177,7 @@ def choose_uvw_plan(
             raise
         error = np.linalg.norm(synth - recorded, axis=1)
         if np.isfinite(error).all():
-            scores[engine] = float(np.max(error / (1e-6 + 1e-8 * lengths[it, ib])))
+            scores[engine] = float(np.max(error / tolerances))
     if not scores:
         raise ValueError(
             f"No usable --uvw-engine {requested} prediction on {node.path}; check station positions and times"
