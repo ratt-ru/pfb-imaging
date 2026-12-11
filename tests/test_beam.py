@@ -178,6 +178,29 @@ def test_detect_beam_band_allows_one_channel_width_past_the_edge(offset, spw, wa
             detect_beam_band(node)
 
 
+@pytest.mark.parametrize(
+    ("lo_width", "hi_width", "want"),
+    [(60e3, 160e3, "L"), (40e3, 160e3, None), (60e3, 100e3, None)],
+)
+def test_detect_beam_band_uses_each_physical_edge_width(lo_width, hi_width, want):
+    import xarray as xr
+
+    from pfb_imaging.utils.beam import detect_beam_band
+
+    # The lower edge is 50 kHz below L; the upper edge is 150 kHz above L.
+    # A wide interior channel cannot supply tolerance to either edge.
+    ds = xr.Dataset(
+        {"CHANNEL_WIDTH": ("frequency", [-hi_width, -4e6, -lo_width])},
+        coords={"frequency": [1712.15e6, 1300e6, 855.95e6]},
+    )
+    tree = xr.DataTree.from_dict({"/": ds, "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT"})})
+    if want is None:
+        with pytest.raises(ValueError, match="cannot identify"):
+            detect_beam_band(tree)
+    else:
+        assert detect_beam_band(tree) == want
+
+
 def test_conflicting_band_labels_are_refused():
     import xarray as xr
 
