@@ -253,6 +253,15 @@ cabs:
         default: 1.0e-05
         metadata:
           rich_help_panel: Imaging
+      output-format:
+        info:
+          Store the cube in the legacy HCI layout or the XRadio 0.0.2 image layout.
+        choices:
+        - legacy
+        - xradio
+        default: legacy
+        metadata:
+          rich_help_panel: Output
       psf-out:
         info:
           Whether to produce output PSF's or not.

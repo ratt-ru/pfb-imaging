@@ -33,6 +33,7 @@ from pfb_imaging.utils.hci_common import (
     padded_axis_size,
     write_transient_spectra,
 )
+from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
 from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
@@ -95,13 +96,16 @@ class HciPlan:
     all_times: np.ndarray  # unique MJD integration times over the selection (transients)
     all_freqs: np.ndarray  # unique channel frequencies of the selected nodes' full spws (transients)
     nodes: dict[tuple[int, str], PlannedNode] = field(default_factory=dict)  # (ms_index, path) -> node
+    # (nband,) Hz, the summed CHAN_WIDTH of each band's channels: the XRadio channel_width
+    bandwidth: np.ndarray | None = None
 
 
 @dataclass
 class _MsScan:
     """What one measurement set contributes to the plan (picklable, so it can come from a process)."""
 
-    raw: list = field(default_factory=list)  # (ms_index, path, tslice, fslice, tmean_mjd, fmean, fwidth)
+    raw: list = field(default_factory=list)  # (ms_index, path, tslice, fslice, tmean_mjd, fmean)
+    bands: list = field(default_factory=list)  # (centre, centre spread, summed absolute channel widths) per node band
     radecs: list = field(default_factory=list)
     all_times: list = field(default_factory=list)
     all_freqs: list = field(default_factory=list)
@@ -151,7 +155,8 @@ def _scan_tree(
     ):
         node = dt[sel.path]
         tmjd = to_mjd_time(node.ds.time.values)
-        freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
+        freqs = sel.freq
+        widths = np.abs(sel.chan_widths)
         uvw = node.ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
@@ -173,21 +178,19 @@ def _scan_tree(
         )
         ipi = tmjd.size if integrations_per_image in _WHOLE else integrations_per_image
         cpi = freqs.size if channels_per_image in _WHOLE else min(channels_per_image, freqs.size)
-        for t0 in range(0, tmjd.size, ipi):
-            t1 = min(t0 + ipi, tmjd.size)
-            for f0 in range(0, freqs.size, cpi):
-                f1 = min(f0 + cpi, freqs.size)
-                raw.append(
-                    (
-                        ims,
-                        sel.path,
-                        slice(t0, t1),
-                        slice(sel.chan0 + f0, sel.chan0 + f1),
-                        float(np.mean(tmjd[t0:t1])),
-                        float(np.mean(freqs[f0:f1])),
-                        float(freqs[f0:f1].max() - freqs[f0:f1].min()),
-                    )
-                )
+        times = [
+            (slice(t, min(t + ipi, tmjd.size)), float(np.mean(tmjd[t : t + ipi]))) for t in range(0, tmjd.size, ipi)
+        ]
+        for f0 in range(0, freqs.size, cpi):
+            f1 = min(f0 + cpi, freqs.size)
+            band = freqs[f0:f1]
+            frequency = slice(sel.chan0 + f0, sel.chan0 + f1)
+            centre, spread = float(band.mean()), float(np.ptp(band))
+            band_widths = widths[f0:f1]
+            bandwidth = float(band_widths.sum(dtype=np.float64)) if (band_widths > 0).all() else np.nan
+            scan.bands.append((centre, spread, bandwidth))
+            for ts, tm in times:
+                raw.append((ims, sel.path, ts, frequency, tm, centre))
     scan.max_blength, scan.max_freq = max_blength, max_freq
     return scan
 
@@ -205,7 +208,12 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
     """Merge per-MS scans, in MS order, into the plan."""
     raw, radecs, all_times, all_freqs, nodes = [], [], [], [], {}
     max_blength, max_freq = 0.0, 0.0
+    bands = {}
     for sc in scans:
+        for centre, spread, bandwidth in sc.bands:
+            if centre in bands and bands[centre][1] != bandwidth:
+                bandwidth = np.nan  # one frequency coordinate must describe every snapshot of this band
+            bands[centre] = (spread, bandwidth)
         raw += sc.raw
         radecs += sc.radecs
         all_times += sc.all_times
@@ -217,10 +225,10 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         raise ValueError("Selection matched no data")
 
     out_times = np.unique([r[4] for r in raw])
-    out_freqs = np.unique([r[5] for r in raw])
-    channel_width = np.zeros(out_freqs.size)
+    out_freqs = np.array(sorted(bands))
+    channel_width, bandwidth = np.array([bands[f] for f in out_freqs]).T
     items, seen = [], set()
-    for ims, path, ts, fs, tm, fm, fw in raw:
+    for ims, path, ts, fs, tm, fm in raw:
         ti = int(np.searchsorted(out_times, tm))
         bi = int(np.searchsorted(out_freqs, fm))
         if (ti, bi) in seen:
@@ -229,7 +237,6 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
                 "select fields/spws/scans so each output image has one source"
             )
         seen.add((ti, bi))
-        channel_width[bi] = fw
         items.append(WorkItem(ims, path, ts, fs, ti, bi, ti // images_per_chunk))
     items.sort(key=lambda it: (it.block, it.band_index, it.time_index))
     expected = Counter((it.band_index, it.block) for it in items)
@@ -245,6 +252,7 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         all_times=np.unique(np.concatenate(all_times)),
         all_freqs=np.unique(np.concatenate(all_freqs)),
         nodes=nodes,
+        bandwidth=bandwidth,
     )
 
 
@@ -403,6 +411,7 @@ def hci(
     flag_excess_rms: float = 1.5,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    output_format: str = "legacy",
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -494,6 +503,8 @@ def hci(
     log.log_options_dict(opts_dict, title="HCI options")
 
     # refusals before any I/O-heavy work
+    if output_format not in ("legacy", "xradio"):
+        log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
     if weight_grid_out and robustness is None:
         log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
@@ -673,6 +684,21 @@ def hci(
         warning = stokes_axis_warning(list(scaffold.STOKES.values))
         if warning is not None:
             log.warning(warning)
+
+    if output_format == "xradio":
+        # the legacy channel_width variable is max - min of the channel centres
+        # (0 Hz for one channel); XRadio's channel_width is the band's actual width
+        if (
+            plan.bandwidth is None
+            or plan.bandwidth.shape != plan.out_freqs.shape
+            or not plan.bandwidth.size
+            or not np.all(np.isfinite(plan.bandwidth) & (plan.bandwidth > 0))
+        ):
+            log.error_and_raise(
+                "--output-format xradio needs a consistent, finite positive CHAN_WIDTH on every selected band",
+                ValueError,
+            )
+        scaffold = xradio_scaffold(scaffold, plan.bandwidth[0])
 
     # every refusal is behind us: only now may an existing cube go
     if fds_fs.exists(fds_url):
