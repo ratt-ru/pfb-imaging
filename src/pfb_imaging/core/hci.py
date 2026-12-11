@@ -185,8 +185,8 @@ def _scan_tree(
         if quack or sel.time_order is not None:
             node = node.isel(time=sel.time_index())
         ds = node.ds
-        if uvw_probe and ims not in scan.uvw_plans and not same_phase_centre(sel.field_radec, uvw_probe[1]):
-            scan.uvw_plans[ims] = choose_uvw_plan(node, sel.field_radec, uvw_probe[0])
+        if uvw_probe and not same_phase_centre(sel.field_radec, uvw_probe[1]):
+            scan.uvw_plans[ims] = choose_uvw_plan(node, sel.field_radec, uvw_probe[0], scan.uvw_plans.get(ims))
         tmjd = to_mjd_time(ds.time.values)
         freqs = sel.freq
         widths = np.abs(sel.chan_widths)
@@ -241,13 +241,17 @@ def _scan_ms(ims: int, ms_name: str, kw: dict) -> _MsScan:
         dt.close()
 
 
-def _probe_uvw_ms(
-    ms: str, path: str, field_dir: np.ndarray, engine: str, time_index: slice | np.ndarray | None
-) -> UVWPlan:
-    """Preflight one MS when a mosaic tangent point emerged only after planning."""
+def _probe_uvw_ms(ms: str, nodes: list[tuple[str, np.ndarray, slice | np.ndarray | None]], engine: str) -> UVWPlan:
+    """Check the rephased partitions in one MS when a mosaic centre emerged after planning."""
+    plan = None
     with xr.open_datatree(ms, **get_engine(ms)) as dt:
-        node = dt[path] if time_index is None else dt[path].isel(time=time_index)
-        return choose_uvw_plan(node, field_dir, engine)
+        for path, field_dir, time_index in nodes:
+            node = dt[path] if time_index is None else dt[path].isel(time=time_index)
+            plan = choose_uvw_plan(node, field_dir, engine, plan)
+            if not plan.direct:
+                break
+    assert plan is not None  # the driver groups only partitions that need rephasing
+    return plan
 
 
 def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
@@ -716,14 +720,14 @@ def hci(
         missing = {}
         for (ims, path), field_dir in zip(plan.nodes, plan.field_radecs, strict=True):
             if ims not in plan.uvw_plans and not same_phase_centre(phase_ref, field_dir):
-                missing.setdefault(ims, (ms[ims], path, field_dir, uvw_engine, plan.nodes[(ims, path)].time_index))
+                missing.setdefault(ims, []).append((path, field_dir, plan.nodes[(ims, path)].time_index))
         if len(missing) > 1 and nplan > 1:
             with ProcessPoolExecutor(min(nplan, len(missing)), mp_context=multiprocessing.get_context("spawn")) as ex:
-                pending = {ims: ex.submit(_probe_uvw_ms, *args) for ims, args in missing.items()}
+                pending = {ims: ex.submit(_probe_uvw_ms, ms[ims], nodes, uvw_engine) for ims, nodes in missing.items()}
                 plan.uvw_plans.update((ims, future.result()) for ims, future in pending.items())
         else:
-            for ims, args in missing.items():
-                plan.uvw_plans[ims] = _probe_uvw_ms(*args)
+            for ims, nodes in missing.items():
+                plan.uvw_plans[ims] = _probe_uvw_ms(ms[ims], nodes, uvw_engine)
         log_uvw_plans(log, ms, plan.uvw_plans)
     out_ra_deg, out_dec_deg = image_centre_deg(
         plan.field_radecs[:, 0], plan.field_radecs[:, 1], phase_dir, target, plan.out_times

@@ -390,7 +390,10 @@ update it (and this page's `last_verified_commit`) in the same session.
   the field barycentre for multi-field selections) BEFORE weighting/averaging/COUNTS,
   chgcentre-style (w-difference phase rotation). Both imagers preflight the selected UVW
   engine per measurement set (#280). Auto compares katpoint and available casacore measures
-  on recorded nonzero baselines at up to three timestamps, or every timestamp when those
+  on the first rephased partition. The chosen engine must reproduce the sampled UVW and pass the
+  centroid check in every selected partition requiring a rotation before the MS can use direct
+  resynthesis. A failed match fixes differential mode for that MS and stops further probes.
+  The probe uses nonzero baselines at up to three timestamps, or every timestamp when those
   three hold none. An unusable engine is skipped in auto mode; an explicitly selected engine
   reports its error. Workers synthesize just the new centre if every sampled row agrees to
   1 micrometre plus 10⁻⁸ of the baseline length and every row's `TIME_CENTROID` equals its

@@ -78,7 +78,8 @@ def test_quack_shared_scan_partitions(dts):
     assert (middle_only.time0, middle_only.ntime) == q["/middle"]
 
 
-def test_whole_scan_is_one_image(dts):
+def test_whole_scan_is_one_image(dts, monkeypatch):
+    monkeypatch.setattr("pfb_imaging.core.hci.choose_uvw_plan", lambda *args: pytest.fail("same-centre UVW probe"))
     direction = np.asarray(next(iter(select_vis_nodes(dts[0]))).field_radec) + [2 * np.pi, 0]
     plan = plan_images(
         dts, integrations_per_image=-1, channels_per_image=-1, images_per_chunk=128, uvw_probe=("auto", direction)

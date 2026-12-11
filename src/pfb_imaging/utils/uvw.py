@@ -88,14 +88,22 @@ def _centroids_at_time(node: xr.DataTree, tol: float = 1e-6) -> bool:
     return bool(np.all(offset[np.isfinite(offset)] <= tol))
 
 
-def choose_uvw_plan(node: xr.DataTree, field_dir: np.ndarray, requested: str) -> UVWPlan:
+def choose_uvw_plan(
+    node: xr.DataTree, field_dir: np.ndarray, requested: str, previous: UVWPlan | None = None
+) -> UVWPlan:
     """Compare available engines on up to three times and twelve real baselines per time.
 
     Direct substitution requires agreement on every sampled row to one micrometre
     plus one part in 10^8 of its 3-D length, and every row's TIME_CENTROID to equal
     its TIME. Otherwise retain the recorded sampling and apply the best engine's
-    old-to-new differential rotation.
+    old-to-new differential rotation. The first rephased partition selects the
+    MS engine. Subsequent partitions can only downgrade its direct plan; once
+    differential, later partitions need no metadata reads.
     """
+    if previous is not None:
+        if not previous.direct:
+            return previous
+        requested = previous.engine
     if requested not in ("auto", "katpoint", "measures"):
         raise ValueError(f"Unknown --uvw-engine {requested!r}")
     engines = ["measures", "katpoint"] if requested == "auto" else [requested]

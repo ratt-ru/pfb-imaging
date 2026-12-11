@@ -1769,9 +1769,9 @@ def imager(
     uvw_plans = {}
     if rephase:
         for ims, node, _, _, _, field_dir in selected:
-            if ims not in uvw_plans and not same_phase_centre(radec_new, field_dir):
+            if not same_phase_centre(radec_new, field_dir):
                 try:
-                    uvw_plans[ims] = choose_uvw_plan(node, field_dir, uvw_engine)
+                    uvw_plans[ims] = choose_uvw_plan(node, field_dir, uvw_engine, uvw_plans.get(ims))
                 except (ImportError, ValueError) as e:
                     log.error_and_raise(f"{ms[ims]}: {e}", type(e))
         log_uvw_plans(log, ms, uvw_plans)
