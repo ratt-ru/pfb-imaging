@@ -1036,6 +1036,7 @@ def check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad):
 # 2: the counts beside the weight sums, on a cell-only sparse index (#432).
 # Schemas 3 and 4 were used by earlier L2 prototypes.
 SCRATCH_SCHEMA = 5  # per-Stokes NOISE_SIGMA after averaging
+TIME_PLAN_VERSION = 1  # time IDs distinguish scans by their chronological integrations
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
@@ -1081,6 +1082,39 @@ def record_diffs(
             f"--field-of-view, --cell-size, --nx/--ny, --super-resolution-factor, --min-padding)"
         )
     return diffs
+
+
+def scratch_time_plan_diff(record: dict, scratch_url: str, concat_row: bool) -> str | None:
+    """Check time-plan compatibility without opening an input MS.
+
+    In an old whole-node scratch a time parent could contain independent nodes
+    that reused a scan name. Splitting such a parent can change the mean time
+    of a collapsed band. Baseline-group pieces from the same node stay together.
+    """
+    version = record.get("time_plan_version")
+    if version == TIME_PLAN_VERSION:
+        return None
+    if version is not None:
+        return f"its time-plan version is {version!r}, this imager writes {TIME_PLAN_VERSION}"
+    inputs = record["inputs"]
+    if not concat_row or inputs["integrations_per_image"] not in (None, 0, -1):
+        return "its legacy time plan cannot verify chronological integration blocks across scans and measurement sets"
+    if inputs["bda_decorr"] < 1:
+        return "its legacy time plan cannot verify chronological inputs to baseline-dependent averaging"
+
+    # Whole-node, unaveraged time axes retain the same visibilities. The old
+    # (scan, block 0) grouping can split under the new planner but cannot merge.
+    # Verify its occupied parents through consolidated scratch metadata only.
+    root = zarr.open_group(scratch_url, mode="r")
+    for name, parent in root.groups():
+        if name.startswith("band"):
+            sources = {
+                (piece.attrs["msid"], piece.attrs["field_name"], piece.attrs["spw_name"])
+                for _, piece in parent.groups()
+            }
+            if len(sources) > 1:
+                return "its legacy time plan combines input nodes under one scan ID; the collapsed band time may differ"
+    return None
 
 
 def pass1_inputs(**kwargs) -> dict:
@@ -1613,6 +1647,10 @@ def imager(
             d = record["derived"]
             counts = image_geometry(d["max_blength"], d["max_uvw"], d["max_freq"], **geom_kw)["counts"]
             diffs = record_diffs(record, inputs, counts, need_noise_sigma=l2 is not None)
+        if not diffs and not rebuild_scratch:
+            time_diff = scratch_time_plan_diff(record, scratch_url, concat_row)
+            if time_diff is not None:
+                diffs.append(time_diff)
         why = "".join(f"\n  {d}" for d in diffs)
         if rebuild_scratch:
             # removed only once every set-up refusal has passed, just before pass 1
@@ -2131,6 +2169,7 @@ def imager(
         zarr.open_group(scratch_url, mode="a").attrs["pass1"] = json.dumps(
             {
                 "schema": SCRATCH_SCHEMA,
+                "time_plan_version": TIME_PLAN_VERSION,
                 "inputs": inputs,
                 "derived": derived,
                 "counts": geom["counts"],
