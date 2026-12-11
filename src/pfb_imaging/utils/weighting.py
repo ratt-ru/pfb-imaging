@@ -45,8 +45,8 @@ class UVSelection:
         if self.minimum is None and self.maximum is None and self.sigma is None:
             return None
         # Broadcast two vectors in numexpr so a cut never allocates a float uv-distance grid.
-        radius = np.hypot(uvw[:, 0], uvw[:, 1])[:, None]
-        scale = freq / lightspeed
+        radius = np.hypot(uvw[:, 0], uvw[:, 1], dtype=np.float64)[:, None]
+        scale = np.divide(freq, lightspeed, dtype=np.float64)
         if self.minimum is not None or self.maximum is not None:
             limits = dict(
                 radius=radius, scale=scale, lo=self.minimum or 0, hi=np.inf if self.maximum is None else self.maximum

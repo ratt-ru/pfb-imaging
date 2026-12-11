@@ -42,6 +42,14 @@ def test_uv_selection_tracks_each_channel_and_includes_boundaries():
     np.testing.assert_allclose(taper[0], -np.expm1(-0.5 * np.array([2.0, 1.0, 0.5]) ** 2))
 
 
+def test_single_precision_frequency_preserves_uv_cut_boundary():
+    freq = np.array([1e9], np.float32)
+    uvw = np.array([[lightspeed / 1e9, 0.0, 0.0]])
+    flag = np.zeros((1, 1, 1), bool)
+    UVSelection(1.0, 1.0).flag_samples(uvw, freq, flag)
+    assert not flag.item()
+
+
 def _counts_grid(value):
     return np.full((1, 4, 4), float(value))
 
