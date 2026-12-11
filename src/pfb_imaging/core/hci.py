@@ -97,6 +97,8 @@ class HciPlan:
     all_times: np.ndarray  # unique MJD integration times over the selection (transients)
     all_freqs: np.ndarray  # unique channel frequencies of the selected nodes' full spws (transients)
     nodes: dict[tuple[int, str], PlannedNode] = field(default_factory=dict)  # (ms_index, path) -> node
+    # (nband,) Hz, the summed CHAN_WIDTH of each band's channels: the XRadio channel_width
+    bandwidth: np.ndarray | None = None
 
 
 @dataclass
@@ -158,6 +160,10 @@ def _scan_tree(
         ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
         tmjd = to_mjd_time(ds.time.values)
         freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
+        recorded = node.ds.frequency.attrs.get("channel_width", {})
+        recorded = recorded.get("data", np.nan) if isinstance(recorded, dict) else recorded
+        widths = np.abs(np.broadcast_to(np.asarray(recorded, dtype=float), node.ds.frequency.shape))
+        widths = widths[sel.chan0 : sel.chan0 + sel.nchan]
         uvw = ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
@@ -192,6 +198,7 @@ def _scan_tree(
                         float(np.mean(tmjd[t0:t1])),
                         float(np.mean(freqs[f0:f1])),
                         float(freqs[f0:f1].max() - freqs[f0:f1].min()),
+                        float(widths[f0:f1].sum()),
                     )
                 )
     scan.max_blength, scan.max_freq = max_blength, max_freq
@@ -225,8 +232,9 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
     out_times = np.unique([r[4] for r in raw])
     out_freqs = np.unique([r[5] for r in raw])
     channel_width = np.zeros(out_freqs.size)
+    bandwidth = np.zeros(out_freqs.size)
     items, seen = [], set()
-    for ims, path, ts, fs, tm, fm, fw in raw:
+    for ims, path, ts, fs, tm, fm, fw, bw in raw:
         ti = int(np.searchsorted(out_times, tm))
         bi = int(np.searchsorted(out_freqs, fm))
         if (ti, bi) in seen:
@@ -236,6 +244,7 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
             )
         seen.add((ti, bi))
         channel_width[bi] = fw
+        bandwidth[bi] = bw
         items.append(WorkItem(ims, path, ts, fs, ti, bi, ti // images_per_chunk))
     items.sort(key=lambda it: (it.block, it.band_index, it.time_index))
     expected = Counter((it.band_index, it.block) for it in items)
@@ -251,6 +260,7 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         all_times=np.unique(np.concatenate(all_times)),
         all_freqs=np.unique(np.concatenate(all_freqs)),
         nodes=nodes,
+        bandwidth=bandwidth,
     )
 
 
@@ -695,7 +705,13 @@ def hci(
             log.warning(warning)
 
     if output_format == "xradio":
-        scaffold = xradio_scaffold(scaffold, plan.channel_width[0])
+        # the legacy channel_width variable is max - min of the channel centres
+        # (0 Hz for one channel); XRadio's channel_width is the band's actual width
+        if not (np.isfinite(plan.bandwidth[0]) and plan.bandwidth[0] > 0):
+            log.error_and_raise(
+                "--output-format xradio needs a positive CHAN_WIDTH on the selected channels", ValueError
+            )
+        scaffold = xradio_scaffold(scaffold, plan.bandwidth[0])
 
     # every refusal is behind us: only now may an existing cube go
     if fds_fs.exists(fds_url):
