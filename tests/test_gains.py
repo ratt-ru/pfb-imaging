@@ -301,6 +301,30 @@ def test_gain_revision_tracks_changes_to_existing_chunks(tmp_path):
     assert gain_revision(str(root)) != first
 
 
+@pytest.mark.parametrize("pipeline", ["hci", "imager"])
+@pytest.mark.parametrize("operator", ["+", "-"])
+def test_observed_arithmetic_warnings_preserve_the_sign(pipeline, operator, ms_name, tmp_path, monkeypatch, caplog):
+    from unittest.mock import Mock
+
+    from pfb_imaging.core import hci, imager
+
+    driver = hci if pipeline == "hci" else imager
+    term = tmp_path / "NET"
+    term.mkdir()
+    monkeypatch.setattr(
+        driver, "plan_ms" if pipeline == "hci" else "scan_ms", Mock(side_effect=RuntimeError("planned"))
+    )
+    with pytest.raises(RuntimeError, match="planned"):
+        getattr(driver, pipeline)(
+            [ms_name, ms_name],
+            str(tmp_path / "out"),
+            data_column=f"DATA{operator}MODEL_DATA",
+            gain_table=[term, f"{tmp_path}::NET"],
+        )
+    (note,) = [r.getMessage() for r in caplog.records if "in the observed frame" in r.getMessage()]
+    assert ("--model-column MODEL_DATA" in note) == (operator == "-")
+
+
 def test_gain_term_fingerprints_follow_ms_order_and_share_filesystem_aliases(tmp_path, monkeypatch):
     from unittest.mock import Mock, call
 

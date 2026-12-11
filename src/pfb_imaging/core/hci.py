@@ -24,7 +24,7 @@ from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
 from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
-from pfb_imaging.utils.gains import node_gain_grid, resolve_gain_terms
+from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
@@ -581,10 +581,7 @@ def hci(
 
     dc1, dc2, operator = parse_data_column(data_column)
     if gain_table is not None and operator is not None:
-        log.warning(
-            f"--data-column {data_column} combines {dc2} in the observed frame, before gain correction: "
-            f"{dc2} is not corrupted by the gains. For an uncorrupted model prediction use --model-column {dc2}."
-        )
+        log.warning(gain_arithmetic_warning(dc1, dc2, operator))
     if dirty and operator != "-" and model_column is None:
         log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
     visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)

@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-11T16:34:29Z
-last_verified_commit: f3528ed
+timestamp: 2026-12-11T18:36:25Z
+last_verified_commit: b8a67c2
 ---
 
 # MSv4 DataTree imager pipeline
@@ -175,11 +175,11 @@ observed-frame input expression before these operations. An expression can subtr
 different observed component. Specifying the same subtracted column again as the explicit
 model is an error, including when the two spellings resolve to the same variable in a data
 group. Use the plain observed column with `--model-column` for gain-aware subtraction.
-Both drivers warn when an `A±B` expression meets `--gain-table`, because `B` is then not
-corrupted by the gains. The imager also warns when `--model-column` meets
+Both drivers warn when an `A±B` expression meets `--gain-table`. Addition and subtraction
+both combine the observed columns before gain correction. Only subtraction has a model-column counterpart. The imager also warns when `--model-column` meets
 `--transfer-model-from`, whose model pass 2 subtracts again.
-Both drivers fingerprint the gain term's metadata and chunk file paths, sizes and
-timestamps. The imager keys scratch reuse on it, and both key the process-local gain
+Each driver fingerprints each distinct gain term once per run from its metadata and
+chunk file paths, sizes and timestamps, even when several MSs share a term. The imager keys scratch reuse on it, and both key the process-local gain
 cache on it, so a term rewritten in place is never served stale.
 For a paired HCI dirty image the worker also calibrates the unsubtracted column. When that
 column is the observed input, it supplies both products from one MS read. Both products

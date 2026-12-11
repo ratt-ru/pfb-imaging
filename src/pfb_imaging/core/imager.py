@@ -37,7 +37,7 @@ from pfb_imaging.utils.beam import (
 )
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs, stokes_axis_warning
-from pfb_imaging.utils.gains import node_gain_grid, resolve_gain_terms
+from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -1601,10 +1601,7 @@ def imager(
     # the counts grid, compared below once the record's data extent is known.
     dc1, dc2, operator = parse_data_column(data_column)
     if gain_table is not None and operator is not None:
-        log.warning(
-            f"--data-column {data_column} combines {dc2} in the observed frame, before gain correction: "
-            f"{dc2} is not corrupted by the gains. For an uncorrupted model prediction use --model-column {dc2}."
-        )
+        log.warning(gain_arithmetic_warning(dc1, dc2, operator))
     if model_column is not None and transfer_model_from is not None:
         log.warning(
             f"--model-column {model_column} is subtracted in pass 1 and --transfer-model-from subtracts its model "
