@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-09T16:52:09Z
-last_verified_commit: ff26e5f
+timestamp: 2026-12-09T22:01:15Z
+last_verified_commit: 8c77ae1
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2227,12 +2227,21 @@ update it (and this page's `last_verified_commit`) in the same session.
   in `(time, frequency, polarization, l, m)` order. The writer maps each slab and each
   flagged-plane read to the store's order. Only small coordinate arrays are materialised
   during scaffolding. See `docs/wiki/image-and-beam-orientation.md` for the native axes.
-- **Optional HCI products.** `--dirty-column` writes the unsubtracted column as `dirty` in
-  the same pass (#414). A dirty-only nonfinite sample on the primary image’s usable baselines raises. The two cubes share their sample mask,
-  imaging weights, PSF and beam correction. Only the main cube feeds RMS flagging and the mean.
-  `--weight-grid-out` with `--robustness` writes the reciprocal of the divisor used by
-  `counts_to_weights` on the padded folded uv grid (#360). The writer adds one float32 plane
-  per dirty image and one padded float32 plane per weight grid to its slab estimate.
+- **Optional HCI products.** Both are off by default; most runs need only the residual.
+  `--dirty` computes and writes the data before any model subtraction as `dirty` in the same
+  pass (#414): `A` of `--data-column A-B` (already loaded for the difference), or the
+  Stokes data before `--model-column` is subtracted (no extra read). With nothing subtracted it
+  is the residual itself, with a warning and no extra gridding. A nonfinite `A` makes `A-B`
+  nonfinite, so the residual's mask covers it. The two cubes share their sample mask, imaging
+  weights, PSF, beam correction and BEAMS table. Only the main
+  cube feeds RMS flagging and the mean. `--weight-grid-out` with `--robustness` writes
+  the factor applied by `counts_to_weights` on the padded uv grid (#360). Sampled cells
+  carry `1 / D` for a positive Briggs divisor, or 1 when a nonpositive divisor leaves the
+  natural weight intact. Empty cells carry 0. At robustness -2, a positive divisor is the density.
+  Folding fills only one half of v, so only that half (`ny_pad // 2` rows) is stored.
+  Its `(V, U)` coordinates label physical,
+  folded u and v (image-and-beam-orientation.md §1). The writer adds one float32 plane per
+  dirty image and one half-padded plane per weight grid to its slab estimate.
 - **Tests:** the legacy suite's shared-behaviour tests were ported onto the MSv4 command
   (transient injection and its astrometry, rephasing, `--target`, moving targets,
   channels-per-bin invariance, weighting modes, the FITS-header and beam units). The two

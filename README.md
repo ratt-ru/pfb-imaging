@@ -273,9 +273,12 @@ Imaging weights control the tradeoff between point-source sensitivity and angula
 `pfb imager --l2-reweight-dof` downweights large visibility residuals relative to a transferred model.
 High-cadence imaging preserves bright transient samples.
 
-With `pfb hci --dirty-column CORRECTED_DATA`, the `dirty` cube holds that column's images before model subtraction.
-It shares flags, calibration, beam, injection and PSF with the main `cube`.
-Use `--weight-grid-out` with `--robustness` to inspect the per-cell Briggs factors on the padded, folded uv grid.
+`pfb hci` computes and writes only the residual `cube` by default.
+With `--dirty` it also computes a `dirty` cube from the data before any model subtraction: `A` in `--data-column A-B`, or the data column before `--model-column`.
+It shares flags, calibration, beam, injection and PSF with the main `cube`, and costs one extra gridding per image and band.
+Use `--weight-grid-out` with `--robustness` to inspect the per-cell Briggs factors on the padded uv grid.
+Each sample is folded onto one half of the uv plane, so only that half is stored, and its cells are labelled with physical u and v in wavelengths.
+Cells that held no weighted sample are 0.
 Both `dirty` and `weight_grid` can be exported with `--fits-vars`.
 
 `pfb hci --output-format xradio` writes the cube in XRadio 0.0.2 order

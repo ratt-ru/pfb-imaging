@@ -23,7 +23,7 @@ from scipy.constants import c as lightspeed
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
 from pfb_imaging.utils.gains import load_node_gains
-from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size
+from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size, weight_grid_signs
 from pfb_imaging.utils.memprof import SectionClock
 from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import load_detached
@@ -72,7 +72,7 @@ class HciConfig:
     wgt_mode: str
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
-    dirty_column: str | None = None
+    dirty: bool = False  # also image the data before any model subtraction
     weight_grid_out: bool = False
 
 
@@ -96,7 +96,7 @@ class ItemData:
     field_name: str
     spw_name: str
     scan_name: str
-    dirty: np.ndarray | None = None  # separate dirty input only when it differs from data
+    dirty: np.ndarray | None = None  # dc1 alone, read only when --data-column subtracts dc2
 
 
 def read_item(
@@ -128,7 +128,7 @@ def read_item(
         ValueError: on an unknown operator or polarisation basis.
     """
     needed = [cfg.dc1] + ([cfg.dc2] if cfg.dc2 else [])
-    for name in (cfg.dirty_column, cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
+    for name in (cfg.model_column, cfg.sigma_column if cfg.sigma_column else cfg.weight_column):
         if name is not None:
             needed.append(name)
     needed += [cfg.flag_column, "UVW"]
@@ -139,12 +139,12 @@ def read_item(
     ds = load_detached(node.ds[needed].isel(region))
 
     data = ds[cfg.dc1].values
+    # the dirty image is the data before anything is subtracted: dc1 of 'dc1-dc2'
+    dirty = data if cfg.dirty and cfg.operator == "-" else None
     if cfg.dc2 is not None:
         if cfg.operator not in ("+", "-"):
             raise ValueError(f"Unsupported operator {cfg.operator!r}; expected '+' or '-'")
         data = ne.evaluate(f"a {cfg.operator} b", local_dict={"a": data, "b": ds[cfg.dc2].values}, casting="same_kind")
-    separate_dirty = cfg.dirty_column is not None and (cfg.dirty_column != cfg.dc1 or cfg.dc2 is not None)
-    dirty = ds[cfg.dirty_column].values if separate_dirty else None
     model = ds[cfg.model_column].values if cfg.model_column else None
     if cfg.sigma_column is not None:
         weight = ne.evaluate("1.0/s**2", local_dict={"s": ds[cfg.sigma_column].values})
@@ -163,6 +163,9 @@ def read_item(
     bad |= ~np.isfinite(uvw).all(axis=-1)[:, :, None, None]
     flag |= bad
     data = np.where(bad, 0, data)
+    # A nonfinite dc1 makes dc1 - dc2 nonfinite, so the shared mask already covers it.
+    if dirty is not None:
+        dirty = np.where(bad, 0, dirty)
     weight = np.where(bad, 0, weight)
     uvw = np.nan_to_num(uvw)
 
@@ -206,17 +209,6 @@ def read_item(
     else:
         jones = np.ones((1, 1, nant, 1, 2), dtype=complex_type)
 
-    if dirty is not None:
-        nonfinite = ~np.isfinite(dirty)
-        if nonfinite.any():
-            usable = ~flag.any(axis=-1) & (ant1 != ant2)[None, :, None] & (weight != 0).any(axis=-1)
-            if (nonfinite.any(axis=-1) & usable).any():
-                raise ValueError(
-                    f"{node.path} {region}: --dirty-column {cfg.dirty_column} is non-finite "
-                    "on a sample used by the primary image"
-                )
-            dirty = np.where(nonfinite, 0, dirty)
-
     return ItemData(
         data=data,
         dirty=dirty,
@@ -239,6 +231,27 @@ def read_item(
 
 
 IMAGE_SECTIONS = ("prep", "beam", "dirty", "psf", "post")
+
+
+def weight_grid_factors(divisor: np.ndarray, sampled: np.ndarray) -> np.ndarray:
+    """Applied Briggs factors on the occupied half of the padded grid.
+
+    Args:
+        divisor: ``(plane, u, v)`` Briggs divisor from ``counts_to_weights``.
+        sampled: ``(plane, u, v)`` cells that held a weighted sample.
+
+    Returns:
+        ``(plane, v, u)`` float32 factors on the ``v >= 0`` half
+        (``hci_common.weight_grid_axes``). Sampled cells get ``1 / divisor`` when
+        the divisor is positive, or 1 when the kernel retains the natural weight.
+        Unsampled cells get 0.
+    """
+    half = divisor.shape[-1] // 2
+    divisor = divisor[..., half:].swapaxes(-2, -1)
+    sampled = sampled[..., half:].swapaxes(-2, -1)
+    factors = sampled.astype(np.float32, order="C")
+    np.divide(1.0, divisor, out=factors, where=sampled & (divisor > 0))
+    return factors
 
 
 def image_item(
@@ -417,7 +430,7 @@ def image_item(
         )
         dirty_vis = dirty_stokes.reshape(ns, nrow, nchan)
         del dirty_stokes, dirty_weights, dirty_input
-    elif cfg.dirty_column is not None and model_vis is not None:
+    elif cfg.dirty and model_vis is not None:
         dirty_vis = data  # model subtraction below produces a new array
     del stokes_args
 
@@ -491,6 +504,7 @@ def image_item(
         # parameters so assume a minimum
         nx_pad = padded_axis_size(nx, cfg.min_padding)
         ny_pad = padded_axis_size(ny, cfg.min_padding)
+        usign, vsign = weight_grid_signs()
         # TODO(#432): this density is the weight sums; the imager's default is the
         # counts of raw samples (D71), so the two differ at the same robustness
         counts = _compute_counts(
@@ -503,9 +517,12 @@ def image_item(
             cell_rad,
             cell_rad,
             real_type,
-            usign=1.0 if flip_u else -1.0,
-            vsign=1.0 if flip_v else -1.0,
+            usign=usign,
+            vsign=vsign,
+            packed_v=True,
         )
+        # only cells holding a weighted sample have a Briggs factor that was applied
+        sampled = counts > 0 if cfg.weight_grid_out else None
 
         counts = filter_extreme_counts(counts, level=cfg.filter_counts_level)
         counts = box_sum_counts(counts, cfg.npix_super)
@@ -521,17 +538,15 @@ def image_item(
             cell_rad,
             cell_rad,
             cfg.robustness,
-            usign=1.0 if flip_u else -1.0,
-            vsign=1.0 if flip_v else -1.0,
+            usign=usign,
+            vsign=vsign,
+            packed_v=True,
         )
 
         if cfg.weight_grid_out:
-            # counts_to_weights replaced the density with the actual Briggs divisor in place.
-            divisor = counts.swapaxes(-2, -1)
-            weight_grid = np.zeros(divisor.shape, dtype=np.float32)
-            np.divide(1.0, divisor, out=weight_grid, where=divisor > 0)
-            del divisor
-        del counts
+            # counts_to_weights replaced the density with the actual Briggs divisor in place
+            weight_grid = weight_grid_factors(counts, sampled)
+        del counts, sampled
 
     channels_per_bin = cfg.channels_per_bin
     if channels_per_bin in (0, None, -1):
@@ -655,7 +670,7 @@ def image_item(
     gausspars = np.asarray(fitcleanbeam(psf, level=0.5, pixsize=cell_deg, yx_order=True), dtype=np.float64)
 
     out = {"cube": residual.astype(np.float32)}
-    if cfg.dirty_column is not None:
+    if cfg.dirty:
         out["dirty"] = dirty.astype(np.float32) if dirty_vis is not None else out["cube"]
     if weight_grid is not None:
         out["weight_grid"] = weight_grid

@@ -88,13 +88,6 @@ cabs:
         dtype: Optional[str]
         metadata:
           rich_help_panel: Data Selection
-      dirty-column:
-        info:
-          Also write a dirty cube from this visibility column without model subtraction.
-          Both products share flags, weights, gains and the PSF.
-        dtype: Optional[str]
-        metadata:
-          rich_help_panel: Data Selection
       weight-column:
         info:
           Column containing natural weights.
@@ -276,10 +269,20 @@ cabs:
         default: false
         metadata:
           rich_help_panel: Output
+      dirty:
+        info:
+          Also compute and write a dirty cube from the data before any model subtraction.
+          That is A in --data-column A-B, or the data column before --model-column.
+          Off by default.
+          Both cubes share flags, weights, gains and the PSF.
+        dtype: bool
+        default: false
+        metadata:
+          rich_help_panel: Output
       weight-grid-out:
         info:
-          Write the Briggs weight factors on the padded uv grid.
-          Requires --robustness and adds a padded image per Stokes, band and time.
+          Write the applied Briggs weight factors on the occupied half of the padded uv grid.
+          Requires --robustness and adds half a padded image per Stokes, band and time.
         dtype: bool
         default: false
         metadata:

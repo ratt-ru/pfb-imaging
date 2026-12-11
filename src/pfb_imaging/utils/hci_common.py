@@ -1,4 +1,7 @@
-"""Cube scaffold, FITS export, beams and transients for pfb hci. Must not import dask-ms or pyrap."""
+"""Cube scaffold, beams and transients for pfb hci. Must not import dask-ms or pyrap.
+
+The FITS header and export helpers live in :mod:`pfb_imaging.utils.fits`.
+"""
 
 import dask.array as da
 import numpy as np
@@ -11,6 +14,7 @@ from ducc0.fft import good_size
 from meerkat_beams.utils import BeamWizard
 
 from pfb_imaging import pfb_version
+from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid
 from pfb_imaging.utils.fits import hci_fits_header, hci_uv_header
@@ -157,6 +161,37 @@ def padded_axis_size(size: int, min_padding: float) -> int:
     return padded
 
 
+def weight_grid_signs() -> tuple[float, float]:
+    """Signs ``(usign, vsign)`` the HCI Briggs kernels apply to u and v.
+
+    The kernels bin ``usign * u`` and ``vsign * v`` after folding each sample onto
+    ``vsign * v >= 0``. They follow pfb's wgridder conventions, so the kernel's u
+    axis runs against the image's descending RA axis (D19).
+    """
+    flip_u, flip_v, *_ = wgridder_conventions(0, 0)
+    return (1.0 if flip_u else -1.0), (1.0 if flip_v else -1.0)
+
+
+def weight_grid_axes(ny_pad: int, nx_pad: int, cell_rad: float) -> tuple[np.ndarray, np.ndarray]:
+    """Cell-centre v and u, in wavelengths, of the stored half of a padded HCI weight grid.
+
+    Folding fills only the ``ny_pad // 2`` cells with ``vsign * v >= 0``, so only that half
+    is stored. A sample at ``(u, v)`` lands in the cell labelled ``(u, v)`` or ``(-u, -v)``.
+
+    Args:
+        ny_pad: Padded grid size along v (even).
+        nx_pad: Padded grid size along u (even).
+        cell_rad: Image cell size in radians.
+
+    Returns:
+        ``(v, u)`` cell centres; ``v`` has ``ny_pad // 2`` entries and ``u`` has ``nx_pad``.
+    """
+    usign, vsign = weight_grid_signs()
+    u = usign * (np.arange(nx_pad) - nx_pad // 2 + 0.5) / (nx_pad * cell_rad)
+    v = vsign * (np.arange(ny_pad // 2) + 0.5) / (ny_pad * cell_rad)
+    return v, u
+
+
 def build_scaffold(
     out_times: np.ndarray,
     out_freqs: np.ndarray,
@@ -193,7 +228,8 @@ def build_scaffold(
         images_per_chunk: TIME chunk.
         obs_label: Optional OBSLABEL header card.
         dirty_out: Add a per-image dirty cube.
-        weight_grid_shape: Optional padded (ny, nx) grid of Briggs weight factors.
+        weight_grid_shape: Optional padded ``(ny, nx)`` Briggs grid. Its occupied half is stored
+            (:func:`weight_grid_axes`).
 
     Returns:
         (dataset, attrs). The dataset is dask-backed and empty; the caller writes it
@@ -330,16 +366,13 @@ def build_scaffold(
         )
 
     if weight_grid_shape is not None:
-        ny_pad, nx_pad = weight_grid_shape
-        for dim, size, name in (("X_PAD", nx_pad, "U"), ("Y_PAD", ny_pad, "V")):
-            spacing = 1.0 / (size * np.deg2rad(cell_deg))
-            # The kernel floors signed, folded uv coordinates into cells. Label their centres.
-            coords = (np.arange(size) - size // 2 + 0.5) * spacing
-            dummy_ds.coords[dim] = (dim, coords, {"units": "wavelengths", "long_name": f"Folded {name} cell centre"})
-        grid_hdr = hci_uv_header(hdr, nx_pad, ny_pad, np.deg2rad(cell_deg))
+        v, u = weight_grid_axes(*weight_grid_shape, np.deg2rad(cell_deg))
+        for dim, coords in (("U", u), ("V", v)):
+            dummy_ds.coords[dim] = (dim, coords, {"units": "wavelengths", "long_name": f"Folded {dim} cell centre"})
+        grid_hdr = hci_uv_header(hdr, u, v)
         dummy_ds["weight_grid"] = (
-            ("STOKES", "FREQ", "TIME", "Y_PAD", "X_PAD"),
-            da.empty((n_stokes, n_freqs, n_times, ny_pad, nx_pad), chunks=grid_chunks, dtype=np.float32),
+            ("STOKES", "FREQ", "TIME", "V", "U"),
+            da.empty((n_stokes, n_freqs, n_times, v.size, u.size), chunks=grid_chunks, dtype=np.float32),
             {"fits_header": list(grid_hdr.items())},
         )
 

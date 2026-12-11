@@ -20,8 +20,50 @@ JIT_OPTIONS = {
 }
 
 
+@register_jitable(inline="always")
+def _folded_uv_cell(
+    uvw_row: np.ndarray,
+    normfreq: float,
+    usign: float,
+    vsign: float,
+    u_cell: float,
+    v_cell: float,
+    umax: float,
+    vmax: float,
+    packed_v_origin: float | None,
+) -> tuple[np.int32, np.int32]:
+    """Return (u, v) cell indices after Hermitian folding.
+
+    Args:
+        uvw_row: Baseline coordinates in metres.
+        normfreq: Frequency divided by the speed of light.
+        usign, vsign: Handedness of the density grid.
+        u_cell, v_cell: Spacing in wavelengths.
+        umax, vmax: Nyquist offsets in wavelengths for full-grid indexing.
+        packed_v_origin: Zero-v origin in cells for HCI, or None for full-grid imager scratch.
+
+    Returns:
+        Signed cell indices. Callers handle baselines outside the grid.
+    """
+    u = uvw_row[0] * normfreq * usign
+    v = uvw_row[1] * normfreq * vsign
+    if v < 0:
+        u, v = -u, -v
+    u_idx = np.int32(np.floor((u + umax) / u_cell))
+    if packed_v_origin is None:
+        vg = (v + vmax) / v_cell  # imager lookup must match existing full-grid scratch
+    else:
+        # In cells the even or odd grid's origin is exact. In wavelengths its
+        # conversion can round v=0 a row below HCI's stored half-grid.
+        vg = v / v_cell + packed_v_origin
+    v_idx = np.int32(np.floor(vg))
+    return u_idx, v_idx
+
+
 @njit(nogil=True, cache=True)
-def _accumulate_counts(uvw, freq, mask, wgt, nsamp, counts, nsum, seen, cell_size_x, cell_size_y, usign, vsign):
+def _accumulate_counts(
+    uvw, freq, mask, wgt, nsamp, counts, nsum, seen, cell_size_x, cell_size_y, usign, vsign, packed_v=False
+):
     """Nearest-cell sums of the weights and the sample counts (folded, v >= 0 padded uv grid).
 
     ``counts`` ``(corr, nx, ny)`` accumulates the weight sums. With a non-empty
@@ -47,6 +89,7 @@ def _accumulate_counts(uvw, freq, mask, wgt, nsamp, counts, nsum, seen, cell_siz
     umax = np.abs(1 / cell_size_x / 2)
     v_cell = 1 / (ny * cell_size_y)
     vmax = np.abs(1 / cell_size_y / 2)
+    packed_v_origin = ny / 2 if packed_v else None
 
     track = seen.size > 0
     count = nsum.size > 0
@@ -62,19 +105,9 @@ def _accumulate_counts(uvw, freq, mask, wgt, nsamp, counts, nsum, seen, cell_siz
         for f in range(nchan):
             if not mask_row[f]:
                 continue
-            # current uv coords
-            chan_normfreq = freq[f] / lightspeed
-            u_tmp = uvw_row[0] * chan_normfreq * usign
-            v_tmp = uvw_row[1] * chan_normfreq * vsign
-            if v_tmp < 0:
-                u_tmp = -u_tmp
-                v_tmp = -v_tmp
-            # pixel coordinates
-            ug = (u_tmp + umax) / u_cell
-            vg = (v_tmp + vmax) / v_cell
-            # indices
-            u_idx = np.int32(np.floor(ug))
-            v_idx = np.int32(np.floor(vg))
+            u_idx, v_idx = _folded_uv_cell(
+                uvw_row, freq[f] / lightspeed, usign, vsign, u_cell, v_cell, umax, vmax, packed_v_origin
+            )
 
             if (u_idx < 0) or (u_idx >= nx) or (v_idx < 0) or (v_idx >= ny):
                 # out of bounds so continue.
@@ -103,7 +136,9 @@ def _accumulate_counts(uvw, freq, mask, wgt, nsamp, counts, nsum, seen, cell_siz
 
 
 @njit(nogil=True, cache=True)
-def _compute_counts(uvw, freq, mask, wgt, nx, ny, cell_size_x, cell_size_y, dtype, usign=1.0, vsign=-1.0):
+def _compute_counts(
+    uvw, freq, mask, wgt, nx, ny, cell_size_x, cell_size_y, dtype, usign=1.0, vsign=-1.0, packed_v=False
+):
     """Dense ``(corr, nx, ny)`` weight-sum grid; see ``_accumulate_counts``."""
     counts = np.zeros((wgt.shape[0], nx, ny), dtype=dtype)
     _accumulate_counts(
@@ -119,6 +154,7 @@ def _compute_counts(uvw, freq, mask, wgt, nx, ny, cell_size_x, cell_size_y, dtyp
         cell_size_y,
         usign,
         vsign,
+        packed_v,
     )
     return counts
 
@@ -259,11 +295,13 @@ def counts_to_weights(
     vsign=-1.0,
     fit_taper=None,
     fit_floor=None,
+    packed_v=False,
 ):
     """Apply Briggs weights and optionally record the fit taper on the same cell lookup.
 
     Pass weight=None for a fit-only lookup. fit_taper starts at one, including
     samples outside the density grid. fit_floor has one divisor per grid plane.
+    packed_v must match the origin convention used when accumulating counts.
     """
     # an all-zero grid (nothing gridded) leaves the natural weights
     if not counts.any():
@@ -276,6 +314,7 @@ def counts_to_weights(
     # vfreq
     v_cell = 1 / (ny * cell_size_y)
     vmax = np.abs(1 / cell_size_y / 2)
+    packed_v_origin = ny / 2 if packed_v else None
 
     if fit_taper is not None:
         ncorr, nrow, nchan = fit_taper.shape
@@ -293,20 +332,9 @@ def counts_to_weights(
         for f in range(nchan):
             if mask_row[f] == 0:
                 continue
-            # current uv coords
-            chan_normfreq = freq[f] / lightspeed
-            u_tmp = uvw_row[0] * chan_normfreq * usign
-            v_tmp = uvw_row[1] * chan_normfreq * vsign
-            if v_tmp < 0:
-                u_tmp = -u_tmp
-                v_tmp = -v_tmp
-            # pixel coordinates
-            ug = (u_tmp + umax) / u_cell
-            vg = (v_tmp + vmax) / v_cell
-
-            # indices
-            u_idx = np.int32(np.floor(ug))
-            v_idx = np.int32(np.floor(vg))
+            u_idx, v_idx = _folded_uv_cell(
+                uvw_row, freq[f] / lightspeed, usign, vsign, u_cell, v_cell, umax, vmax, packed_v_origin
+            )
 
             if (u_idx < 0) or (u_idx >= nx) or (v_idx < 0) or (v_idx >= ny):
                 # out of bounds so continue.
