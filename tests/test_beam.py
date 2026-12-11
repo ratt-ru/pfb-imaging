@@ -116,16 +116,16 @@ def test_check_beam_reach_measures_from_each_pointing_and_refuses_past_the_axis(
         ([2625, 3500], "", "S4"),
         ([950, 1000], "UHF", "U"),
         ([950, 1000], "L", "L"),
-        ([950, 1000], "", None),
-        ([1600, 2700], "", None),
-        ([1400], "U", None),
-        ([2500], "", None),
-        ([2900], "", None),
+        ([950, 1000], "", "cannot identify"),
+        ([1600, 2700], "", "cannot identify"),
+        ([1400], "U", "outside its beam range"),
+        ([2500], "", "cannot identify"),
+        ([2900], "", "cannot identify"),
         ([2500], "S0", "S0"),
         ([2900], "S4", "S4"),
         ([2000, 2800], "", "no measured beam"),
         ([2900], "S3", "no measured beam"),
-        ([np.nan], "L", None),
+        ([np.nan], "L", "finite"),
     ],
 )
 def test_detect_beam_band_from_full_spw(freqs, spw, want):
@@ -141,11 +141,41 @@ def test_detect_beam_band_from_full_spw(freqs, spw, want):
             "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT+"}),
         }
     )
-    if want in (None, "no measured beam"):
+    if want not in ("U", "L", "S0", "S4"):
         with pytest.raises(ValueError, match=want):
             detect_beam_band(node)
     else:
         assert detect_beam_band(node) == want
+
+
+@pytest.mark.parametrize(
+    ("offset", "spw", "want"),
+    [
+        (-50e3, "", "L"),  # a Doppler regrid moves the low edge below 856 MHz
+        (-50e3, "L", "L"),
+        (-104.5e3, "", "L"),  # channel 0 centred half a channel below the edge
+        (-300e3, "", "cannot identify"),  # more than one channel width out
+    ],
+)
+def test_detect_beam_band_allows_one_channel_width_past_the_edge(offset, spw, want):
+    import xarray as xr
+
+    from pfb_imaging.utils.beam import detect_beam_band
+
+    width = 856e6 / 4096
+    freqs = 856e6 + offset + width * np.arange(4096)
+    attrs = {"spectral_window_name": spw, "channel_width": {"data": width, "attrs": {"units": "Hz"}}}
+    node = xr.DataTree.from_dict(
+        {
+            "/": xr.Dataset(coords={"frequency": ("frequency", freqs, attrs)}),
+            "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT"}),
+        }
+    )
+    if want == "L":
+        assert detect_beam_band(node) == want
+    else:
+        with pytest.raises(ValueError, match=want):
+            detect_beam_band(node)
 
 
 def test_conflicting_band_labels_are_refused():

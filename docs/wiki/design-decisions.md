@@ -628,7 +628,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   The actual frequencies checked are those used on the selected channels (D28, D59).
   Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py` and the nominal passbands
   published in [SARAO's MeerKAT instrument table](https://www.sarao.ac.za/wp-content/uploads/2024/04/SARAO_Anniversary_Report20_Resized.pdf#page=43)
-  and [the DEEP2 S-band tuning table, Appendix A](https://academic.oup.com/view-large/500078162).
+  and [Table A1, "Frequency range of the MeerKAT S sub-bands"](https://academic.oup.com/view-large/500078162).
 
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
 

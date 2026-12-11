@@ -58,7 +58,19 @@ def detect_beam_band(node: xr.DataTree) -> str:
     if not values.size or not np.isfinite(values).all():
         raise ValueError(f"--beam-model auto requires finite channel frequencies in {node.path}")
     lo, hi = values.min(), values.max()
-    bands = [band for band, (start, stop) in RECEIVER_BANDS_HZ.items() if start <= lo and hi <= stop]
+    # A Doppler regrid or a half-channel offset can put an edge channel just past
+    # the nominal band edge, which the wizard's own extrapolation margin covers.
+    # Allow one recorded channel width of slack, but only where no band matches
+    # strictly, so adjacent and overlapping bands keep their nominal edges.
+    width = freq.attrs.get("channel_width", 0.0)
+    width = np.abs(np.asarray(width.get("data", 0.0) if isinstance(width, dict) else width, dtype=float))
+    slack = float(width.max()) if width.size and np.isfinite(width).all() else 0.0
+
+    def matching(tol: float) -> list[str]:
+        return [band for band, (start, stop) in RECEIVER_BANDS_HZ.items() if start - tol <= lo and hi <= stop + tol]
+
+    loose = matching(slack)
+    bands = matching(0.0) or loose
     # Known receiver labels may disambiguate a narrow overlapping SPW. Both
     # MS fields are free text, so a generic name such as spw0 is uninformative.
     labels = set()
@@ -74,7 +86,7 @@ def detect_beam_band(node: xr.DataTree) -> str:
         raise ValueError(f"{node.path} has conflicting receiver labels {sorted(labels)}")
     if labels:
         label = labels.pop()
-        if label not in bands:
+        if label not in loose:
             raise ValueError(
                 f"{node.path} identifies receiver {label}, outside its beam range at {lo / 1e6:g}–{hi / 1e6:g} MHz"
             )

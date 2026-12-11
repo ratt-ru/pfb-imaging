@@ -1746,10 +1746,16 @@ def imager(
         # subsets, so baseline_id indices are only valid for their own node.
         node_bands = [beam_model] * len(selected)
         if isinstance(beam_model, str) and beam_model.lower() == "auto":
-            node_bands = [detect_beam_band(node) for _, node, *_ in selected]
+            try:
+                node_bands = [detect_beam_band(node) for _, node, *_ in selected]
+            except ValueError as e:
+                log.error_and_raise(str(e), ValueError)
             if baseline_groups:
                 for band in set(node_bands):
-                    preflight_baseline_groups(band, antenna_groups)
+                    try:
+                        preflight_baseline_groups(band, antenna_groups)
+                    except ValueError as e:
+                        log.error_and_raise(f"--beam-model auto detected {band}: {e}", ValueError)
         node_masks_list = []
         for _ims, node, _f, _t, _c, _r in selected:
             if not baseline_groups:

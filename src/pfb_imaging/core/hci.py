@@ -559,22 +559,26 @@ def hci(
 
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
-    plan = plan_ms(
-        ms,
-        nprocs=min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0))),
-        log=log,
-        integrations_per_image=integrations_per_image,
-        channels_per_image=channels_per_image,
-        images_per_chunk=images_per_chunk,
-        data_group=data_group,
-        field_names=field_names,
-        spw_names=spw_names,
-        scan_names=scan_names,
-        freq_min=freq_min,
-        freq_max=freq_max,
-        auto_beam=beam_band == "AUTO",
-        quack=quack,
-    )
+    try:
+        plan = plan_ms(
+            ms,
+            nprocs=min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0))),
+            log=log,
+            integrations_per_image=integrations_per_image,
+            channels_per_image=channels_per_image,
+            images_per_chunk=images_per_chunk,
+            data_group=data_group,
+            field_names=field_names,
+            spw_names=spw_names,
+            scan_names=scan_names,
+            freq_min=freq_min,
+            freq_max=freq_max,
+            auto_beam=beam_band == "AUTO",
+            quack=quack,
+        )
+    except ValueError as e:
+        # receiver detection and scan selection refuse here; keep it in the log
+        log.error_and_raise(str(e), ValueError)
     phases.lap("Plan")
 
     # crude column arithmetic
@@ -669,14 +673,30 @@ def hci(
         plan.field_radecs[:, 0], plan.field_radecs[:, 1], phase_dir, target, plan.out_times
     )
 
+    # Build and check every beam before the scaffold, so a staging failure or a
+    # beam that cannot cover the selected channels stops the run before an
+    # existing cube is deleted. An explicit band ships its built wizard; auto
+    # ships one Multiton recipe per receiver, built once per worker.
     auto_wizards = {}
-    if beam_band == "AUTO":
-        ranges = beam_frequency_ranges((node.beam_band, node.freqs) for node in plan.nodes.values())
+    beam_wizard = None
+    if beam_band is not None:
+        auto = beam_band == "AUTO"
+        ranges = beam_frequency_ranges(
+            (node.beam_band if auto else beam_band, node.freqs) for node in plan.nodes.values()
+        )
+        log.info(f"Initialising meerkat-beams BeamWizards for {', '.join(sorted(ranges))}")
         for band, bounds in ranges.items():
             wizard = hci_beam_wizard(band)
-            wizard.check_freqs(bounds)
-            auto_wizards[band] = Multiton(hci_beam_wizard, band)
+            try:
+                wizard.check_freqs(bounds)
+            except ValueError as e:
+                log.error_and_raise(f"beam {band}: {e}", ValueError)
+            if auto:
+                auto_wizards[band] = Multiton(hci_beam_wizard, band)
+            else:
+                beam_wizard = wizard
             del wizard
+        phases.lap("Beam wizard")
 
     log.info("Creating scaffold for stacked cube")
     scaffold, _ = build_scaffold(
@@ -798,10 +818,9 @@ def hci(
         beam_ref = None
         if auto_wizards:
             beam_ref = ray.put(auto_wizards)
-        elif beam_model is not None:
-            log.info(f"Initialising a meerkat-beams BeamWizard for band {beam_band}")
-            beam_ref = ray.put(hci_beam_wizard(beam_band))
-            phases.lap("Beam wizard")
+        elif beam_wizard is not None:
+            beam_ref = ray.put(beam_wizard)
+            del beam_wizard
         # nominal CPU claims: a real claim can deadlock scheduling (D8)
         writer = ray.remote(num_cpus=1e-2)(CubeWriterImpl).remote(
             output_dataset, plan.expected, images_per_chunk, plan.channel_width, flag_excess_rms
