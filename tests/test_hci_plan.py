@@ -112,6 +112,10 @@ def test_several_bands_regions_frequencies_and_expected(dts):
     assert plan.out_freqs.size == len(bands)
     np.testing.assert_allclose(plan.out_freqs, [freqs[b].mean() for b in bands])
     np.testing.assert_allclose(plan.channel_width, [freqs[b].max() - freqs[b].min() for b in bands])
+    # XRadio's channel_width is the band's summed CHAN_WIDTH, not its centre spread
+    widths = np.abs(np.broadcast_to(node.ds.frequency.attrs["channel_width"]["data"], freqs.shape))
+    np.testing.assert_allclose(plan.bandwidth, [widths[b].sum() for b in bands])
+    assert np.all(plan.bandwidth > plan.channel_width)
     for it in plan.items:
         assert it.frequency == bands[it.band_index]
         assert it.time == slice(it.time_index, it.time_index + 1)
