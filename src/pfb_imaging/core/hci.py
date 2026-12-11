@@ -24,7 +24,7 @@ from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
 from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
-from pfb_imaging.utils.gains import gain_revision, gain_terms, node_gain_grid
+from pfb_imaging.utils.gains import node_gain_grid, resolve_gain_terms
 from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
@@ -535,10 +535,7 @@ def hci(
     gain_revisions = None
     if gain_table is not None:
         try:
-            gain_table = gain_terms(gain_table, len(ms))
-            # keys the gain caches so an in-place rewrite is never served stale
-            # by a process (or a reused Ray worker) that opened it before
-            gain_revisions = [gain_revision(spec) for spec in gain_table]
+            gain_table, gain_revisions = resolve_gain_terms(gain_table, len(ms))
         except (ValueError, FileNotFoundError) as e:
             log.error_and_raise(str(e), type(e))
         opts_dict["gain_table"] = gain_table

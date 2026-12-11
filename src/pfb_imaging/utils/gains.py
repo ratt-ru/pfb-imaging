@@ -75,6 +75,14 @@ def gain_revision(term: str) -> str:
     return digest.hexdigest()
 
 
+def resolve_gain_terms(specs: Sequence[str | Path], nms: int) -> tuple[list[str], list[str]]:
+    """Pair terms with MSs and fingerprint each distinct term once, in the driver."""
+    terms = gain_terms(specs, nms)
+    paths = [os.path.realpath(term) for term in terms]
+    revisions = {path: gain_revision(path) for path in dict.fromkeys(paths)}
+    return terms, [revisions[path] for path in paths]
+
+
 def read_jones(
     flags: np.ndarray,
     gain_spec: str | None,

@@ -299,3 +299,19 @@ def test_gain_revision_tracks_changes_to_existing_chunks(tmp_path):
     first = gain_revision(str(root))
     chunk.write_bytes(b"second")
     assert gain_revision(str(root)) != first
+
+
+def test_gain_term_fingerprints_follow_ms_order_and_share_filesystem_aliases(tmp_path, monkeypatch):
+    from unittest.mock import Mock, call
+
+    from pfb_imaging.utils import gains
+
+    first, second, alias = (tmp_path / name for name in ("G", "B", "linked"))
+    first.mkdir()
+    second.mkdir()
+    alias.symlink_to(first, target_is_directory=True)
+    fingerprint = Mock(side_effect=["first", "second"])
+    monkeypatch.setattr(gains, "gain_revision", fingerprint)
+    _, revisions = gains.resolve_gain_terms([first, second, alias, f"{tmp_path}::G"], 4)
+    assert fingerprint.call_args_list == [call(str(first)), call(str(second))]
+    assert revisions == ["first", "second", "first", "first"]

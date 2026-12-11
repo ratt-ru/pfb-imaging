@@ -37,7 +37,7 @@ from pfb_imaging.utils.beam import (
 )
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs, stokes_axis_warning
-from pfb_imaging.utils.gains import gain_revision, gain_terms, node_gain_grid
+from pfb_imaging.utils.gains import node_gain_grid, resolve_gain_terms
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -1505,8 +1505,7 @@ def imager(
     revisions = None
     if gain_table is not None:
         try:
-            gain_table = gain_terms(gain_table, len(ms))
-            revisions = [gain_revision(spec) for spec in gain_table]
+            gain_table, revisions = resolve_gain_terms(gain_table, len(ms))
         except (ValueError, FileNotFoundError) as e:
             log.error_and_raise(str(e), type(e))
         opts_dict["gain_table"] = gain_table
