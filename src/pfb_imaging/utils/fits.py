@@ -112,6 +112,36 @@ def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs
     return hdr
 
 
+def hci_uv_header(base: fits.Header, u: np.ndarray, v: np.ndarray) -> dict:
+    """Header of a padded HCI weight grid: linear UU and VV axes through its cell centres.
+
+    Args:
+        base: Five-axis HCI reference header.
+        u: Cell centres along the grid's first FITS axis, in wavelengths (linear).
+        v: Cell centres along its second FITS axis, in wavelengths (linear).
+
+    Returns:
+        The header as a dict, with zero frequency at the reference pixel of each axis.
+    """
+    header = dict(base)
+    for key in ("RADESYS", "EQUINOX", "LONPOLE", "LATPOLE"):
+        header.pop(key, None)
+    header.update(BTYPE="Briggs weight factor", BUNIT="1")
+    for axis, name, centres in ((1, "UU", u), (2, "VV", v)):
+        delta = float(centres[1] - centres[0])
+        header.update(
+            {
+                f"CTYPE{axis}": name,
+                f"NAXIS{axis}": centres.size,
+                f"CUNIT{axis}": "",
+                f"CRVAL{axis}": 0.0,
+                f"CRPIX{axis}": 1.0 - float(centres[0]) / delta,
+                f"CDELT{axis}": delta,
+            }
+        )
+    return header
+
+
 def make_fits_header(base_hdr, data_shape, stokes_params, drop_axes):
     """Build an ordered FITS header from the stored 5-axis header.
 
@@ -347,8 +377,9 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
 
     Args:
         store: Output zarr store.
-        fits_vars: Variables to export (``cube``, ``psf``, ``psf2``, ``beam_weight``, ``weight_grid``, ``cube_mean``).
-            ``cube``, ``psf`` and ``cube_mean`` carry a BEAMS table (see :func:`hci_beams_table`).
+        fits_vars: Variables to export (``cube``, ``dirty``, ``psf``, ``psf2``, ``beam_weight``,
+            ``weight_grid``, ``cube_mean``). ``cube``, ``dirty``, ``psf`` and ``cube_mean`` carry a
+            BEAMS table (see :func:`hci_beams_table`).
         fits_output_folder: Destination directory (must exist).
         images_per_chunk: TIME read granularity.
         log: Logger.
@@ -362,7 +393,7 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
     has_beams = all(v in cds for v in ("psf_maj", "psf_min", "psf_pa"))
     for var in fits_vars:
         match var:
-            case "cube" | "psf" | "beam_weight" | "weight_grid":
+            case "cube" | "dirty" | "psf" | "beam_weight" | "weight_grid":
                 if cds.get(var, None) is None:
                     log.warning(f"{var} not found in dataset, skipping FITS export")
                     continue
@@ -374,10 +405,12 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
                 # FITS axes: NAXIS1=X, NAXIS2=Y, NAXIS3=TIME, NAXIS4=STOKES
                 # drop FITS axis 4 (FREQ) from the 5-axis header
                 band_shape = (n_stokes, n_time, ny, nx)
-                # the per-image beam belongs to the image and its PSF, not to the beam pattern
-                beams = has_beams and var in ("cube", "psf")
+                var_hdr = dict(cds[var].attrs.get("fits_header", base_hdr))
+                # the per-image beam belongs to the images that share the PSF, not to the beam
+                # pattern or the uv weight grid
+                beams = has_beams and var in ("cube", "dirty", "psf")
                 for f in range(n_freqs):
-                    band_hdr = make_fits_header(base_hdr, band_shape, stokes_params, drop_axes={4})
+                    band_hdr = make_fits_header(var_hdr, band_shape, stokes_params, drop_axes={4})
                     if beams:
                         band_hdr["CASAMBM"] = (True, "per-plane beams in the BEAMS table")
 

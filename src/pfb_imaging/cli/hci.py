@@ -338,17 +338,6 @@ def hci(
             },
         ),
     ] = None,
-    l2_reweight_dof: Annotated[
-        float | None,
-        typer.Option(
-            help="The degrees of freedom parameter for L2 reweighting. "
-            "The default (None) means no reweighting. "
-            "A sensible value for this parameter depends on the level of RFI in the data. "
-            "Small values result in aggressive reweighting. "
-            "This should be avoided if the model is still incomplete.",
-            rich_help_panel="Weighting",
-        ),
-    ] = None,
     eta: Annotated[
         float,
         typer.Option(
@@ -364,10 +353,21 @@ def hci(
             rich_help_panel="Output",
         ),
     ] = False,
+    dirty: Annotated[
+        bool,
+        typer.Option(
+            help="Also compute and write a dirty cube from the data before any model subtraction. "
+            "That is A in --data-column A-B, or the data column before --model-column. "
+            "Off by default. "
+            "Both cubes share flags, weights, gains and the PSF.",
+            rich_help_panel="Output",
+        ),
+    ] = False,
     weight_grid_out: Annotated[
         bool,
         typer.Option(
-            help="Not supported by hci and refused. The cube scaffold has no weight_grid.",
+            help="Write the applied Briggs weight factors on the occupied half of the padded uv grid. "
+            "Requires --robustness and adds half a padded image per Stokes, band and time.",
             rich_help_panel="Output",
         ),
     ] = False,
@@ -495,7 +495,7 @@ def hci(
         typer.Option(
             parser=parse_list_str,
             help="Write these variables to fits. "
-            "Options are 'cube', 'cube_mean', 'psf', 'psf2' and 'beam_weight'. "
+            "Options are 'cube', 'dirty', 'cube_mean', 'psf', 'psf2', 'beam_weight' and 'weight_grid'. "
             "Time cubes are written per band.",
             rich_help_panel="Output",
         ),
@@ -609,9 +609,9 @@ def hci(
         psf_relative_size=psf_relative_size,
         robustness=robustness,
         target=target,
-        l2_reweight_dof=l2_reweight_dof,
         eta=eta,
         psf_out=psf_out,
+        dirty=dirty,
         weight_grid_out=weight_grid_out,
         natural_grad=natural_grad,
         inject_transients=inject_transients,

@@ -10,12 +10,14 @@ import yaml
 from astropy import units
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
+from ducc0.fft import good_size
 from meerkat_beams.utils import BeamWizard
 
 from pfb_imaging import pfb_version
+from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid
-from pfb_imaging.utils.fits import hci_fits_header
+from pfb_imaging.utils.fits import hci_fits_header, hci_uv_header
 from pfb_imaging.utils.misc import radec_barycentre
 from pfb_imaging.utils.transients import generate_transient_spectra
 
@@ -151,6 +153,45 @@ def image_centre_deg(
     return out_ra_deg, out_dec_deg
 
 
+def padded_axis_size(size: int, min_padding: float) -> int:
+    """Return the even FFT-friendly size of an HCI weighting grid axis."""
+    padded = good_size(int(min_padding * size))
+    while padded % 2:
+        padded = good_size(padded + 1)
+    return padded
+
+
+def weight_grid_signs() -> tuple[float, float]:
+    """Signs ``(usign, vsign)`` the HCI Briggs kernels apply to u and v.
+
+    The kernels bin ``usign * u`` and ``vsign * v`` after folding each sample onto
+    ``vsign * v >= 0``. They follow pfb's wgridder conventions, so the kernel's u
+    axis runs against the image's descending RA axis (D19).
+    """
+    flip_u, flip_v, *_ = wgridder_conventions(0, 0)
+    return (1.0 if flip_u else -1.0), (1.0 if flip_v else -1.0)
+
+
+def weight_grid_axes(ny_pad: int, nx_pad: int, cell_rad: float) -> tuple[np.ndarray, np.ndarray]:
+    """Cell-centre v and u, in wavelengths, of the stored half of a padded HCI weight grid.
+
+    Folding fills only the ``ny_pad // 2`` cells with ``vsign * v >= 0``, so only that half
+    is stored. A sample at ``(u, v)`` lands in the cell labelled ``(u, v)`` or ``(-u, -v)``.
+
+    Args:
+        ny_pad: Padded grid size along v (even).
+        nx_pad: Padded grid size along u (even).
+        cell_rad: Image cell size in radians.
+
+    Returns:
+        ``(v, u)`` cell centres; ``v`` has ``ny_pad // 2`` entries and ``u`` has ``nx_pad``.
+    """
+    usign, vsign = weight_grid_signs()
+    u = usign * (np.arange(nx_pad) - nx_pad // 2 + 0.5) / (nx_pad * cell_rad)
+    v = vsign * (np.arange(ny_pad // 2) + 0.5) / (ny_pad * cell_rad)
+    return v, u
+
+
 def build_scaffold(
     out_times: np.ndarray,
     out_freqs: np.ndarray,
@@ -167,6 +208,8 @@ def build_scaffold(
     spatial_chunk: int = 128,
     images_per_chunk: int = 16,
     obs_label: str | None = None,
+    dirty_out: bool = False,
+    weight_grid_shape: tuple[int, int] | None = None,
 ) -> tuple[xr.Dataset, dict]:
     """Lazy scaffold of the hci output cube and its attrs (no I/O).
 
@@ -184,6 +227,9 @@ def build_scaffold(
             variables to the PSF; a 128-pixel PSF must not cap a 3840-pixel cube's chunks.
         images_per_chunk: TIME chunk.
         obs_label: Optional OBSLABEL header card.
+        dirty_out: Add a per-image dirty cube.
+        weight_grid_shape: Optional padded ``(ny, nx)`` Briggs grid. Its occupied half is stored
+            (:func:`weight_grid_axes`).
 
     Returns:
         (dataset, attrs). The dataset is dask-backed and empty; the caller writes it
@@ -195,6 +241,7 @@ def build_scaffold(
     n_freqs = out_freqs.size
 
     # guard against chunk sizes larger than the image (or PSF) size
+    grid_chunks = (1, 1, images_per_chunk, spatial_chunk, spatial_chunk)
     psf_chunk = int(min(spatial_chunk, nx_psf, ny_psf))
     spatial_chunk = int(min(spatial_chunk, nx, ny))
 
@@ -292,6 +339,9 @@ def build_scaffold(
         attrs=attrs,
     )
 
+    if dirty_out:
+        dummy_ds["dirty"] = xr.zeros_like(dummy_ds.cube)
+
     if beam:
         dummy_ds["beam_weight"] = (
             ("STOKES", "FREQ", "TIME", "Y", "X"),
@@ -313,6 +363,17 @@ def build_scaffold(
         dummy_ds["psf2"] = (
             ("STOKES", "Y_PSF", "X_PSF"),
             da.empty((n_stokes, ny_psf, nx_psf), chunks=(1, psf_chunk, psf_chunk), dtype=np.float32),
+        )
+
+    if weight_grid_shape is not None:
+        v, u = weight_grid_axes(*weight_grid_shape, np.deg2rad(cell_deg))
+        for dim, coords in (("U", u), ("V", v)):
+            dummy_ds.coords[dim] = (dim, coords, {"units": "wavelengths", "long_name": f"Folded {dim} cell centre"})
+        grid_hdr = hci_uv_header(hdr, u, v)
+        dummy_ds["weight_grid"] = (
+            ("STOKES", "FREQ", "TIME", "V", "U"),
+            da.empty((n_stokes, n_freqs, n_times, v.size, u.size), chunks=grid_chunks, dtype=np.float32),
+            {"fits_header": list(grid_hdr.items())},
         )
 
     return dummy_ds, attrs

@@ -23,13 +23,14 @@ from pfb_imaging import init_ray, set_envs, setup_ray_worker
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
 from pfb_imaging.utils.gains import check_node_grid, open_term, term_path
-from pfb_imaging.utils.hci_actors import CubeWriterImpl, HciWorkerImpl
+from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
 from pfb_imaging.utils.hci_common import (
     build_scaffold,
     default_phase_dir,
     hci_beam_band,
     hci_beam_wizard,
     image_centre_deg,
+    padded_axis_size,
     write_transient_spectra,
 )
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
@@ -377,9 +378,9 @@ def hci(
     psf_relative_size: float | None = None,
     robustness: float | None = None,
     target: str | None = None,
-    l2_reweight_dof: int | None = None,
     eta: float = 1e-05,
     psf_out: bool = False,
+    dirty: bool = False,
     weight_grid_out: bool = False,
     natural_grad: bool = False,
     inject_transients: str | None = None,
@@ -493,11 +494,8 @@ def hci(
     log.log_options_dict(opts_dict, title="HCI options")
 
     # refusals before any I/O-heavy work
-    if weight_grid_out:
-        log.error_and_raise(
-            "--weight-grid-out is not supported by hci: the cube scaffold has no weight_grid",
-            NotImplementedError,
-        )
+    if weight_grid_out and robustness is None:
+        log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
         log.error_and_raise("Use the degrid app to populate a model column instead", NotImplementedError)
     if spatial_chunk < 1:
@@ -563,6 +561,8 @@ def hci(
         dc1 = dc
         dc2 = None
         operator = None
+    if dirty and operator != "-" and model_column is None:
+        log.warning("--dirty with nothing subtracted from the data: the dirty cube will equal the residual cube")
 
     # MSv2 column names -> the data group's MSv4 variables
     grp = plan.nodes[(plan.items[0].ms_index, plan.items[0].node_path)].data_group
@@ -658,11 +658,15 @@ def hci(
         spatial_chunk=spatial_chunk,
         images_per_chunk=images_per_chunk,
         obs_label=obs_label,
+        dirty_out=dirty,
+        weight_grid_shape=(padded_axis_size(ny, min_padding), padded_axis_size(nx, min_padding))
+        if weight_grid_out
+        else None,
     )
     # Any subset of IQUV is imaged, its planes in IQUV order. Say up front when
     # a requested FITS image cannot label them on its STOKES axis (IQV, IUV).
     if fits_vars and any(
-        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1].startswith("X")
+        "STOKES" in scaffold[var].dims and scaffold[var].dims[-1] in ("X", "X_PSF", "U")
         for var in fits_vars
         if var in scaffold.data_vars
     ):
@@ -686,7 +690,7 @@ def hci(
     chunk = scaffold.cube.encoding.get("chunks") or tuple(c[0] for c in scaffold.cube.chunks)
     log.info(f"Cube chunks = {dict(zip(scaffold.cube.dims, chunk))}: {np.prod(chunk) * 4 / 2**20:.1f} MiB uncompressed")
 
-    per_image = nx * ny * (1 + (beam_model is not None)) + (nx_psf * ny_psf if psf_out else 0)
+    per_image = sum(np.prod(scaffold[v].shape[-2:]) for v in IMAGE_VARS if v in scaffold)
     est = max_simul_chunks * nband * images_per_chunk * per_image * nstokes * 4  # float32 slabs
     log.info(
         f"Writer holds up to {max_simul_chunks} time blocks of {images_per_chunk} images per band: "
@@ -705,6 +709,8 @@ def hci(
         dc2=resolve(dc2),
         operator=operator,
         model_column=resolve(model_column),
+        dirty=dirty,
+        weight_grid_out=weight_grid_out,
         weight_column=resolve(weight_column),
         sigma_column=sigma_column,
         flag_column=resolve(flag_column),
@@ -729,7 +735,6 @@ def hci(
         cg_tol=cg_tol,
         cg_maxit=cg_maxit,
         psf_out=psf_out,
-        l2_reweight_dof=l2_reweight_dof,
         wgt_mode=wgt_mode,
         inject_transients=inject_transients,
         nthreads=nthreads,

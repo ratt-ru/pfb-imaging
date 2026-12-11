@@ -245,16 +245,6 @@ cabs:
         metadata:
           rich_help_panel: Imaging
           requires_extra: casacore
-      l2-reweight-dof:
-        info:
-          The degrees of freedom parameter for L2 reweighting.
-          The default (None) means no reweighting.
-          A sensible value for this parameter depends on the level of RFI in the data.
-          Small values result in aggressive reweighting.
-          This should be avoided if the model is still incomplete.
-        dtype: Optional[float]
-        metadata:
-          rich_help_panel: Weighting
       eta:
         info:
           Value to add to Hessian to make it invertible.
@@ -270,10 +260,20 @@ cabs:
         default: false
         metadata:
           rich_help_panel: Output
+      dirty:
+        info:
+          Also compute and write a dirty cube from the data before any model subtraction.
+          That is A in --data-column A-B, or the data column before --model-column.
+          Off by default.
+          Both cubes share flags, weights, gains and the PSF.
+        dtype: bool
+        default: false
+        metadata:
+          rich_help_panel: Output
       weight-grid-out:
         info:
-          Not supported by hci and refused.
-          The cube scaffold has no weight_grid.
+          Write the applied Briggs weight factors on the occupied half of the padded uv grid.
+          Requires --robustness and adds half a padded image per Stokes, band and time.
         dtype: bool
         default: false
         metadata:
@@ -395,7 +395,7 @@ cabs:
       fits-vars:
         info:
           Write these variables to fits.
-          Options are 'cube', 'cube_mean', 'psf', 'psf2' and 'beam_weight'.
+          Options are 'cube', 'dirty', 'cube_mean', 'psf', 'psf2', 'beam_weight' and 'weight_grid'.
           Time cubes are written per band.
         dtype: Optional[List[str]]
         metadata:

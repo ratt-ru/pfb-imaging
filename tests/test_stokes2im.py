@@ -1,17 +1,20 @@
-"""stokes2im: one image's read and imaging -- zero-weight images, l2 reweighting, section timing, refusals."""
+"""stokes2im: one image's read and imaging -- zero-weight images, section timing, refusals."""
 
-import dataclasses
+from dataclasses import replace
 
 import arcae
 import numpy as np
 import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
+from scipy.constants import c as lightspeed
 
 from pfb_imaging.utils import stokes2im
 from pfb_imaging.utils.gains import NodeGains
+from pfb_imaging.utils.hci_common import padded_axis_size, weight_grid_axes
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
-from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
+from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item, weight_grid_factors
+from pfb_imaging.utils.weighting import _compute_counts, box_sum_counts, counts_to_weights
 
 
 def _cfg(**over):
@@ -44,7 +47,6 @@ def _cfg(**over):
         cg_tol=1e-3,
         cg_maxit=150,
         psf_out=True,
-        l2_reweight_dof=None,
         wgt_mode="l2",
         inject_transients=None,
         nthreads=2,
@@ -86,6 +88,7 @@ def test_image_item_fully_flagged_returns_zero_weight(node):
     assert not out["nonzero"][0]
     assert out["cube"].shape == (1, 128, 128) and out["cube"].dtype == np.float32
     assert np.all(out["cube"] == 0)
+    assert "weight_grid" not in out
     # a zero-weight image stores NaN beam parameters, as the retired dask hci did
     for key in ("psf_maj", "psf_min", "psf_pa"):
         assert out[key].shape == (1,) and np.isnan(out[key]).all()
@@ -180,30 +183,134 @@ def test_model_column_is_subtracted_like_the_column_difference(writable_ms):
     region = {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}
     cfg_m = _cfg(dc1="CORRECTED_DATA", model_column="MODEL_DATA", robustness=None, psf_out=False)
     cfg_d = _cfg(dc1="CORRECTED_DATA", dc2="MODEL_DATA", operator="-", robustness=None, psf_out=False)
+    cfg_m = replace(cfg_m, dirty=True)
+    cfg_d = replace(cfg_d, dirty=True)
     with_model = image_item(read_item(tree, region, cfg_m), cfg_m, None, 128, 128)
     difference = image_item(read_item(tree, region, cfg_d), cfg_d, None, 128, 128)
+    cfg_dirty = replace(cfg_m, dirty=False, model_column=None)
+    dirty_ref = image_item(read_item(tree, region, cfg_dirty), cfg_dirty, None, 128, 128)["cube"]
+    assert np.abs(dirty_ref).max() > 0
+    for paired in (with_model, difference):
+        assert_allclose(paired["dirty"], dirty_ref, rtol=0, atol=1e-6 * np.abs(dirty_ref).max())
     assert np.abs(with_model["cube"]).max() > 0
     assert_allclose(with_model["cube"], difference["cube"], rtol=0, atol=1e-6 * np.abs(difference["cube"]).max())
 
 
-@pytest.mark.slow  # numba compiles the IQUV kernel: ~30 s cold (D45)
-def test_l2_reweight_is_per_stokes(sky_truth, node):
-    """--l2-reweight-dof never worked in hci; each Stokes is reweighted by its own variance."""
-    tree, sel = node
-    region = {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}
-    base = read_item(tree, region, _cfg())
-    # the test MS is unpolarised (Q, U, V exactly zero); noise gives each Stokes its own variance
-    rng = np.random.default_rng(42)
-    noise = rng.standard_normal(base.data.shape) + 1j * rng.standard_normal(base.data.shape)
-    inp = dataclasses.replace(base, data=base.data + 0.1 * np.abs(base.data).max() * noise)
-    out = {}
-    for product in ("I", "IQUV"):
-        cfg = _cfg(product=product, l2_reweight_dof=5, robustness=None, psf_out=False)
-        out[product] = image_item(inp, cfg, None, 128, 128)
-    plain = _cfg(robustness=None, psf_out=False)
-    unweighted = image_item(inp, plain, None, 128, 128)
-    assert np.isfinite(out["IQUV"]["cube"]).all() and (out["IQUV"]["weight"] > 0).all()
-    # adding Q, U and V must not change how Stokes I is reweighted
-    assert_allclose(out["IQUV"]["cube"][0], out["I"]["cube"][0], rtol=1e-6, atol=1e-7)
-    assert_allclose(out["IQUV"]["weight"][0], out["I"]["weight"][0], rtol=1e-6)
-    assert not np.allclose(out["I"]["weight"], unweighted["weight"])  # the reweighting did something
+def test_dirty_shares_the_psf_and_keeps_the_unsubtracted_data(node, monkeypatch):
+    from ducc0 import wgridder
+
+    tree, _ = node
+    cfg = _cfg(robustness=None, channels_per_bin=2)
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, 4)}, cfg)
+    inp = replace(inp, data=np.ones_like(inp.data), flag=np.zeros_like(inp.flag))
+    calls = []
+    grid = wgridder.vis2dirty
+
+    def counted_grid(**kwargs):
+        calls.append(kwargs["vis"].shape)
+        return grid(**kwargs)
+
+    monkeypatch.setattr(wgridder, "vis2dirty", counted_grid)
+
+    reference = image_item(inp, cfg, None, 128, 128)
+    assert "dirty" not in reference and np.abs(reference["cube"]).max() > 0
+    assert len(calls) == 4  # two subbands, each with one PSF and one image
+    calls.clear()
+    paired = image_item(replace(inp, model=0.25 * inp.data), replace(cfg, dirty=True), None, 128, 128)
+    assert len(calls) == 6
+    assert_allclose(paired["dirty"], reference["cube"], rtol=0, atol=1e-6)
+    assert_allclose(paired["cube"], 0.75 * reference["cube"], rtol=0, atol=1e-6)
+    assert_allclose(paired["weight"], reference["weight"])
+
+    # read_item supplies a separate dirty input (dc1) when --data-column subtracts dc2
+    separate = image_item(replace(inp, dirty=-2 * inp.data), replace(cfg, dirty=True), None, 128, 128)
+    assert_allclose(separate["cube"], reference["cube"], rtol=0, atol=1e-6)
+    assert_allclose(separate["dirty"], -2 * reference["cube"], rtol=0, atol=1e-6)
+
+    calls.clear()
+    aliased = image_item(inp, replace(cfg, dirty=True), None, 128, 128)
+    assert aliased["dirty"] is aliased["cube"] and len(calls) == 4
+
+
+@pytest.mark.parametrize("robustness", [-2.0, 0.0])
+def test_weight_grid_labels_each_sample_by_its_folded_uv(node, robustness):
+    """Each sample's factor sits under the cell labelled (u, v) or (-u, -v); unsampled cells are 0."""
+    tree, _ = node
+    # 72 pixels at this padding give 112 v rows. The origin in wavelengths rounded below row 56.
+    cell_rad = 13.75 * np.pi / 60 / 60 / 180
+    cfg = _cfg(nx=64, ny=72, cell_rad=cell_rad, min_padding=1.55, robustness=robustness, weight_grid_out=True)
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, 1)}, cfg)
+    nx_pad, ny_pad = (padded_axis_size(size, cfg.min_padding) for size in (cfg.nx, cfg.ny))
+    du, dv = 1 / (nx_pad * cfg.cell_rad), 1 / (ny_pad * cfg.cell_rad)
+    # Positive v, negative v folded to (-u, -v), and the boundary at v=0.
+    baselines = np.flatnonzero(inp.ant1 != inp.ant2)[:6]
+    uv = np.array([[4.2 * du, 2.7 * dv], [-1.3 * du, -3.6 * dv], [6.25 * du, 0.0]])
+    inp.flag[:] = True
+    inp.flag[:, baselines] = False
+    inp.weight[:] = 2
+    inp.uvw[:] = 0
+    # Pair each sample with a neighbour in the same cell. Splitting the zero-v
+    # pair across two rows would change its imaging weights even with export off.
+    inp.uvw[:, baselines, :2] = np.concatenate([uv, uv + [0, dv / 8]]) * lightspeed / inp.freq[0]
+    natural = image_item(inp, replace(cfg, robustness=None, weight_grid_out=False), None, 128, 128)
+    robust = image_item(inp, cfg, None, 128, 128)
+    without_export = image_item(inp, replace(cfg, weight_grid_out=False), None, 128, 128)
+    assert_allclose(without_export["weight"], robust["weight"], rtol=1e-6, atol=0)
+    assert_allclose(without_export["psf"], robust["psf"], rtol=1e-6, atol=1e-7)
+    grid = robust["weight_grid"]
+    v_axis, u_axis = weight_grid_axes(ny_pad, nx_pad, cfg.cell_rad)
+    assert grid.shape == (1, ny_pad // 2, nx_pad) and grid.dtype == np.float32
+    folded = np.where(uv[:, 1:] < 0, -uv, uv)
+    expected = {(np.argmin(np.abs(v_axis - v)), np.argmin(np.abs(u_axis - u))) for u, v in folded}
+    assert set(zip(*np.nonzero(grid[0]))) == expected
+    # equal densities give all three cells one factor: the ratio of the summed weights
+    for iv, iu in expected:
+        assert grid[0, iv, iu] == pytest.approx(robust["weight"][0] / natural["weight"][0], rel=1e-5)
+        assert 0 < grid[0, iv, iu] < 1
+
+
+def test_super_uniform_grid_reports_natural_weight_for_nonpositive_divisors() -> None:
+    """The diagnostic agrees with the weights applied after cancellation in the box sum."""
+    # At one-metre wavelength and with unit uv bins, these hit (u, v) cells (2, 6), (4, 6), (7, 6).
+    uvw = np.array([[-2.5, 1.5, 0.0], [-0.5, 1.5, 0.0], [2.5, 1.5, 0.0]])
+    freq = np.array([lightspeed])
+    natural = np.array([1e20, 1.0, 0.5])[None, :, None]
+    mask = np.ones((3, 1), dtype=np.uint8)
+    density = _compute_counts(uvw, freq, mask, natural, 10, 10, 0.1, 0.1, np.float64, vsign=1.0, packed_v=True)
+    divisor = box_sum_counts(density, npix_super=1)
+    # Model the cancellation at the two faint cells explicitly: different box-sum
+    # implementations can round differently. The comparison is to the applied weights.
+    divisor[0, [4, 7], 6] = [0.0, -0.5]
+    applied = counts_to_weights(
+        divisor, uvw, freq, natural.copy(), mask, 10, 10, 0.1, 0.1, -2.0, vsign=1.0, packed_v=True
+    )
+    np.testing.assert_array_equal(applied[0, 1:], natural[0, 1:])
+
+    grid = weight_grid_factors(divisor, density > 0)
+    assert_allclose(grid[0, 1, [2, 4, 7]], (applied / natural).ravel(), rtol=1e-6, atol=0)
+    assert np.count_nonzero(grid) == 3
+
+
+def test_dirty_reads_the_first_column_under_the_shared_mask(node):
+    """With 'A-B', --dirty reads A alone; a sample bad in B is masked in both images."""
+    tree, _ = node
+    region = {"time": slice(0, 1), "frequency": slice(0, 1)}
+    cfg = _cfg(weight_column=None)
+    base = read_item(tree, region, cfg)
+    cross = np.flatnonzero((base.ant1 != base.ant2) & ~base.flag[0, :, 0].any(axis=-1))[:2]
+    assert len(cross) == 2
+    other = tree.ds[cfg.dc1].copy(data=0.25 * tree.ds[cfg.dc1].values)
+    other.values[0, cross[0], 0, 0] = np.nan
+    tree["OTHER"] = other
+    cfg = replace(cfg, dc2="OTHER", operator="-")
+    plain = read_item(tree, region, cfg)
+    assert plain.dirty is None
+    inp = read_item(tree, region, replace(cfg, dirty=True))
+    np.testing.assert_array_equal(inp.flag, plain.flag)
+    # read_item flags per correlation; image_item masks the whole sample
+    assert inp.flag[0, cross[0], 0, 0] and not inp.flag[0, cross[1], 0].any()
+    first = tree.ds[cfg.dc1].isel(region).values
+    good = ~inp.flag
+    np.testing.assert_array_equal(inp.dirty[good], first[good])
+    np.testing.assert_allclose(inp.data[good], 0.75 * first[good], rtol=1e-6)
+    assert np.isfinite(inp.dirty).all() and inp.dirty[0, cross[0], 0, 0] == 0

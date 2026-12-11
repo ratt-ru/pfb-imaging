@@ -576,6 +576,7 @@ def _beam_store(tmp_path, psf_out):
         weight=(dims, np.broadcast_to(np.float32([1.0, 3.0, 5.0]), shape)),
         flag=(dims, flag),
         cube=(ds.cube.dims, np.zeros(ds.cube.shape, np.float32)),
+        dirty=(ds.cube.dims, np.ones(ds.cube.shape, np.float32)),
         cube_mean=(ds.cube_mean.dims, np.zeros(ds.cube_mean.shape, np.float32)),
     )
     if psf_out:
@@ -593,9 +594,12 @@ def _beam_store(tmp_path, psf_out):
 @pytest.mark.parametrize("psf_out", [True, False])
 def test_hci_fits_exports_carry_beams(tmp_path, psf_out):
     store, bmaj, narrow = _beam_store(tmp_path, psf_out)
-    write_fits_vars(store, ["cube", "psf", "cube_mean", "beam_weight"], tmp_path, 1, logging.getLogger(__name__))
+    write_fits_vars(
+        store, ["cube", "dirty", "psf", "cube_mean", "beam_weight"], tmp_path, 1, logging.getLogger(__name__)
+    )
 
-    names = ["cube"] + (["psf"] if psf_out else [])
+    # the dirty images share the residual's PSF, so they share its beams
+    names = ["cube", "dirty"] + (["psf"] if psf_out else [])
     for name, f in [(n, f) for n in names for f in range(2)]:
         with fits.open(tmp_path / f"{name}.band{f:04d}.fits") as hdul:
             assert hdul[0].header["CASAMBM"]
