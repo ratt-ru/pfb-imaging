@@ -500,9 +500,6 @@ def image_item(
 
     data = data.astype(complex_type)
     weight = weight.astype(real_type)
-    if taper is not None:
-        weight *= taper[None, :, :]
-        del taper
     weight_grid = None
     if cfg.robustness is not None:
         # we need to compute the weights on the padded grid
@@ -553,6 +550,13 @@ def image_item(
             # counts_to_weights replaced the density with the actual Briggs divisor in place
             weight_grid = weight_grid_factors(counts, sampled)
         del counts, sampled
+
+    # Taper the imaging weight only after the density is formed. The density
+    # here is the sum of the weights in each cell, so a tapered density would
+    # divide the taper straight back out at uniform weighting.
+    if taper is not None:
+        weight *= taper[None, :, :]
+        del taper
 
     channels_per_bin = cfg.channels_per_bin
     if channels_per_bin in (0, None, -1):

@@ -511,6 +511,8 @@ def hci(
     # refusals before any I/O-heavy work
     if output_format not in ("legacy", "xradio"):
         log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
+    if quack < 0:
+        log.error_and_raise("--quack must be non-negative", ValueError)
     if weight_grid_out and robustness is None:
         log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:

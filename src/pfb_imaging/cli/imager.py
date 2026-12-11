@@ -385,7 +385,8 @@ def imager(
     uv_taper: Annotated[
         float | None,
         typer.Option(
-            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2).",
+            help="Sigma in wavelengths for the inner taper 1 - exp(-0.5 * (uv / sigma)^2). "
+            "Requires --weight-density counts under robust weighting.",
             rich_help_panel="Imaging",
         ),
     ] = None,
