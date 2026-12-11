@@ -1501,6 +1501,12 @@ def imager(
             l2 = l2_config(l2_reweight_dof, transfer_ds.attrs)
         except ValueError as e:
             log.error_and_raise(str(e), ValueError)
+        if uv_taper is not None and l2.fit_robustness is not None and l2.fit_density == "weights":
+            log.error_and_raise(
+                "--uv-taper cannot reconstruct the L2 model's Briggs weight-sum density from tapered sample weights. "
+                "Use a model fitted with --weight-density counts or omit --uv-taper.",
+                ValueError,
+            )
         if l2.fit_weighting == "unknown":
             log.warning(
                 f"{transfer_model_from} does not record the weighting its model was fitted with: L2 reweighting "
