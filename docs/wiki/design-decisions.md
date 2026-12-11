@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T15:45:54Z
-last_verified_commit: 5be8893
+timestamp: 2026-12-11T18:48:18Z
+last_verified_commit: e3f8314
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -388,11 +388,21 @@ update it (and this page's `last_verified_commit`) in the same session.
   the abandoned `imager_rephase_and_interp_beam` branch onto the (Y, X) imager.
 - **Decision:** Pass 1 rephases data+UVW to a common phase centre (`--phase-dir`, defaulting to
   the field barycentre for multi-field selections) BEFORE weighting/averaging/COUNTS,
-  chgcentre-style (w-difference phase rotation). Both old and new UVW are synthesized through
-  the same casacore-measures call and only the DIFFERENCE is applied — to the phases and to the
-  stored coordinates (`uvw + (uvw_new - uvw_old)`) — so the measures-vs-MS earth-orientation
-  systematic (~1e-5 relative, scaling with baseline length) cancels instead of decorrelating
-  off-axis sources (#280 remains open for a katpoint-based synthesis). `--target` shifts the
+  chgcentre-style (w-difference phase rotation). Both imagers preflight the selected UVW
+  engine per measurement set (#280). Auto compares katpoint and available casacore measures
+  on the first rephased partition. The chosen engine must reproduce the sampled UVW and pass the
+  centroid check in every selected partition requiring a rotation before the MS can use direct
+  resynthesis. A failed match fixes differential mode for that MS and stops further probes.
+  The probe tries three spread timestamps. If they have no usable cross baselines, it scans
+  contiguous time slices until it finds three usable timestamps or exhausts the partition.
+  Each time slice for the UVW or centroid check contains at most 65,536 rows or a single
+  integration when its baseline count exceeds that limit. The centroid scan stops at the
+  first offset. An unusable engine is skipped in auto mode; an explicitly selected engine
+  reports its error. Workers synthesize just the new centre if every sampled row agrees to
+  1 micrometre plus 10⁻⁸ of the baseline length and every row's `TIME_CENTROID` equals its
+  `TIME`; a row whose UVW was computed at an offset centroid would otherwise carry a w error
+  of about |b|·ω⊕·offset (0.65 m for 10 s on the VLA fixture). Otherwise they apply the
+  chosen engine's old-to-new differential rotation to the MS's own UVW. `--target` shifts the
   image centre within the tangent plane via the existing `center_x/center_y` machinery; the
   off-centre PSF ramp is predicted adjoint-by-construction (dirty2vis of a unit delta), and
   `set_wcs` carries the offset as a CRPIX shift (CRVAL stays the tangent point — facet
@@ -532,12 +542,9 @@ update it (and this page's `last_verified_commit`) in the same session.
      displaced by a constant `-2·(field→tangent)` translation — a whole-image shift, not
      decorrelation. In a mosaic each field then shifts by 2× its offset from the common tangent,
      so the error grows with distance from centre: the #263 signature.
-  2. **Differential rephasing** (mirrors D21 / #280). Synthesize BOTH the old and new uvw through
-     the same `synthesize_uvw` call and apply only the difference — `w_diff = w_new − w_ref`,
-     `uvw = uvw + (uvw_new − uvw_ref)` — while the injection's `uvw_old` stays the **MS's own**
-     uvw. hci previously diffed the synthesized new-centre w against the MS's *recorded* w and
-     replaced uvw wholesale (`uvw = uvw_new`), leaking the measures-vs-MS earth-orientation
-     systematic (~1e-5 of baseline length, scaling with it) into both phase and sampling.
+  2. **Rephasing** follows the per-MS match in D21. The injection's `uvw_old` always uses
+     the original recorded coordinates. Its delay is the same `w_diff` used to rotate the
+     observed visibilities in either mode, direct or differential.
   3. **1/n.** The RIME point-source visibility is `I/n·fringe`; injection scales `dspec /= n0t`
      (`n0t = √(1−l²−m²)`, a per-source scalar; imaging is `divide_by_n=True`). Amplitude-only —
      small on-axis, growing towards the field edge and at low declination.
@@ -2722,9 +2729,8 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   cap, and every requirement in either extra carries `python_version >= '3.11'`.
 - **Rationale:**
   - `x86` added nothing the marker did not already do.
-  - `casacore` has to stay optional: python-casacore has no aarch64 release, and only two
-    options need it (rephasing and `--target`). Porting them off it is #280, and the extra
-    stays optional after that.
+  - `casacore` has to stay optional: python-casacore has no aarch64 release, and only explicit measures rephasing and the target options below need it. Auto can use
+    katpoint without casacore (#280).
   - Packaging has no per-extra `requires-python`: PEP 508 markers apply to single
     requirements. So the marker goes on every line. A single-marker inner extra
     (`full = ["pfb-imaging[full-deps] ; ..."]`) was rejected: it shows users a third extra,
@@ -2744,14 +2750,14 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - On 3.10, `pip install "pfb-imaging[full,casacore]"` installs exactly the lightweight set.
   - The options that need casacore declare it in their cab metadata
     (`StimelaMeta(metadata={"requires_extra": "casacore"})`, landmanbester/hip-cargo#132):
-    `hci`'s `--phase-dir` and `--target`, and `imager`'s `--phase-dir`. hip-cargo's
+    `hci`'s `--target`. hip-cargo's
     pre-flight checks the extra before any work when such an option is set, so
     `--backend auto` falls back to the container and `--backend native` stops with a message
     naming the extra. `imager`'s `--target` declares nothing, because a coordinate target is an
     offset and needs no casacore.
   - What the metadata cannot see is still checked inside the core call, before Ray starts,
-    and raises an `ImportError` naming the extra: a named `imager --target`, and rephasing
-    implied by selecting several fields. Being inside the core call, it is an error, not a
+    and raises an `ImportError` naming the extra: a named `imager --target`, and explicit
+    measures rephasing. Being inside the core call, it is an error, not a
     container fallback.
   - Requirements added to an extra must carry the marker.
 - **Source:** `pyproject.toml` (`[project.optional-dependencies]`),

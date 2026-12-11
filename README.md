@@ -40,7 +40,7 @@ To run every command natively, install the full stack:
 pip install "pfb-imaging[full]"
 ```
 
-and, for rephasing (`--phase-dir`) and `--target`, the casacore extra as well:
+For measures-based UVW synthesis and the target options below, install the casacore extra as well:
 
 ```bash
 pip install "pfb-imaging[full,casacore]"
@@ -61,7 +61,7 @@ The dependencies are split so the cross-platform stack installs cleanly on
 | extra | contents | notes |
 |---|---|---|
 | `full` | the scientific stack, including `tbb` on x86_64 | every command: `imager`, `deconv`, `degrid`, `restore` and `hci` |
-| `casacore` | `codex-africanus[python-casacore]` | rephasing and `--target`. No aarch64 wheel — see below |
+| `casacore` | `codex-africanus[python-casacore]` | measures UVW synthesis and `--target`. No aarch64 wheel — see below |
 
 `pip install "pfb-imaging[full]"` is enough for `imager`, `deconv`, `degrid`,
 `restore` and `hci` — every command, on MSv4 **and** MSv2 data, because those
@@ -74,13 +74,13 @@ Exactly two things need `[casacore]`, and both are options, not commands:
 
 | | needs it for | why |
 |---|---|---|
-| `--phase-dir`, and any multi-field selection | rephasing | `synthesize_uvw` goes through pyrap measures (`utils/astrometry.py`) |
-| `--target <body>` | ephemeris lookup | `get_coordinates`, same pyrap measures; on `imager` and `hci` |
+| `--uvw-engine measures` when rephasing | synthesis of baseline coordinates | casacore measures computes the new UVW |
+| `hci --target` or a named `imager --target` | target coordinate resolution | the astrometry module requires pyrap |
 
-Neither is a command: `pfb imager` installs and runs fine
-without `[casacore]` — their imports are deferred, so you only pay for them if
-you pass the flag. `deconv`, `degrid` and `restore` never touch an MS at all.
-`tests/test_optional_extras.py` pins this boundary so it cannot silently drift.
+For rephasing, `--uvw-engine auto` compares katpoint and installed measures against recorded
+UVW for each selected MS. An engine that reproduces the sampled baselines can compute the
+new UVW directly. Otherwise the workers use the closer engine's change in UVW and retain the
+MS's original sampling offsets. `--uvw-engine katpoint` selects katpoint explicitly.
 
 **On linux-aarch64:**
 
@@ -125,7 +125,7 @@ sudo apt install libboost-python-dev libcfitsio-dev wcslib-dev libblas-dev libla
 pip install "pfb-imaging[full,casacore]"
 ```
 
-Until then, `[casacore]` — i.e. rephasing and `--target` — does not work
+Until then, `[casacore]` — measures rephasing and the target options above — does not work
 on aarch64 with the distro casacore. `[full]`, which is the whole main pipeline,
 is unaffected.
 
@@ -197,7 +197,7 @@ This is provided by [hip-cargo](https://github.com/landmanbester/hip-cargo) and 
 
 Available backends:
 
-- `auto` (default) -- Run natively if the local install can; otherwise fall back to the best available container runtime. Before any work a pre-flight checks that the `full` extra is installed, and the `casacore` extra if an option that needs it (`--phase-dir`, or `--target` on `hci`) is set. If either check, or the core module's import, fails, the command runs in the container.
+- `auto` (default) -- Run natively if the local install can; otherwise fall back to the best available container runtime. Before any work a pre-flight checks that the `full` extra is installed, and the `casacore` extra if an option that needs it (`--target` on `hci`) is set. If either check, or the core module's import, fails, the command runs in the container.
 - `native` -- Run natively using the locally installed Python environment. Fails with `ImportError` if dependencies are missing.
 - `docker` -- Run inside a Docker container.
 - `podman` -- Run inside a Podman container (daemonless, rootless).

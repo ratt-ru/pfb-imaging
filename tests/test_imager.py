@@ -111,7 +111,7 @@ def test_scratch_retained_by_default(ms_name, tmp_path):
 
 
 def test_rephasing_without_casacore_names_the_extra_before_ray(ms_name, tmp_path, monkeypatch):
-    """Without pyrap, a rephasing run fails on the driver naming [casacore] (#404).
+    """Without pyrap, an explicit measures rephasing run fails on the driver naming [casacore] (#404).
 
     It used to start Ray, submit pass 1 and die inside the task with a bare
     ModuleNotFoundError. The test MS has one field, so only an off-centre
@@ -126,6 +126,7 @@ def test_rephasing_without_casacore_names_the_extra_before_ray(ms_name, tmp_path
             product="I",
             field_of_view=1.0,
             phase_dir="00:00:00,-80:00:00",
+            uvw_engine="measures",
             overwrite=True,
             keep_ray_alive=True,
         )

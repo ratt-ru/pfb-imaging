@@ -127,14 +127,15 @@ full = [
     # to_zarr (hci's scaffold), no longer imports the vendored katdal, and it
     # caps katpoint<1 itself (ratt-ru/xarray-kat#82). 0.0.8 under katpoint
     # 1.0a4 broke every chunked write with "cannot import name 'is_iterable'".
+    "katpoint>=0.10.2,<1 ; python_version >= '3.11'",
     "xarray-kat>=0.0.9 ; python_version >= '3.11'",
 ]
 
 # python-casacore (via africanus).
 # EXACTLY two things need it, both options rather than commands:
 #
-#   1. rephasing               -- `--phase-dir`, and any multi-field selection,
-#                                 which barycentres. `utils/astrometry.py` wraps
+#   1. measures rephasing      -- `--uvw-engine measures` needs this extra.
+#                                 Auto can rephase using katpoint. `utils/astrometry.py` wraps
 #                                 pyrap measures for `synthesize_uvw`;
 #   2. `--target <body>`       -- `get_coordinates`, same pyrap measures, on both
 #                                 the `imager` and `hci` paths.

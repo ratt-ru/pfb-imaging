@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import arcae
+import katpoint
 import numpy as np
 import pytest
 import xarray as xr
@@ -14,9 +15,11 @@ from pfb_imaging.core.imager import scan_ms
 from pfb_imaging.utils import gains as gains_module
 from pfb_imaging.utils.gains import NodeGains
 from pfb_imaging.utils.hci_common import padded_axis_size, weight_grid_axes
-from pfb_imaging.utils.misc import to_mjd_time
+from pfb_imaging.utils.misc import parse_sky_coords, to_mjd_time
 from pfb_imaging.utils.msv4 import VisibilityColumns, get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item, weight_grid_factors
+from pfb_imaging.utils.stokes2vis import stokes_vis
+from pfb_imaging.utils.uvw import UVWPlan
 from pfb_imaging.utils.weighting import UVSelection, _compute_counts, box_sum_counts, counts_to_weights
 
 
@@ -63,6 +66,61 @@ def node(ms_name):
     dt = xr.open_datatree(ms_name, **get_engine(ms_name))
     sel = select_vis_nodes(dt)[0]
     return dt[sel.path], sel
+
+
+def test_katpoint_rephasing_centres_a_unit_point_source(node, tmp_path):
+    tree, sel = node
+    phase_dir = "00:20:00,-30:00:00"
+    cfg = _cfg(phase_dir=phase_dir, robustness=None, dirty=True)
+    inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}, cfg)
+    antennas = [katpoint.Antenna(str(i), *katpoint.ecef_to_lla(*p)) for i, p in enumerate(inp.antpos)]
+
+    def uvw(radec):
+        target = katpoint.construct_radec_target(*radec)
+        station = np.asarray(target.uvw(antennas, timestamp=tree.time.values[0], antenna=antennas[0])).T
+        return station[inp.ant1] - station[inp.ant2]
+
+    old = uvw(inp.radec)
+    new = uvw(parse_sky_coords(phase_dir))
+    fringe = np.exp(2j * np.pi * (new[:, 2] - old[:, 2])[:, None] * inp.freq / lightspeed)
+    # Unity parallel hands at the new centre, predicted independently on the original phase centre.
+    data = np.zeros_like(inp.data)
+    data[0, :, :, 0] = fringe
+    data[0, :, :, -1] = fringe
+    for direct in (False, True):
+        observed = replace(inp, data=data, dirty=2 * data, uvw=old[None] + (0.0 if direct else 0.03))
+        result = image_item(observed, cfg, None, 128, 128, uvw_plan=UVWPlan("katpoint", direct))
+        assert result["weight"][0] > 0
+        assert result["cube"][0, 64, 64] == pytest.approx(1.0, abs=2e-6)
+        np.testing.assert_allclose(result["cube"], result["psf"], atol=2e-6)
+        np.testing.assert_allclose(result["dirty"], 2 * result["psf"], atol=4e-6)
+
+        # Pass 1 must apply the same delay before it writes visibilities and UVW for imaging.
+        part = tree.isel(time=slice(0, 1)).copy()
+        part["OBS"] = part.VISIBILITY.copy(data=data)
+        part["FLAG"] = xr.zeros_like(part.FLAG)
+        part["UVW"] = part.UVW.copy(data=observed.uvw)
+        store = tmp_path / f"direct-{direct}.scratch"
+        _, _, name = stokes_vis(
+            dc1="OBS",
+            node_dt=part,
+            scratch_store=store,
+            bandid=0,
+            timeid=0,
+            msid=0,
+            counts_nx=64,
+            counts_ny=64,
+            counts_cell=1e-8,
+            freq_nominal=inp.freq.mean(),
+            max_blength=10000.0,
+            max_freq=inp.freq.max(),
+            radec_new=parse_sky_coords(phase_dir),
+            uvw_plan=UVWPlan("katpoint", direct),
+        )
+        with xr.open_zarr(store, group=f"band0000_time0000/{name}", consolidated=False, chunks=None) as piece:
+            np.testing.assert_allclose(piece.VIS.values, 1.0, atol=2e-6, rtol=0)
+            expected = new + (0.0 if direct else 0.03)
+            np.testing.assert_allclose(piece.UVW.values, expected[inp.ant1 != inp.ant2], atol=2e-6, rtol=0)
 
 
 def test_selected_ms_flag_column_drives_both_readers_and_raw_counts(writable_ms, tmp_path):

@@ -40,13 +40,6 @@ def synthesize_uvw(
     assert ant1.size == ant2.size
     unique_time = np.unique(time)
 
-    # ant to index mapping
-    uants, iants = np.unique(np.concatenate((ant1, ant2)), return_index=True)
-    # np.unique sorts the outputs, we need to unsort them
-    # for the ant to index mapping to remain consistent
-    isort = np.argsort(iants)
-    uants = uants[isort]
-    ants_dct = {uant: i for i, uant in enumerate(uants)}
     nrow = ant1.size
     uvw_new = np.zeros((nrow, 3))
 
@@ -84,12 +77,8 @@ def synthesize_uvw(
 
         rows = np.where(time == t)[0]
 
-        for row in rows:
-            a1 = ant1[row]
-            a2 = ant2[row]
-            bla1 = ants_dct[a1]
-            bla2 = ants_dct[a2]
-            uvw_new[row] = station_uv[bla1] - station_uv[bla2]
+        # MSv4 baseline indices already address station_ecef, including after baseline selection.
+        uvw_new[rows] = station_uv[ant1[rows]] - station_uv[ant2[rows]]
 
     return uvw_new
 

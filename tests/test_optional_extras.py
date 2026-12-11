@@ -50,7 +50,7 @@ CASACORE_FREE_ENTRY_POINTS = [
     # `utils/naming.uri_and_fs` and `glob_uris` do that with plain fsspec.
     "pfb_imaging.core.imager",
     # hci (the MSv4 one, D61) reads through xarray-ms and defers pyrap to the
-    # rephasing and --target branches of its workers.
+    # measures-rephasing and --target branches of its workers.
     "pfb_imaging.core.hci",
     "pfb_imaging.cli",
 ]
@@ -114,8 +114,7 @@ def _reachable_optional_imports(entry):
 # coordinate target is an offset, which needs no casacore, and a named one is
 # refused by imager's own driver-side check before Ray starts.
 CASACORE_OPTIONS = {
-    "imager": {"phase-dir"},
-    "hci": {"phase-dir", "target"},
+    "hci": {"target"},
 }
 
 

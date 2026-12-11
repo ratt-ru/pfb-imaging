@@ -29,6 +29,7 @@ from pfb_imaging.utils.msv4 import (
     sample_flags,
     sample_weights,
 )
+from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
 
 
@@ -349,6 +350,7 @@ def stokes_vis(
     model_column=None,
     gain_spec=None,
     gain_revision=None,
+    uvw_plan: UVWPlan | None = None,
 ):
     """
     MSv4 version of stokes2vis.
@@ -465,13 +467,8 @@ def stokes_vis(
     # variables (e.g. ANTENNA_POSITION) are indexed by these. searchsorted against
     # the antenna_xds antenna_name ordering gives the canonical mapping.
     # (sjperkins, PR #252 review.)
-    ant1_names = ds.baseline_antenna1_name.values
-    ant2_names = ds.baseline_antenna2_name.values
     ant_names = node_dt["antenna_xds"].antenna_name.values
-    order = np.argsort(ant_names)
-    sorted_n = ant_names[order]
-    ant1_bl = order[np.searchsorted(sorted_n, ant1_names)]
-    ant2_bl = order[np.searchsorted(sorted_n, ant2_names)]
+    ant1_bl, ant2_bl = baseline_antennas(node_dt, ant_names)
     time, ant1, ant2 = np.broadcast_arrays(utime[:, None], ant1_bl[None, :], ant2_bl[None, :])
     time = time.ravel()
     # before any row masking: the image's time_bounds (#327) are the nominal
@@ -554,40 +551,13 @@ def stokes_vis(
     # weighting, averaging and the COUNTS gridding so weights, decorrelation
     # and uv counts are all consistent with the new centre automatically.
     # chgcentre-style w-difference, as in stokes2im.
-    if radec_new is not None and not np.allclose(radec_new, np.asarray(radec).squeeze(), rtol=0, atol=1e-9):
-        try:
-            # deferred: synthesize_uvw pulls pyrap (python-casacore); only
-            # mosaic / phase_dir runs pay the import. Inside the try, so a
-            # missing extra is named (the imager driver checks first).
-            from pfb_imaging.utils.astrometry import synthesize_uvw
-
-            # MSv4 time is unix seconds; casacore measures wants MJD seconds
-            mjd_time = to_mjd_time(time)
-            uvw_new = synthesize_uvw(antpos, mjd_time, ant1, ant2, np.asarray(radec_new))
-            # Recompute the *old* UVW via the same measures call (rather than
-            # diffing against the MS's own recorded UVW) so any systematic
-            # offset between pyrap's earth-orientation handling and whatever
-            # produced the MS's UVW (DUT1/precession-nutation model, etc.)
-            # cancels in the difference instead of contaminating w_diff.
-            # That mismatch is small in absolute terms (~1e-5 relative to the
-            # baseline length) but scales with baseline length, so at the
-            # longest baselines it is comparable to the true w-difference for
-            # small rephasing offsets and visibly decorrelates off-axis
-            # sources if left in.
-            uvw_old = synthesize_uvw(antpos, mjd_time, ant1, ant2, np.asarray(radec).squeeze())
-        except ImportError as e:
-            raise ImportError(
-                "Rephasing (multi-field mosaics or phase_dir) requires python-casacore. Install pfb-imaging[casacore]."
-            ) from e
-        w_diff = uvw_new[:, 2:] - uvw_old[:, 2:]
+    if radec_new is not None and not same_phase_centre(radec_new, np.asarray(radec).squeeze()):
+        uvw, w_diff = (uvw_plan or UVWPlan()).rephase(
+            uvw, antpos, time, ant1, ant2, np.asarray(radec).squeeze(), np.asarray(radec_new)
+        )
         freqfactor = -2j * np.pi * freq[None, :] / lightspeed
         # data may be a read-only view out of Ray's object store; don't use *=
         data = data * np.exp(freqfactor * w_diff)[:, :, None]
-        # store the differentially rotated MS coordinates rather than the
-        # wholesale synthesized ones: the sampling stays anchored to the MS's
-        # own UVW (the same measures-vs-MS systematic that w_diff cancels
-        # would otherwise re-enter through the coordinates)
-        uvw = uvw + (uvw_new - uvw_old)
 
     # weight_data works on the MSv4 (time, baseline) grid; ant1_bl/ant2_bl are per baseline
     taper = uv_selection.flag_samples(uvw, freq, flag)
