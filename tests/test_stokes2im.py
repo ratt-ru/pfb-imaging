@@ -183,21 +183,15 @@ def test_uv_taper_matches_tapered_input_under_natural_weighting(node):
         assert_allclose(got[key], want[key], rtol=1e-6, atol=1e-7)
 
 
-def test_uv_taper_survives_uniform_weighting(node, monkeypatch):
+def test_uv_taper_survives_uniform_weighting(node):
     # The HCI density is the weight sum per cell. A tapered density would divide
     # the taper straight back out at robust -2, so the density must stay untapered.
     inp, _, lo, hi, sigma, _ = _uv_selection_case(node)
-    densities = []
-
-    def spy(uvw, freq, mask, weight, *args, **kwargs):
-        densities.append(np.array(weight))
-        return _compute_counts(uvw, freq, mask, weight, *args, **kwargs)
-
-    monkeypatch.setattr(stokes2im, "_compute_counts", spy)
-    cfg = dict(robustness=-2.0, filter_counts_level=0)
+    cfg = dict(robustness=-2.0, filter_counts_level=0, weight_grid_out=True)
     untapered = image_item(inp, _cfg(**cfg, uv_selection=UVSelection(lo, hi)), None, 128, 128)
     tapered = image_item(inp, _cfg(**cfg, uv_selection=UVSelection(lo, hi, sigma)), None, 128, 128)
-    np.testing.assert_array_equal(densities[0], densities[1])
+    assert untapered["weight_grid"].any()
+    np.testing.assert_array_equal(tapered["weight_grid"], untapered["weight_grid"])
     # every kept sample has taper < 1, so the uniform weight sum must drop
     assert tapered["weight"][0] < 0.9 * untapered["weight"][0]
     assert np.abs(tapered["psf"] - untapered["psf"]).max() > 1e-2
