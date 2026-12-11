@@ -109,7 +109,8 @@ class HciPlan:
 class _MsScan:
     """What one measurement set contributes to the plan (picklable, so it can come from a process)."""
 
-    raw: list = field(default_factory=list)  # (ms_index, path, tslice, fslice, tmean_mjd, fmean, fwidth)
+    raw: list = field(default_factory=list)  # (ms_index, path, tslice, fslice, tmean_mjd, fmean)
+    bands: list = field(default_factory=list)  # (centre, centre spread, summed absolute channel widths) per node band
     radecs: list = field(default_factory=list)
     all_times: list = field(default_factory=list)
     all_freqs: list = field(default_factory=list)
@@ -164,11 +165,8 @@ def _scan_tree(
         node = dt[sel.path]
         ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
         tmjd = to_mjd_time(ds.time.values)
-        freqs = node.ds.frequency.values[sel.chan0 : sel.chan0 + sel.nchan]
-        recorded = node.ds.frequency.attrs.get("channel_width", {})
-        recorded = recorded.get("data", np.nan) if isinstance(recorded, dict) else recorded
-        widths = np.abs(np.broadcast_to(np.asarray(recorded, dtype=float), node.ds.frequency.shape))
-        widths = widths[sel.chan0 : sel.chan0 + sel.nchan]
+        freqs = sel.freq
+        widths = np.abs(sel.chan_widths)
         uvw = ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
@@ -191,22 +189,20 @@ def _scan_tree(
         )
         ipi = tmjd.size if integrations_per_image in _WHOLE else integrations_per_image
         cpi = freqs.size if channels_per_image in _WHOLE else min(channels_per_image, freqs.size)
-        for t0 in range(0, tmjd.size, ipi):
-            t1 = min(t0 + ipi, tmjd.size)
-            for f0 in range(0, freqs.size, cpi):
-                f1 = min(f0 + cpi, freqs.size)
-                raw.append(
-                    (
-                        ims,
-                        sel.path,
-                        sel.time_index(t0, t1),
-                        slice(sel.chan0 + f0, sel.chan0 + f1),
-                        float(np.mean(tmjd[t0:t1])),
-                        float(np.mean(freqs[f0:f1])),
-                        float(freqs[f0:f1].max() - freqs[f0:f1].min()),
-                        float(widths[f0:f1].sum()),
-                    )
-                )
+        times = [
+            (sel.time_index(t, min(t + ipi, tmjd.size)), float(np.mean(tmjd[t : t + ipi])))
+            for t in range(0, tmjd.size, ipi)
+        ]
+        for f0 in range(0, freqs.size, cpi):
+            f1 = min(f0 + cpi, freqs.size)
+            band = freqs[f0:f1]
+            frequency = slice(sel.chan0 + f0, sel.chan0 + f1)
+            centre, spread = float(band.mean()), float(np.ptp(band))
+            band_widths = widths[f0:f1]
+            bandwidth = float(band_widths.sum(dtype=np.float64)) if (band_widths > 0).all() else np.nan
+            scan.bands.append((centre, spread, bandwidth))
+            for ts, tm in times:
+                raw.append((ims, sel.path, ts, frequency, tm, centre))
     scan.max_blength, scan.max_freq = max_blength, max_freq
     return scan
 
@@ -224,7 +220,12 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
     """Merge per-MS scans, in MS order, into the plan."""
     raw, radecs, all_times, all_freqs, nodes = [], [], [], [], {}
     max_blength, max_freq = 0.0, 0.0
+    bands = {}
     for sc in scans:
+        for centre, spread, bandwidth in sc.bands:
+            if centre in bands and bands[centre][1] != bandwidth:
+                bandwidth = np.nan  # one frequency coordinate must describe every snapshot of this band
+            bands[centre] = (spread, bandwidth)
         raw += sc.raw
         radecs += sc.radecs
         all_times += sc.all_times
@@ -236,11 +237,10 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         raise ValueError("Selection matched no data")
 
     out_times = np.unique([r[4] for r in raw])
-    out_freqs = np.unique([r[5] for r in raw])
-    channel_width = np.zeros(out_freqs.size)
-    bandwidth = np.zeros(out_freqs.size)
+    out_freqs = np.array(sorted(bands))
+    channel_width, bandwidth = np.array([bands[f] for f in out_freqs]).T
     items, seen = [], set()
-    for ims, path, ts, fs, tm, fm, fw, bw in raw:
+    for ims, path, ts, fs, tm, fm in raw:
         ti = int(np.searchsorted(out_times, tm))
         bi = int(np.searchsorted(out_freqs, fm))
         if (ti, bi) in seen:
@@ -249,8 +249,6 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
                 "select fields/spws/scans so each output image has one source"
             )
         seen.add((ti, bi))
-        channel_width[bi] = fw
-        bandwidth[bi] = bw
         items.append(WorkItem(ims, path, ts, fs, ti, bi, ti // images_per_chunk, nodes[(ims, path)].beam_band))
     items.sort(key=lambda it: (it.block, it.band_index, it.time_index))
     expected = Counter((it.band_index, it.block) for it in items)
@@ -746,9 +744,15 @@ def hci(
     if output_format == "xradio":
         # the legacy channel_width variable is max - min of the channel centres
         # (0 Hz for one channel); XRadio's channel_width is the band's actual width
-        if not (np.isfinite(plan.bandwidth[0]) and plan.bandwidth[0] > 0):
+        if (
+            plan.bandwidth is None
+            or plan.bandwidth.shape != plan.out_freqs.shape
+            or not plan.bandwidth.size
+            or not np.all(np.isfinite(plan.bandwidth) & (plan.bandwidth > 0))
+        ):
             log.error_and_raise(
-                "--output-format xradio needs a positive CHAN_WIDTH on the selected channels", ValueError
+                "--output-format xradio needs a consistent, finite positive CHAN_WIDTH on every selected band",
+                ValueError,
             )
         scaffold = xradio_scaffold(scaffold, plan.bandwidth[0])
 
