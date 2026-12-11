@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T13:56:41Z
-last_verified_commit: b76325e
+timestamp: 2026-12-11T14:02:48Z
+last_verified_commit: 4b56509
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -620,11 +620,15 @@ update it (and this page's `last_verified_commit`) in the same session.
   full spectral window on MeerKAT and MeerKAT+. This precedes frequency cuts because a cut
   can put a UHF or L observation wholly inside their overlap. Consistent receiver labels
   in the SPW or frequency-group name can disambiguate it. The measured products are U, L,
-  S0 and S4. Ambiguous, contradictory or unsupported metadata raises before imaging or MS
+  S0 and S4. Detection also considers the physical S1, S2 and S3 tunings. A narrow
+  unlabelled 2.5 GHz SPW fits S0, S1, S2 and S3 and requires a receiver label or an
+  explicit beam. A full-width S0 or S4 SPW identifies its tuning by frequency alone.
+  Ambiguous, contradictory or unsupported metadata raises before imaging or MS
   column creation. A mixed-band job builds one recipe per detected band and baseline group.
   The actual frequencies checked are those used on the selected channels (D28, D59).
   Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py` and the nominal passbands
-  published in [SARAO's MeerKAT instrument table](https://www.sarao.ac.za/wp-content/uploads/2024/04/SARAO_Anniversary_Report20_Resized.pdf#page=43).
+  published in [SARAO's MeerKAT instrument table](https://www.sarao.ac.za/wp-content/uploads/2024/04/SARAO_Anniversary_Report20_Resized.pdf#page=43)
+  and [the DEEP2 S-band tuning table, Appendix A](https://academic.oup.com/view-large/500078162).
 
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
 
