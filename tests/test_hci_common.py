@@ -18,7 +18,13 @@ from meerkat_beams.cache import bds_path, input_zarr_path
 from meerkat_beams.utils import BeamWizard
 from numpy.testing import assert_allclose
 
-from pfb_imaging.utils.fits import FITS_AXIS_KEYWORDS, STOKES_FITS_INDEX, make_fits_header, write_fits_vars
+from pfb_imaging.utils.fits import (
+    FITS_AXIS_KEYWORDS,
+    STOKES_FITS_INDEX,
+    make_fits_header,
+    stokes_axis_warning,
+    write_fits_vars,
+)
 from pfb_imaging.utils.hci_common import (
     beam_for_band,
     beam_gain_for_source,
@@ -27,7 +33,7 @@ from pfb_imaging.utils.hci_common import (
     hci_beam_band,
     hci_beam_wizard,
 )
-from pfb_imaging.utils.misc import radec_barycentre
+from pfb_imaging.utils.misc import fitcleanbeam, radec_barycentre
 
 
 @pytest.mark.slow  # a fresh interpreter importing the scientific stack: ~14-18 s (D45)
@@ -505,6 +511,124 @@ def test_injection_gain_follows_the_snapshot_pointing(l_band_wizard):
     assert_allclose(off_axis, want)
 
 
-def test_fits_refuses_nonuniform_stokes_labels():
-    with pytest.raises(ValueError, match="linear FITS axis"):
-        make_fits_header(_make_base_fits_header(), (3, 1, 64, 64), ["I", "U", "V"], drop_axes={3})
+def test_fits_keeps_unevenly_spaced_stokes_and_names_the_planes():
+    """IUV is written as three planes; POLAXIS names them where the axis cannot."""
+    hdr = make_fits_header(_make_base_fits_header(), (3, 1, 64, 64), ["I", "U", "V"], drop_axes={3})
+    assert (hdr["NAXIS4"], hdr["CTYPE4"], hdr["CRVAL4"], hdr["CDELT4"]) == (3, "STOKES", 1, 1)
+    assert hdr["POLAXIS"] == "I,U,V"
+    assert "POLAXIS" not in make_fits_header(_make_base_fits_header(), (2, 1, 64, 64), ["I", "V"], drop_axes={3})
+    assert stokes_axis_warning(["I", "V"]) is None
+    assert "show the planes as I,Q,U" in stokes_axis_warning(["I", "U", "V"])
+
+
+def test_hci_header_keeps_the_stokes_axis_for_unevenly_spaced_planes():
+    ds, attrs = build_scaffold(
+        np.array([5e9]),
+        np.array([1e9]),
+        np.array([10.0]),
+        np.array([-30.0]),
+        "VQI",
+        False,
+        False,
+        8,
+        8,
+        8,
+        8,
+        0.01,
+        spatial_chunk=4,
+        images_per_chunk=1,
+        obs_label=None,
+    )
+    hdr = dict(attrs["fits_header"])
+    assert list(ds.STOKES.values) == ["I", "Q", "V"]
+    assert (hdr["CTYPE5"], hdr["CRVAL5"], hdr["CDELT5"], hdr["POLAXIS"]) == ("STOKES", 1, 1, "I,Q,V")
+
+
+def _beam_store(tmp_path, psf_out):
+    """An IV cube: 2 bands, 3 images, known per-image beams; the third image is flagged."""
+    ds, _ = build_scaffold(
+        np.array([5e9, 5.1e9, 5.2e9]),
+        np.array([1e9, 1.1e9]),
+        np.array([10.0]),
+        np.array([-30.0]),
+        "IV",
+        False,
+        psf_out,
+        16,
+        16,
+        16,
+        16,
+        0.01,
+        spatial_chunk=16,
+        images_per_chunk=1,
+        obs_label=None,
+    )
+    dims, shape = ds.psf_maj.dims, ds.psf_maj.shape  # (STOKES, FREQ, TIME)
+    bmaj = 0.05 + 0.001 * np.arange(np.prod(shape)).reshape(shape)
+    bmaj[0, 0, 1] = np.nan  # a zero-weight image fits to NaN
+    bpa = np.broadcast_to([10.0, 170.0, 30.0], shape)
+    flag = np.zeros(shape, dtype=bool)
+    flag[:, :, 2] = True
+    ds = ds.assign(
+        psf_maj=(dims, bmaj.astype(np.float32)),
+        psf_min=(dims, (bmaj / 2).astype(np.float32)),
+        psf_pa=(dims, bpa.astype(np.float32)),
+        weight=(dims, np.broadcast_to(np.float32([1.0, 3.0, 5.0]), shape)),
+        flag=(dims, flag),
+        cube=(ds.cube.dims, np.zeros(ds.cube.shape, np.float32)),
+        dirty=(ds.cube.dims, np.ones(ds.cube.shape, np.float32)),
+        cube_mean=(ds.cube_mean.dims, np.zeros(ds.cube_mean.shape, np.float32)),
+    )
+    if psf_out:
+        # unflagged images share a narrow PSF; the flagged one is wide and must not reach cube_mean
+        y, x = np.mgrid[-8:8, -8:8]
+        narrow = np.exp(-(x**2 / (2 * 2.0**2) + y**2 / (2 * 1.5**2)))
+        psf = np.broadcast_to(narrow, ds.psf.shape).copy()
+        psf[:, :, 2] = np.exp(-(x**2 + y**2) / (2 * 4.0**2))
+        ds = ds.assign(psf=(ds.psf.dims, psf.astype(np.float32)))
+    store = str(tmp_path / "cube.zarr")
+    ds.to_zarr(store, mode="w")
+    return store, bmaj, narrow if psf_out else None
+
+
+@pytest.mark.parametrize("psf_out", [True, False])
+def test_hci_fits_exports_carry_beams(tmp_path, psf_out):
+    store, bmaj, narrow = _beam_store(tmp_path, psf_out)
+    write_fits_vars(
+        store, ["cube", "dirty", "psf", "cube_mean", "beam_weight"], tmp_path, 1, logging.getLogger(__name__)
+    )
+
+    # the dirty images share the residual's PSF, so they share its beams
+    names = ["cube", "dirty"] + (["psf"] if psf_out else [])
+    for name, f in [(n, f) for n in names for f in range(2)]:
+        with fits.open(tmp_path / f"{name}.band{f:04d}.fits") as hdul:
+            assert hdul[0].header["CASAMBM"]
+            beams = hdul["BEAMS"]
+            assert (beams.header["NCHAN"], beams.header["NPOL"]) == (3, 2)  # INTEGRATION x STOKES
+            for row in beams.data:
+                t, s = int(row["CHAN"]), int(row["POL"])
+                want = 0.0 if np.isnan(bmaj[s, f, t]) else bmaj[s, f, t]  # NaN is the null beam
+                assert_allclose(row["BMAJ"], want, rtol=1e-6)
+                assert_allclose(row["BMIN"], want / 2, rtol=1e-6)
+
+    with fits.open(tmp_path / "cube_mean.fits") as hdul:
+        assert hdul[0].header["CASAMBM"]
+        beams = hdul["BEAMS"]
+        assert (beams.header["NCHAN"], beams.header["NPOL"]) == (2, 2)  # FREQ x STOKES
+        got = {(int(r["CHAN"]), int(r["POL"])): (r["BMAJ"], r["BMIN"], r["BPA"]) for r in beams.data}
+    if psf_out:
+        # the fit to the weighted mean of the unflagged PSFs, which are all `narrow`
+        want = fitcleanbeam(narrow[None], level=0.5, pixsize=0.01, yx_order=True)[0]
+        for f, s in got:
+            assert_allclose(got[f, s], [want[0], want[1], np.rad2deg(want[2])], rtol=1e-5, atol=1e-6)
+    else:
+        # weights 1 and 3 over the two unflagged images; BPA 10 and 170 average near 180, not 130
+        two_pa = np.deg2rad([20.0, 340.0])
+        pa = np.mod(0.5 * np.rad2deg(np.arctan2(np.sin(two_pa) @ [1, 3], np.cos(two_pa) @ [1, 3])), 180.0)
+        for f, s in got:
+            if (f, s) == (0, 0):  # the NaN image carries no weight: only the first remains
+                assert_allclose(got[f, s], [bmaj[0, 0, 0], bmaj[0, 0, 0] / 2, 10.0], rtol=1e-5)
+                continue
+            maj = (bmaj[s, f, 0] + 3 * bmaj[s, f, 1]) / 4
+            assert_allclose(got[f, s], [maj, maj / 2, pa], rtol=1e-5)
+            assert 170 < pa < 180

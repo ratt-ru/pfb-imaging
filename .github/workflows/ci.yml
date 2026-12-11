@@ -5,8 +5,8 @@ permissions:
   pull-requests: read
 
 # Pull requests only. A push to main is the merge of a PR whose head already
-# passed here, so re-running the matrix after merge bought nothing; a version
-# tag is gated by publish.yml, which runs the whole suite (`-m ""`) itself.
+# passed here, so re-running the matrix after merge bought nothing; the slow
+# set runs on main by hand before a version tag (acceptance.yml).
 # warm-caches.yml keeps main's dependency caches alive for new PRs to restore.
 # dev-* are long-lived integration branches (e.g. dev-0.1.0), each with an open
 # PR into main; the PR trigger tests the merge with main, not the tip alone.
@@ -260,8 +260,8 @@ jobs:
       # The fast set only: pyproject's addopts carry `-m "not slow"` and
       # nothing here overrides them. The end-to-end pipeline tests are ~80% of
       # the suite's wall time and ran on every leg of every push until #338;
-      # they now run in acceptance.yml (on demand, via `/test-acceptance`)
-      # and in publish.yml (which gates a release on `-m ""`).
+      # they now run in acceptance.yml only: on demand on a PR, and on main by
+      # hand before every release.
       - name: Run tests
         run: uv run --frozen pytest -v tests/
 

@@ -21,6 +21,14 @@ version: 2
 # with targeted `uv lock --upgrade-package <name>` and check the resulting
 # prerelease set, as #322 did.
 #
+# Dependabot judges every fix against Python 3.10, the floor of `requires-python`,
+# whatever markers say and whatever `.python-version` holds. A fix that needs 3.11
+# (filelock 4.3, pillow 13, tornado 6.6, soupsieve 4) is then "not possible" and
+# the whole security job fails, even for a package that is 3.11-only in the lock.
+# Lift such a fix in uv.lock by hand with `uv lock --upgrade-package <name>`
+# (landmanbester/hip-cargo#157); pyproject.toml's dev group says how its tools
+# are kept off 3.10.
+#
 # There is no `docker` entry: Dependabot has no security updates for Docker, so
 # at limit 0 it would do nothing. The Dockerfile's uv stage is bumped by hand.
 updates:

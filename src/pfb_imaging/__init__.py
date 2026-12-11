@@ -10,7 +10,7 @@ from importlib.metadata import PackageNotFoundError, version
 
 from pfb_imaging.utils import logging as pfb_logging
 
-__version__ = "0.0.11"
+__version__ = "0.1.0rc1"
 pfb_version = version("pfb-imaging")
 # x86_64 aliases across the platforms we care about. platform.machine() reports
 # "x86_64" on Linux/macOS and "AMD64" on Windows.

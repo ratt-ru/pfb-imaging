@@ -75,7 +75,7 @@ def _gain_term(path, node, gain_time, value, gain_freq=None):
 @pytest.mark.slow
 def test_hci_output_layout(ms_name, ms_meta, tmp_path):
     out = str(tmp_path / "cube.zarr")
-    hci_core([ms_name], out, images_per_chunk=4, dirty_column="DATA", weight_grid_out=True, **COMMON)
+    hci_core([ms_name], out, images_per_chunk=4, weight_grid_out=True, **COMMON)
     ds = xr.open_zarr(out)
     assert ds.cube.dims == ("STOKES", "FREQ", "TIME", "Y", "X")
     assert ds.cube_mean.dims == ("STOKES", "FREQ", "Y", "X")
@@ -84,13 +84,39 @@ def test_hci_output_layout(ms_name, ms_meta, tmp_path):
     assert (ds.sizes["FREQ"], ds.sizes["TIME"]) == (1, ms_meta.ntime)
     assert np.all(ds.channel_width.values > 0)
     assert ds.cube.encoding["chunks"] == (1, 1, 4, 64, 64)
-    np.testing.assert_array_equal(ds.dirty.values, ds.cube.values)
-    assert ds.weight_grid.shape[-2:] == (128, 128) and np.isfinite(ds.weight_grid.values).all()
+    assert "dirty" not in ds  # opt-in through --dirty
+    assert ds.weight_grid.dims == ("STOKES", "FREQ", "TIME", "V", "U")
+    assert ds.weight_grid.shape[-2:] == (64, 128) and np.isfinite(ds.weight_grid.values).all()
     assert ds.rms.encoding["chunks"] == (1, 1, 4)
     for v in ("cube_mean", "psf", "psf2", "flag", "weight", "nonzero", "channel_width"):
         assert v in ds
     assert np.isfinite(ds.cube.values).all()
     assert ds.TIME.values[0] > 4e9  # MJD seconds, as the retired dask hci
+
+
+@pytest.mark.slow
+def test_hci_dirty_matches_a_run_on_the_first_column(ms_name, sky_truth, tmp_path):
+    """--dirty with 'A-B' reads A separately through the workers, writer and FITS export."""
+    plain, paired = str(tmp_path / "plain.zarr"), str(tmp_path / "paired.zarr")
+    hci_core([ms_name], plain, **COMMON)
+    # DATA-DATA leaves a zero residual, so only the dirty cube sees sky_truth's DATA
+    hci_core(
+        [ms_name],
+        paired,
+        data_column="DATA-DATA",
+        dirty=True,
+        fits_vars=["dirty"],
+        fits_output_folder=str(tmp_path / "fits"),
+        **COMMON,
+    )
+    reference, ds = xr.open_zarr(plain), xr.open_zarr(paired)
+    assert np.abs(reference.cube.values).max() > 0
+    assert_allclose(ds.dirty.values, reference.cube.values, rtol=0, atol=1e-6 * np.abs(reference.cube.values).max())
+    assert np.all(ds.cube.values == 0)
+    assert_allclose(ds.weight.values, reference.weight.values)
+    with fits.open(tmp_path / "fits" / "dirty.band0000.fits") as hdul:
+        assert_allclose(hdul[0].data, ds.dirty.values[:, 0])
+        assert hdul[0].header["CASAMBM"] and hdul["BEAMS"].header["NCHAN"] == ds.sizes["TIME"]
 
 
 @pytest.mark.slow
@@ -244,6 +270,20 @@ def test_hci_refusals_before_ray(ms_name, tmp_path, monkeypatch, over, err, matc
         hci_core([ms_name], str(tmp_path / "x.zarr"), **{**COMMON, **over})
 
 
+@pytest.mark.parametrize("var", ["psf", "psf2"])
+def test_hci_warns_for_uneven_stokes_in_psf_only_fits(ms_name, tmp_path, monkeypatch, var):
+    """The warning belongs in the driver log before writing the output cube."""
+
+    def stop_at_write(*args, **kwargs):
+        raise RuntimeError("reached scaffold write")
+
+    monkeypatch.setattr(xr.Dataset, "to_zarr", stop_at_write)
+    with pytest.raises(RuntimeError, match="reached scaffold write"):
+        hci_core([ms_name], str(tmp_path / "x.zarr"), fits_vars=[var], **(COMMON | {"product": "IQV", "nworkers": 1}))
+    (logfile,) = (tmp_path / "pfb_logs").glob("hci_*.log")
+    assert logfile.read_text().count("FITS viewers will show the planes as I,Q,U") == 1
+
+
 def test_hci_overwrite_keeps_the_cube_when_validation_fails(ms_name, tmp_path):
     """A typo with --overwrite must not cost the previous cube."""
     out = tmp_path / "x.zarr"
@@ -251,8 +291,6 @@ def test_hci_overwrite_keeps_the_cube_when_validation_fails(ms_name, tmp_path):
     (out / "keep").write_text("previous cube")
     with pytest.raises(ValueError, match="NOPE"):
         hci_core([ms_name], str(out), data_column="DATA-NOPE", **COMMON)
-    with pytest.raises(ValueError, match="I,Q,V cannot be represented"):
-        hci_core([ms_name], str(out), **{**COMMON, "product": "IQV", "fits_vars": ["cube"]})
     assert (out / "keep").read_text() == "previous cube"
 
 
