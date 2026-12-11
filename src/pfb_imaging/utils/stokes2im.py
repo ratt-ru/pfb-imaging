@@ -74,8 +74,8 @@ class HciConfig:
     inject_transients: str | None  # path of the transient yaml, spectra zarr next to it
     nthreads: int
     dirty: bool = False  # also image the data before any model subtraction
-    uv_selection: UVSelection = UVSelection()
     weight_grid_out: bool = False
+    uv_selection: UVSelection = UVSelection()
 
 
 @dataclass
