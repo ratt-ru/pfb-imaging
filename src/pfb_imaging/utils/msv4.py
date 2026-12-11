@@ -240,6 +240,34 @@ def wrapped_angle_diff(a, b):
     return np.abs((np.asarray(a) - np.asarray(b) + np.pi) % (2.0 * np.pi) - np.pi)
 
 
+def channel_widths(ds: xr.Dataset) -> xr.DataArray:
+    """Return signed channel widths in Hz, indexed by the node's frequency dimension.
+
+    MSv4 stores irregular widths in CHANNEL_WIDTH and regular widths in a coordinate
+    measure. Keep the variable lazy so callers can select channels before reading.
+    Missing or empty metadata are represented by NaN.
+    """
+    if "CHANNEL_WIDTH" in ds:
+        widths = ds.CHANNEL_WIDTH
+        if widths.dims == ("frequency",):
+            return widths
+        if widths.ndim:
+            raise ValueError(f"CHANNEL_WIDTH must have dimension frequency, got {widths.dims}")
+        recorded = widths.values
+    else:
+        recorded = ds.frequency.attrs.get("channel_width")
+        if isinstance(recorded, dict):
+            recorded = recorded.get("data")
+    values = np.asarray(recorded, dtype=np.float64)
+    if values.size == 0:
+        values = np.nan
+    try:
+        values = np.broadcast_to(values, (ds.sizes["frequency"],))
+    except ValueError as exc:
+        raise ValueError(f"CHAN_WIDTH shape {np.shape(values)} does not match the frequency axis") from exc
+    return xr.DataArray(values, dims=("frequency",))
+
+
 @dataclass(frozen=True)
 class SelectedNode:
     """A visibility node that passed selection, plus what the driver needs.
@@ -253,7 +281,8 @@ class SelectedNode:
             Derived from matching channel indices, not a label slice, so it is
             correct for a descending spectral window.
         nchan: Number of selected channels.
-        chan_width: Absolute channel width in Hz, from the `frequency` coord's `channel_width` attr.
+        chan_width: Smallest finite, positive channel width among the selected channels, in Hz.
+        chan_widths: Signed per-channel widths in selected frequency order, in Hz.
         ntime: Number of selected timestamps.
         time0: First selected index when the region is contiguous.
         time_order: Full-node indices in chronological order for a permuted axis.
@@ -279,6 +308,7 @@ class SelectedNode:
     freq: np.ndarray
     time0: int = 0
     time_order: np.ndarray | None = None
+    chan_widths: np.ndarray | None = None
 
     def time_index(self, start: int = 0, stop: int | None = None) -> slice | np.ndarray:
         """Map a chronological block to its original node rows, using slices on ordered data."""
@@ -358,12 +388,16 @@ def select_vis_nodes(
         fns = node[grp["field_and_source"].rsplit("/", 1)[-1]].ds
         field_radec = np.asarray(fns.FIELD_PHASE_CENTER_DIRECTION.sel(field_name=field_name).values).squeeze()
 
+        widths = channel_widths(node.ds).isel(frequency=slice(chan0, int(keep[-1]) + 1)).values
+        absolute = np.abs(widths)
+        usable = absolute[np.isfinite(absolute) & (absolute > 0)]
         out.append(
             SelectedNode(
                 path=node.path,
                 chan0=chan0,
                 nchan=int(ds.frequency.size),
-                chan_width=float(np.nanmin(np.abs(np.atleast_1d(node.ds.frequency.attrs["channel_width"]["data"])))),
+                chan_width=float(usable.min()) if usable.size else np.nan,
+                chan_widths=widths,
                 ntime=int(node.ds.sizes["time"]),
                 field_name=str(field_name),
                 spw_name=str(spw_name),

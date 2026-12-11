@@ -635,12 +635,18 @@ def degrid(
             check_tangent_point(model_ds, nodes)
             if beam_model is not None:
                 for node in nodes:
-                    band = detect_beam_band(dt[node.path]) if beam_model.lower() == "auto" else beam_model
-                    labels = {"all"}
-                    if use_groups:
-                        if band not in groups_by_band and beam_model.lower() == "auto":
-                            preflight_baseline_groups(band, antenna_groups)
-                        labels = node_baseline_groups(dt[node.path], group_override)[0]
+                    try:
+                        band = detect_beam_band(dt[node.path]) if beam_model.lower() == "auto" else beam_model
+                        labels = {"all"}
+                        if use_groups:
+                            if band not in groups_by_band and beam_model.lower() == "auto":
+                                try:
+                                    preflight_baseline_groups(band, antenna_groups)
+                                except ValueError as e:
+                                    raise ValueError(f"--beam-model auto detected {band}: {e}") from e
+                            labels = node_baseline_groups(dt[node.path], group_override)[0]
+                    except ValueError as e:
+                        log.error_and_raise(str(e), ValueError)
                     groups_by_band.setdefault(band, set()).update(labels)
                     band_by_node[(ims, node.path)] = band
             selected += [(ims, node) for node in nodes]

@@ -411,26 +411,52 @@ def test_image_item_fully_flagged_returns_zero_weight(node):
         assert out[key].shape == (1,) and np.isnan(out[key]).all()
 
 
-def test_uv_selection_matches_flagged_and_tapered_input_under_briggs(node):
+def _uv_selection_case(node):
     tree, sel = node
     inp = read_item(tree, {"time": slice(0, 1), "frequency": slice(0, sel.nchan)}, _cfg())
     r = np.linalg.norm(inp.uvw[..., :2], axis=-1)[..., None] * inp.freq / lightspeed
     lo, hi = np.quantile(r, [0.25, 0.75])
-    sigma = np.median(r)
     reject = (r < lo) | (r > hi)
     assert reject.any() and (~reject).any()
     rng = np.random.default_rng(418)
     inp = replace(inp, data=rng.normal(size=inp.data.shape).astype(inp.data.dtype))
+    return inp, r, lo, hi, np.median(r), reject
+
+
+def test_uv_cuts_match_flagged_input_under_briggs(node):
+    inp, _, lo, hi, _, reject = _uv_selection_case(node)
+    want = image_item(replace(inp, flag=inp.flag | reject[..., None]), _cfg(), None, 128, 128)
+    got = image_item(inp, _cfg(uv_selection=UVSelection(lo, hi)), None, 128, 128)
+    assert got["weight"][0] > 0
+    for key in ("cube", "psf", "weight"):
+        assert_allclose(got[key], want[key], rtol=1e-6, atol=1e-7)
+
+
+def test_uv_taper_matches_tapered_input_under_natural_weighting(node):
+    inp, r, lo, hi, sigma, reject = _uv_selection_case(node)
     reference = replace(
         inp,
         flag=inp.flag | reject[..., None],
         weight=inp.weight * -np.expm1(-0.5 * (r / sigma) ** 2)[..., None],
     )
-    want = image_item(reference, _cfg(), None, 128, 128)
-    got = image_item(inp, _cfg(uv_selection=UVSelection(lo, hi, sigma)), None, 128, 128)
-    assert got["weight"][0] > 0
+    want = image_item(reference, _cfg(robustness=None), None, 128, 128)
+    got = image_item(inp, _cfg(robustness=None, uv_selection=UVSelection(lo, hi, sigma)), None, 128, 128)
     for key in ("cube", "psf", "weight"):
         assert_allclose(got[key], want[key], rtol=1e-6, atol=1e-7)
+
+
+def test_uv_taper_survives_uniform_weighting(node):
+    # The HCI density is the weight sum per cell. A tapered density would divide
+    # the taper straight back out at robust -2, so the density must stay untapered.
+    inp, _, lo, hi, sigma, _ = _uv_selection_case(node)
+    cfg = dict(robustness=-2.0, filter_counts_level=0, weight_grid_out=True)
+    untapered = image_item(inp, _cfg(**cfg, uv_selection=UVSelection(lo, hi)), None, 128, 128)
+    tapered = image_item(inp, _cfg(**cfg, uv_selection=UVSelection(lo, hi, sigma)), None, 128, 128)
+    assert untapered["weight_grid"].any()
+    np.testing.assert_array_equal(tapered["weight_grid"], untapered["weight_grid"])
+    # every kept sample has taper < 1, so the uniform weight sum must drop
+    assert tapered["weight"][0] < 0.9 * untapered["weight"][0]
+    assert np.abs(tapered["psf"] - untapered["psf"]).max() > 1e-2
 
 
 def test_worker_telemetry_times_the_read_and_each_imaging_section(ms_name, node, tmp_path, monkeypatch):

@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-11T13:56:41Z
-last_verified_commit: b76325e
+timestamp: 2026-12-11T15:40:43Z
+last_verified_commit: fd9c4b1
 ---
 
 # Image and beam orientation conventions (hci)
@@ -41,8 +41,15 @@ views on writes and on flagged-plane readback. The FITS mean-beam fit uses the
 same chunk adapter to read contributing PSFs in (time, Y, X) order from either
 layout. Missing integrations are excluded before weighting. Each slab still writes once.
 The native layout's metadata and pixels match breifast's
-`conform(from_legacy(ds))`, including MJD seconds and the first band's channel
-width. `tests/test_hci_xradio.py` checks rectangular images, time gaps,
+`conform(from_legacy(ds))`, including MJD seconds, with one exception: the
+`frequency` coordinate's `channel_width` is the first band's summed `CHAN_WIDTH`.
+The planner sums absolute widths over each selected band, using MSv4's
+`CHANNEL_WIDTH(frequency)` for an irregular spectral window and the frequency
+coordinate's width measure for a regular one. Native output requires a finite,
+positive width for every selected channel and a consistent bandwidth across
+snapshots of the same band. The driver checks this before replacing the store.
+The legacy `channel_width` variable is the spread of the band's channel centres,
+which is 0 Hz for a one-channel band, and `from_legacy` copies it. `tests/test_hci_xradio.py` checks rectangular images, time gaps,
 flagging, FITS export and, in a joint breifast environment, the reader oracle.
 The 0.0.2 schema accepts PSFs on the sky grid. Breifast retains off-grid
 PSFs and padded UV products as extra dimensions, which its schema checker

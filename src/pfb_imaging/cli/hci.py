@@ -276,7 +276,8 @@ def hci(
             help="Primary beam, as a meerkat-beams band name. "
             "Use auto to select the MeerKAT receiver from each full spectral window. "
             "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache. "
-            "katbeam is not supported here.",
+            "katbeam is not supported here. "
+            "With auto, multi-node clusters need MBEAMS_CACHE_DIR on shared storage.",
             rich_help_panel="Input",
         ),
     ] = None,
@@ -403,7 +404,7 @@ def hci(
     weight_grid_out: Annotated[
         bool,
         typer.Option(
-            help="Write the applied Briggs weight factors on the occupied half of the padded uv grid. "
+            help="Write Briggs factors on the occupied half of the padded uv grid, before the per-visibility UV taper. "
             "Requires --robustness and adds half a padded image per Stokes, band and time.",
             rich_help_panel="Output",
         ),
