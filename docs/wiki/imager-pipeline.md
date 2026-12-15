@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-11T16:34:29Z
-last_verified_commit: f3528ed
+timestamp: 2026-12-15T15:18:02Z
+last_verified_commit: 71ad0a9
 ---
 
 # MSv4 DataTree imager pipeline
@@ -147,6 +147,12 @@ scan and pass 1 entirely and goes straight to the counts reduction, replacing th
 `--rebuild-scratch` runs pass 1 again and replaces the scratch, matching or not.
 `--overwrite` governs only the `.dt`, which is refused before anything runs when it exists
 without it.
+
+For an explicit measured band or `--beam-model auto`, the record includes
+`beam_flip_y`, the value of `BeamWizard.flip_y` used to orient `BEAM_SMALL`.
+A missing or changed value requires one `--rebuild-scratch`. This check reads
+the class attribute without opening a beam cube. Runs with `katbeam` or no
+beam keep their previous reuse rules.
 
 For `--beam-model auto`, a fresh pass 1 resolves the receiver on each node’s full
 spectral window. The wizard for a receiver validates the selected frequency extent

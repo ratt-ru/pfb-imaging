@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-15T15:30:00Z
-last_verified_commit: 11a8314
+timestamp: 2026-12-15T15:18:02Z
+last_verified_commit: 71ad0a9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2538,7 +2538,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   every cache (a reuse across versions warns); `SCRATCH_SCHEMA` is bumped when what pass 1
   writes changes. A beam model
   passed as an object (tests) cannot be compared and never matches. Automatic beam selection
-  has a distinct, case-normalised pass-1 key (#359). As with any input edited in place,
+  has a distinct, case-normalised pass-1 key (#359). Explicit measured bands and
+  `auto` also record `BeamWizard.flip_y` as `beam_flip_y` (#449). An older record
+  without that field cannot establish the orientation of its rendered `BEAM_SMALL`.
+  A per-input check preserves existing scratch for `katbeam` and no-beam runs.
+  As with any input edited in place,
   changing the MS receiver metadata requires `--rebuild-scratch`. Under
   `--weight-on-image-grid` (the default, D66) the counts follow the image, so a change of cell
   or field of view rebuilds, while robustness, `--filter-counts-level`, `--npix-super`,
