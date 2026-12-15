@@ -60,7 +60,11 @@ full = [
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
     "numba ; python_version >= '3.11'",
-    "ray[default,serve]>=2.55.0 ; python_version >= '3.11'",
+    # >=2.60.1: Serve replicas are async actors on 256 KiB fiber stacks, and older Ray
+    # calls into CPython 3.14 there before re-anchoring its stack check, which kills the
+    # degrid replica with "Unrecoverable stack overflow" (ray-project/ray#66399, fixed by
+    # ray-project/ray#67132 in 2.59.2, 2.60.1 and 2.61.0; 2.60.0 lacks it).
+    "ray[default,serve]>=2.60.1 ; python_version >= '3.11'",
     "radiomesh>=0.1.2 ; python_version >= '3.11'",
     "rarg-numba-patterns>=0.0.1 ; python_version >= '3.11'",
     "rarg-python-patterns>=0.0.4 ; python_version >= '3.11'",
