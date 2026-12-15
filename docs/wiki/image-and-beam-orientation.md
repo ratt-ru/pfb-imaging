@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-15T15:18:02Z
-last_verified_commit: 71ad0a9
+timestamp: 2026-12-15T18:50:10Z
+last_verified_commit: 972abec
 ---
 
 # Image and beam orientation conventions (hci)
