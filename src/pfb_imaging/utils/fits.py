@@ -10,6 +10,7 @@ from astropy.time import Time
 from astropy.wcs import WCS
 
 from pfb_imaging import pfb_version
+from pfb_imaging.utils.hci_xradio import NATIVE_DIMS, HciArray
 from pfb_imaging.utils.misc import fitcleanbeam, to_unix_time
 
 # FITS axis keywords that must be removed/renumbered when changing dimensionality
@@ -276,7 +277,7 @@ def _image_beams(cds, f):
     return [cds[v].isel(FREQ=f).values.T for v in ("psf_maj", "psf_min", "psf_pa")]
 
 
-def _fit_mean_psf(psf: zarr.Array, stokes: int, band: int, weight: np.ndarray, cell_deg: float) -> np.ndarray:
+def _fit_mean_psf(psf: HciArray, stokes: int, band: int, weight: np.ndarray, cell_deg: float) -> np.ndarray:
     """Fit one Stokes/band mean PSF, reading each contributing native chunk once.
 
     Args:
@@ -310,7 +311,7 @@ def _fit_mean_psf(psf: zarr.Array, stokes: int, band: int, weight: np.ndarray, c
             ys = slice(y, y + ny_chunk)
             for x in range(0, nx, nx_chunk):
                 xs = slice(x, x + nx_chunk)
-                mean[ys, xs] += np.einsum("t,tyx->yx", w, psf.oindex[stokes, band, times, ys, xs])
+                mean[ys, xs] += np.einsum("t,tyx->yx", w, psf.read((stokes, band, times, ys, xs)))
     mean /= total
     return fitcleanbeam(mean[None], level=0.5, pixsize=cell_deg, yx_order=True)[0]
 
@@ -335,7 +336,8 @@ def _mean_beams(cds: xr.Dataset, store: str, cell_deg: float) -> tuple[np.ndarra
     weight[np.asarray(cds.flag.values, dtype=bool) | ~(weight > 0)] = 0
     if "psf" not in cds:
         return _mean_beam_params(cds, weight)
-    psf = zarr.open_group(store, mode="r")["psf"]
+    root = zarr.open_group(store, mode="r")
+    psf = HciArray(root["psf"], root.attrs.get("type") == "image_dataset")
     pars = np.empty((*weight.shape[:2], 3))
     for s, b in np.ndindex(weight.shape[:2]):
         pars[s, b] = _fit_mean_psf(psf, s, b, weight[s, b], cell_deg)
@@ -372,6 +374,28 @@ def _append_hdu(filename, hdu):
         hdul.append(hdu)
 
 
+def _hci_fits_view(ds: xr.Dataset) -> tuple[xr.Dataset, dict]:
+    """Present either stored HCI layout lazily in the exporter's (Stokes, band, time, Y, X) order."""
+    if ds.attrs.get("type") != "image_dataset":
+        return ds, dict(ds.attrs["fits_header"])
+    csi = ds.attrs["coordinate_system_info"]
+    ra, dec = np.rad2deg(csi["reference_direction"]["data"])
+    hdr = hci_fits_header(
+        ds.time.values,
+        ds.frequency.values,
+        ra,
+        dec,
+        ds.polarization.values,
+        ds.sizes["l"],
+        ds.sizes["m"],
+        np.rad2deg(ds.m.values[1] - ds.m.values[0]),
+        ds.attrs["breifast"].get("obs_label"),
+    )
+    ds = ds.rename({new: old for old, new in NATIVE_DIMS.items() if new in ds.dims})
+    ds = ds.transpose("STOKES", "FREQ", "TIME", "Y", "X", "Y_PSF", "X_PSF", ..., missing_dims="ignore")
+    return ds, dict(hdr)
+
+
 def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, images_per_chunk: int, log) -> None:
     """Stream the requested cube variables to FITS files.
 
@@ -385,10 +409,8 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
         log: Logger.
     """
     # reopen with chunking aligned to zarr layout for efficient streaming
-    cds = xr.open_zarr(store, chunks={"TIME": images_per_chunk})
+    cds, base_hdr = _hci_fits_view(xr.open_zarr(store, chunks={}))
     stokes_params = list(cds.coords["STOKES"].values)
-    # reconstruct the base header from stored attrs
-    base_hdr = dict(cds.attrs["fits_header"])
     cell_deg = abs(float(base_hdr["CDELT2"]))
     has_beams = all(v in cds for v in ("psf_maj", "psf_min", "psf_pa"))
     for var in fits_vars:

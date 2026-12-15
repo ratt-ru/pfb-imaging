@@ -15,6 +15,7 @@ import zarr
 from numba import njit
 from rarg_python_patterns.multiton import Multiton
 
+from pfb_imaging.utils.hci_xradio import HciArray
 from pfb_imaging.utils.memprof import ActorCapture, SectionClock, cpu_seconds, task_memory
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
@@ -80,7 +81,10 @@ class CubeWriterImpl:
             flag_excess_rms: Rms flagging threshold as a multiple of the band median.
             write_threads: Threads that encode and write a slab's chunks concurrently.
         """
-        self._root = zarr.open_group(store, mode="r+")
+        root = zarr.open_group(store, mode="r+")
+        native = root.attrs.get("type") == "image_dataset"
+        names = (*IMAGE_VARS, *_SCALAR_VARS, *_TIME_VARS, "cube_mean", "psf2", "flag", "channel_width")
+        self._root = {v: HciArray(root[v], native) for v in names if v in root}
         self._expected = dict(expected)
         self._ipc = images_per_chunk
         self._channel_width = np.asarray(channel_width)
@@ -226,7 +230,7 @@ class CubeWriterImpl:
 
         def strip(y0: int) -> None:
             ysl = slice(y0, y0 + ychunk)
-            out[:, ysl] = arr.oindex[c, b, times, ysl]
+            out[:, ysl] = arr.read((c, b, times, ysl))
 
         for f in [self._pool.submit(strip, y0) for y0 in range(0, arr.shape[-2], ychunk)]:
             f.result()

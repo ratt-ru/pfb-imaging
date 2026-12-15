@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-09T22:01:15Z
-last_verified_commit: 8c77ae1
+timestamp: 2026-12-11T13:56:41Z
+last_verified_commit: b76325e
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2222,6 +2222,11 @@ update it (and this page's `last_verified_commit`) in the same session.
   `--field-names`/`--spw-names`/`--scan-names`; `--temp-dir` and `--check-ants` gone;
   `--sigma-column` and `--transfer-model-from` refused; gain flags honoured;
   `FLAG_ROW` not (D60's list of differences is the full one).
+- **Storage order** (#412). The default legacy layout keeps existing consumers' axis names
+  and order. `--output-format xradio` writes the breifast-compatible 0.0.2 scaffold directly
+  in `(time, frequency, polarization, l, m)` order. The writer maps each slab and each
+  flagged-plane read to the store's order. Only small coordinate arrays are materialised
+  during scaffolding. See `docs/wiki/image-and-beam-orientation.md` for the native axes.
 - **Optional HCI products.** Both are off by default; most runs need only the residual.
   `--dirty` computes and writes the data before any model subtraction as `dirty` in the same
   pass (#414): `A` of `--data-column A-B` (already loaded for the difference), or the
