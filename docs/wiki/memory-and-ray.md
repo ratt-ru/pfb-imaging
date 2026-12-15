@@ -408,7 +408,7 @@ replica dereferences its model and masks once, on the first work item, and
 holds them: the Multiton TTL is *inactivity*-based, so a quiet replica would
 otherwise drop and reload a 633 MB `.mds` mid-run.
 
-Four Serve-specific notes:
+Five Serve-specific notes:
 
 - **`degrid` is `async def` and hands its body to a one-thread executor, and
   this is load bearing.** Serve runs a *sync* method directly on the replica's
@@ -426,6 +426,16 @@ Four Serve-specific notes:
   latency is five items deep (measured: min 70 s, median 363 s, max 633 s).
   `target_ongoing_requests` must come down to match, or a replica capped at 1
   can never reach a target of 2 and the deployment never scales out.
+- **Ray must be at least 2.60.1 (or 2.59.2) on Python 3.14.** A Serve replica is an
+  async actor, so Ray runs its tasks on 256 KiB fiber stacks. Older Ray calls into
+  CPython on a new fiber before it tells CPython 3.14's stack check where that stack
+  is, and the check aborts the replica: `Fatal Python error: _Py_CheckRecursiveCall:
+  Unrecoverable stack overflow (used 249 kB)` from a thread with no Python frame, or
+  `Check failed: objects_valid` (ray-project/ray#66399, fixed by ray-project/ray#67132;
+  2.60.0 lacks the fix). The driver sees a bare `ActorDiedError`. It failed the
+  multi-MS degrid acceptance test intermittently on x86_64 3.14 under Ray 2.57.0, and
+  Ray's async-actor stress test reproduces it locally on 2.57.0 but not on 2.61.0.
+  Python 3.11-3.13 have no such check. The floor is in `pyproject.toml` (`full`).
 - **Replicas claim a nominal `num_cpus=1e-2`**, exactly as `BandWorkerPool`
   does and for the same reason: they are ducc thread-pool bound, and a real
   per-replica claim deadlocks scheduling on a small cluster. `max_replicas`
