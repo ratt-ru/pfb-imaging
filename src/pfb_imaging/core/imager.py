@@ -1132,9 +1132,13 @@ def pass1_inputs(**kwargs) -> dict:
             v = v.item()
         out[k] = v
     beam_model = out.get("beam_model")
-    if isinstance(beam_model, str) and beam_model.lower() == "auto":
-        out["beam_model"] = "auto"
-    elif beam_model is not None and not isinstance(beam_model, str):
+    if isinstance(beam_model, str):
+        if beam_model.lower() == "auto":
+            out["beam_model"] = "auto"
+        if beam_model.lower() != "katbeam":
+            # BEAM_SMALL already includes this orientation. A missing key cannot verify it.
+            out["beam_flip_y"] = bool(BeamWizard.flip_y)
+    elif beam_model is not None:
         out["beam_model"] = f"<{type(beam_model).__name__} object {uuid.uuid4().hex}>"
     return json.loads(json.dumps(out))
 

@@ -380,6 +380,8 @@ def test_imager_mixed_spw_preflight_and_pass_one_route_the_matching_beam(mixed_b
     checked = {}
 
     class Wizard(_CubeOnly):
+        flip_y = imager_mod.BeamWizard.flip_y
+
         def __init__(self, band, group=None, **kwargs):
             super().__init__(6)
             self.band = (band, group)
