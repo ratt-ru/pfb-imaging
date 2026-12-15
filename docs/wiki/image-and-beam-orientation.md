@@ -177,7 +177,7 @@ survives, so that parity question is owned entirely by meerkat-beams (landmanbes
 M1 validation) and would have to be re-answered from scratch if raw MdV zarr beams ever came back.
 
 **Orientation of measured beams.** MeerKAT beams use the orientation set by
-`BeamWizard.flip_y`. In meerkat-beams `219f6c9` this defaults to `False` because
+`BeamWizard.flip_y`. From meerkat-beams 0.4.0rc3 this defaults to `False` because
 the MdV arrays already store ascending `m` (landmanbester/meerkat-beams#9).
 Imager, degrid and hci use that convention for both maps and point gains.
 
