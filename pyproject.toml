@@ -104,6 +104,10 @@ full = [
     # injection needs, flipped like the patterns (landmanbester/meerkat-beams#64).
     # >=0.4.0rc2: the first release without a <3.14 cap; pip refuses every earlier
     # one on Python 3.14 (uv ignores the cap, so only pip installs saw it).
+    # meerkat_beams.bands (landmanbester/meerkat-beams#75) names the receiver for
+    # --beam-model auto and adds S1-S3. TEMPORARY: until it is released the git
+    # source under [tool.uv.sources] supplies it. Before this merges, release
+    # meerkat-beams, raise this floor to that release and delete the source.
     "meerkat-beams[full]>=0.4.0rc2 ; python_version >= '3.11'",
     "xarray ; python_version >= '3.11'",
     # zarr-python 3 (python>=3.11), still writing the v2 format: see
@@ -263,3 +267,7 @@ test = [
 
 [tool.uv]
 prerelease="allow"
+
+# TEMPORARY, see the meerkat-beams requirement: landmanbester/meerkat-beams#75.
+[tool.uv.sources]
+meerkat-beams = { git = "https://github.com/landmanbester/meerkat-beams", rev = "219f6c9f5625d28fbb0e53c7a05dd7430a59882b" }
