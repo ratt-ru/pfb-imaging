@@ -60,7 +60,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, briggs_floor, write_group_counts
+from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, UVSelection, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
 
@@ -830,6 +830,7 @@ def scan_ms(
     freq_min,
     freq_max,
     check_telescope,
+    quack: int = 0,
     phase_dir,
     channels_per_image,
 ):
@@ -875,8 +876,12 @@ def scan_ms(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
+            chronological=True,
         ):
             node = dt[sel.path]
+            if quack or sel.time_order is not None:
+                node = node.isel(time=sel.time_index())
             if vis_col is None:
                 vis_col = node.ds.attrs["data_groups"][data_group]["correlated_data"]
             if wgt_col is None:
@@ -1025,6 +1030,7 @@ def check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad):
 # 2: the counts beside the weight sums, on a cell-only sparse index (#432).
 # Schemas 3 and 4 were used by earlier L2 prototypes.
 SCRATCH_SCHEMA = 5  # per-Stokes NOISE_SIGMA after averaging
+TIME_PLAN_VERSION = 1  # time IDs distinguish scans by their chronological integrations
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
@@ -1070,6 +1076,39 @@ def record_diffs(
             f"--field-of-view, --cell-size, --nx/--ny, --super-resolution-factor, --min-padding)"
         )
     return diffs
+
+
+def scratch_time_plan_diff(record: dict, scratch_url: str, concat_row: bool) -> str | None:
+    """Check time-plan compatibility without opening an input MS.
+
+    In an old whole-node scratch a time parent could contain independent nodes
+    that reused a scan name. Splitting such a parent can change the mean time
+    of a collapsed band. Baseline-group pieces from the same node stay together.
+    """
+    version = record.get("time_plan_version")
+    if version == TIME_PLAN_VERSION:
+        return None
+    if version is not None:
+        return f"its time-plan version is {version!r}, this imager writes {TIME_PLAN_VERSION}"
+    inputs = record["inputs"]
+    if not concat_row or inputs["integrations_per_image"] not in (None, 0, -1):
+        return "its legacy time plan cannot verify chronological integration blocks across scans and measurement sets"
+    if inputs["bda_decorr"] < 1:
+        return "its legacy time plan cannot verify chronological inputs to baseline-dependent averaging"
+
+    # Whole-node, unaveraged time axes retain the same visibilities. The old
+    # (scan, block 0) grouping can split under the new planner but cannot merge.
+    # Verify its occupied parents through consolidated scratch metadata only.
+    root = zarr.open_group(scratch_url, mode="r")
+    for name, parent in root.groups():
+        if name.startswith("band"):
+            sources = {
+                (piece.attrs["msid"], piece.attrs["field_name"], piece.attrs["spw_name"])
+                for _, piece in parent.groups()
+            }
+            if len(sources) > 1:
+                return "its legacy time plan combines input nodes under one scan ID; the collapsed band time may differ"
+    return None
 
 
 def pass1_inputs(**kwargs) -> dict:
@@ -1240,6 +1279,29 @@ def check_beam_reach(field_centres, grid_radec, offsets, nx, ny, cell_rad, axis_
         )
 
 
+def chronological_time_ids(
+    scan_times: list[tuple[str, np.ndarray]], integrations_per_image: int | None
+) -> list[list[int]]:
+    """Return chronological block IDs for each selected node, in input order.
+
+    Different observations can reuse scan numbers. Blocks share an ID only when
+    the scan and its selected integration times coincide, including across SPWs.
+    """
+    node_blocks = []
+    for scan_name, times in scan_times:
+        times = np.asarray(times, dtype=np.float64)
+        ipi = times.size if integrations_per_image in (0, None, -1) else integrations_per_image
+        blocks = []
+        for start in range(0, times.size, ipi):
+            # Compare the leading timestamp numerically for time ordering; the
+            # remaining times distinguish irregular blocks with the same start.
+            blocks.append((times[start], scan_name, times[start + 1 : start + ipi].tobytes()))
+        node_blocks.append(blocks)
+    unique_blocks = {block for blocks in node_blocks for block in blocks}
+    tids = {block: tid for tid, block in enumerate(sorted(unique_blocks))}
+    return [[tids[block] for block in blocks] for blocks in node_blocks]
+
+
 @pfb_logging.log_exceptions
 def imager(
     ms: list[Path],
@@ -1302,6 +1364,10 @@ def imager(
     fits_cubes: bool = True,
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
+    quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
 ):
     """
     Initialise Stokes data products for imaging
@@ -1324,6 +1390,7 @@ def imager(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/imager_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
 
     # One core budget and one memory budget, shared out afresh by each pass
     # (utils/memplan, D68). Locally they size the cluster; on an existing
@@ -1380,6 +1447,16 @@ def imager(
         log.error_and_raise(f"weight_density must be one of {DENSITIES}, got {weight_density!r}", ValueError)
     if robustness is None and weight_density != "counts":
         log.warning(f"weight_density {weight_density!r} has no effect under natural weighting")
+    if quack < 0:
+        log.error_and_raise("--quack must be non-negative", ValueError)
+    if uv_taper is not None and robustness is not None and weight_density == "weights":
+        # Pass 1 sums the already tapered (and averaged) weights into WSUM_VALUE,
+        # so this density would divide the taper back out of the Briggs weights.
+        log.error_and_raise(
+            "--uv-taper with --weight-density weights would cancel the taper under robust "
+            "weighting; use --weight-density counts",
+            ValueError,
+        )
 
     msnames = []
     for ms_path in ms:
@@ -1458,6 +1535,12 @@ def imager(
             l2 = l2_config(l2_reweight_dof, transfer_ds.attrs)
         except ValueError as e:
             log.error_and_raise(str(e), ValueError)
+        if uv_taper is not None and l2.fit_robustness is not None and l2.fit_density == "weights":
+            log.error_and_raise(
+                "--uv-taper cannot reconstruct the L2 model's Briggs weight-sum density from tapered sample weights. "
+                "Use a model fitted with --weight-density counts or omit --uv-taper.",
+                ValueError,
+            )
         if l2.fit_weighting == "unknown":
             log.warning(
                 f"{transfer_model_from} does not record the weighting its model was fitted with: L2 reweighting "
@@ -1502,6 +1585,10 @@ def imager(
     # the counts grid, compared below once the record's data extent is known.
     inputs = pass1_inputs(
         ms=ms,
+        uv_min=uv_min,
+        uv_max=uv_max,
+        uv_taper=uv_taper,
+        quack=quack or None,  # missing in older scratch records with no trimming
         # selection is by membership, so the order names are given in is irrelevant
         field_names=None if field_names is None else sorted(field_names),
         spw_names=None if spw_names is None else sorted(spw_names),
@@ -1552,6 +1639,10 @@ def imager(
             d = record["derived"]
             counts = image_geometry(d["max_blength"], d["max_uvw"], d["max_freq"], **geom_kw)["counts"]
             diffs = record_diffs(record, inputs, counts, need_noise_sigma=l2 is not None)
+        if not diffs and not rebuild_scratch:
+            time_diff = scratch_time_plan_diff(record, scratch_url, concat_row)
+            if time_diff is not None:
+                diffs.append(time_diff)
         why = "".join(f"\n  {d}" for d in diffs)
         if rebuild_scratch:
             # removed only once every set-up refusal has passed, just before pass 1
@@ -1610,6 +1701,7 @@ def imager(
             scan_names=scan_names,
             freq_min=freq_min,
             freq_max=freq_max,
+            quack=quack,
             check_telescope=bool(baseline_groups and beam_model is not None),
             phase_dir=phase_dir,
             channels_per_image=channels_per_image,
@@ -1885,14 +1977,17 @@ def imager(
         # (kwargs, estimated peak) per pass-1 task: planned once all are known
         p1_tasks = []
         accum_itemsize = 8 if double_accum or precision.lower() == "double" else 4
-        scan_block_to_tid = {}  # (scan_name, block_idx) -> tid
-        next_tid = 0
+        node_time_ids = chronological_time_ids(
+            [(np.unique(node.ds.scan_name.load().values).item(), times) for _, node, _, times, _, _ in selected],
+            integrations_per_image,
+        )
         # the band/time parent groups, created once the pass is planned
         parents = set()
         # bandid -> [lo, hi]: outer channel edges of every block assigned to the band
         band_extent = {}
-        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks in zip(selected, node_masks_list):
-            scan_name = np.unique(node.ds.scan_name.load().values).item()
+        for (ims, node, freqs_node, times_node, chan0, _field_radec), node_masks, time_ids in zip(
+            selected, node_masks_list, node_time_ids
+        ):
             nchan_node = freqs_node.size
             ntimes_node = times_node.size
             if integrations_per_image in (0, None, -1):
@@ -1906,11 +2001,7 @@ def imager(
             for tlow in range(0, ntimes_node, ipi_node):
                 thigh = min(tlow + ipi_node, ntimes_node)
                 t_index = slice(tlow, thigh)
-                key = (scan_name, tlow // ipi_node)
-                if key not in scan_block_to_tid:
-                    scan_block_to_tid[key] = next_tid
-                    next_tid += 1
-                timeid = scan_block_to_tid[key]
+                timeid = time_ids[tlow // ipi_node]
                 for flow in range(0, nchan_node, cpi_node):
                     fhigh = min(flow + cpi_node, nchan_node)
                     # flow/fhigh index the freq-range-trimmed axis; isel below acts
@@ -1956,6 +2047,7 @@ def imager(
                                     sigma_column=sigma_column,
                                     weight_column=weight_column,
                                     product=product,
+                                    uv_selection=uv_selection,
                                     chan_average=chan_average,
                                     bda_decorr=bda_decorr,
                                     max_field_of_view=max_field_of_view,
@@ -2057,6 +2149,7 @@ def imager(
         zarr.open_group(scratch_url, mode="a").attrs["pass1"] = json.dumps(
             {
                 "schema": SCRATCH_SCHEMA,
+                "time_plan_version": TIME_PLAN_VERSION,
                 "inputs": inputs,
                 "derived": derived,
                 "counts": geom["counts"],

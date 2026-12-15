@@ -93,6 +93,16 @@ def test_transfer_refuses_a_missing_product_before_ray(ms_name, tmp_path, monkey
         (dict(l2_reweight_dof=5.0), "needs --transfer-model-from"),
         (dict(l2_reweight_dof=-1.0, transfer_model_from="m"), "must be positive"),
         (dict(l2_reweight_dof=5.0, transfer_model_from="m", fit={"weighting": "uniform"}), "weighting"),
+        pytest.param(
+            dict(
+                l2_reweight_dof=5.0,
+                transfer_model_from="m",
+                uv_taper=100.0,
+                fit={"weighting": "briggs", "robustness": 0.0, "weight_density": "weights"},
+            ),
+            "model fitted with --weight-density counts",
+            id="tapered-fit-density",
+        ),
     ],
 )
 def test_l2_refusals_before_ray(ms_name, tmp_path, monkeypatch, kw, match):

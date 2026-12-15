@@ -39,6 +39,7 @@ from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings, select_vis_nodes
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
+from pfb_imaging.utils.weighting import UVSelection
 
 # module scope so the spawned planning processes, which re-import this module, filter too
 ignore_xarray_ms_warnings()
@@ -57,14 +58,14 @@ class WorkItem:
 
     ms_index: int
     node_path: str
-    time: slice  # full-node indices
+    time: slice | np.ndarray  # full-node indices in chronological order
     frequency: slice  # full-node indices (already offset by SelectedNode.chan0)
     time_index: int  # into the output TIME axis
     band_index: int  # into the output FREQ axis
     block: int  # time_index // images_per_chunk
 
     @property
-    def region(self) -> dict[str, slice]:
+    def region(self) -> dict[str, slice | np.ndarray]:
         return {"time": self.time, "frequency": self.frequency}
 
 
@@ -139,6 +140,7 @@ def _scan_tree(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    quack: int = 0,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
@@ -152,12 +154,15 @@ def _scan_tree(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
+        chronological=True,
     ):
         node = dt[sel.path]
-        tmjd = to_mjd_time(node.ds.time.values)
+        ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
+        tmjd = to_mjd_time(ds.time.values)
         freqs = sel.freq
         widths = np.abs(sel.chan_widths)
-        uvw = node.ds.UVW.values  # coordinates only; never a blanket node load
+        uvw = ds.UVW.values  # coordinates only; never a blanket node load
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
             max_blength = max(max_blength, float(np.hypot(uvw[:, 0], uvw[:, 1]).max()))
@@ -171,7 +176,7 @@ def _scan_tree(
             str(sel.scan_name),
             str(sel.field_name),
             tuple(map(str, node["antenna_xds"].antenna_name.values)),
-            node.ds.time.values,
+            ds.time.values,
             freqs,
             frozenset(node.ds.data_vars),
             dict(node.ds.attrs["data_groups"][data_group]),
@@ -179,7 +184,8 @@ def _scan_tree(
         ipi = tmjd.size if integrations_per_image in _WHOLE else integrations_per_image
         cpi = freqs.size if channels_per_image in _WHOLE else min(channels_per_image, freqs.size)
         times = [
-            (slice(t, min(t + ipi, tmjd.size)), float(np.mean(tmjd[t : t + ipi]))) for t in range(0, tmjd.size, ipi)
+            (sel.time_index(t, min(t + ipi, tmjd.size)), float(np.mean(tmjd[t : t + ipi])))
+            for t in range(0, tmjd.size, ipi)
         ]
         for f0 in range(0, freqs.size, cpi):
             f1 = min(f0 + cpi, freqs.size)
@@ -268,6 +274,7 @@ def plan_images(
     scan_names: list[str] | None = None,
     freq_min: float = -np.inf,
     freq_max: float = np.inf,
+    quack: int = 0,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -283,6 +290,7 @@ def plan_images(
         scan_names: Scan names to keep; None keeps all.
         freq_min: Lower frequency bound in Hz, inclusive.
         freq_max: Upper frequency bound in Hz, inclusive.
+        quack: Timestamps to discard at each scan edge before forming image regions.
 
     Returns:
         The HciPlan.
@@ -302,6 +310,7 @@ def plan_images(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
     )
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
@@ -412,6 +421,10 @@ def hci(
     ray_address: str = "local",
     keep_ray_alive: bool = False,  # not used by CLI
     output_format: str = "legacy",
+    quack: int = 0,
+    uv_min: float | None = None,
+    uv_max: float | None = None,
+    uv_taper: float | None = None,
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -461,6 +474,7 @@ def hci(
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     logname = f"{str(log_directory)}/hci_{timestamp}.log"
     pfb_logging.log_to_file(logname)
+    uv_selection = UVSelection(uv_min, uv_max, uv_taper)
     phases = PhaseClock(log)
 
     if nthreads is None:
@@ -505,6 +519,8 @@ def hci(
     # refusals before any I/O-heavy work
     if output_format not in ("legacy", "xradio"):
         log.error_and_raise(f"Unknown --output-format {output_format!r}; expected legacy or xradio", ValueError)
+    if quack < 0:
+        log.error_and_raise("--quack must be non-negative", ValueError)
     if weight_grid_out and robustness is None:
         log.error_and_raise("--weight-grid-out requires --robustness", ValueError)
     if transfer_model_from is not None:
@@ -557,6 +573,7 @@ def hci(
         scan_names=scan_names,
         freq_min=freq_min,
         freq_max=freq_max,
+        quack=quack,
     )
     phases.lap("Plan")
 
@@ -748,6 +765,7 @@ def hci(
         psf_relative_size=psf_relative_size,
         phase_dir=phase_dir,
         target=target,
+        uv_selection=uv_selection,
         robustness=robustness,
         min_padding=min_padding,
         filter_counts_level=filter_counts_level,
