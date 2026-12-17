@@ -11,12 +11,13 @@ from astropy import units
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 from ducc0.fft import good_size
+from meerkat_beams.cache import SUPPORTED_BANDS
 from meerkat_beams.utils import BeamWizard
 
 from pfb_imaging import pfb_version
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.beam import BEAM_BANDS_HZ, BEAM_PA_TOLERANCE_DEG, beam_on_image_grid, beam_wizard_options
+from pfb_imaging.utils.beam import BEAM_PA_TOLERANCE_DEG, beam_on_image_grid, beam_wizard_options
 from pfb_imaging.utils.fits import hci_fits_header, hci_uv_header
 from pfb_imaging.utils.misc import radec_barycentre
 from pfb_imaging.utils.transients import generate_transient_spectra
@@ -24,7 +25,7 @@ from pfb_imaging.utils.transients import generate_transient_spectra
 log = pfb_logging.get_logger("HCI")
 
 # meerkat-beams band names --beam-model accepts (D25)
-MEERKAT_BEAM_BANDS = tuple(BEAM_BANDS_HZ)
+MEERKAT_BEAM_BANDS = SUPPORTED_BANDS
 
 
 def hci_beam_band(beam_model: str | None) -> str | None:

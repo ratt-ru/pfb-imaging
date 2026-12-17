@@ -1,12 +1,15 @@
 """stokes2im: one image's read and imaging -- zero-weight images, section timing, refusals."""
 
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import arcae
 import katpoint
 import numpy as np
 import pytest
 import xarray as xr
+from arcae.lib.arrow_tables import ms_descriptor
 from numpy.testing import assert_allclose
 from scipy.constants import c as lightspeed
 
@@ -18,9 +21,10 @@ from pfb_imaging.utils.hci_common import padded_axis_size, weight_grid_axes
 from pfb_imaging.utils.misc import parse_sky_coords, to_mjd_time
 from pfb_imaging.utils.msv4 import VisibilityColumns, get_engine, select_vis_nodes
 from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item, weight_grid_factors
-from pfb_imaging.utils.stokes2vis import stokes_vis
+from pfb_imaging.utils.stokes2vis import needed_variables, stokes_vis
 from pfb_imaging.utils.uvw import UVWPlan
 from pfb_imaging.utils.weighting import UVSelection, _compute_counts, box_sum_counts, counts_to_weights
+from tests.test_gains import _write_term
 
 
 def _cfg(**over):
@@ -124,10 +128,6 @@ def test_katpoint_rephasing_centres_a_unit_point_source(node, tmp_path):
 
 
 def test_selected_ms_flag_column_drives_both_readers_and_raw_counts(writable_ms, tmp_path):
-    from arcae.lib.arrow_tables import ms_descriptor
-
-    from pfb_imaging.utils.stokes2vis import needed_variables, stokes_vis
-
     with arcae.table(writable_ms, readonly=False) as tab:
         flags = np.ones_like(tab.getcol("FLAG"), dtype=bool)
         tab.putcol("FLAG", flags)
@@ -328,13 +328,31 @@ def test_subtraction_allows_distinct_models_and_data_arithmetic(node):
         columns.validate(tree.ds, group)
 
 
+def _stokes_scratch(tree: xr.DataTree, store: Path, **options: Any) -> xr.Dataset:
+    """Run imager pass 1 on one test node and open its scratch partition."""
+    _, _, piece = stokes_vis(
+        dc1="VISIBILITY",
+        node_dt=tree,
+        scratch_store=store,
+        msid=0,
+        bandid=0,
+        timeid=0,
+        counts_nx=64,
+        counts_ny=64,
+        counts_cell=1e-8,
+        max_blength=1000,
+        max_freq=1.5e9,
+        freq_nominal=1.4e9,
+        **options,
+    )
+    return xr.open_zarr(store, group=f"band0000_time0000/{piece}", chunks=None, consolidated=False)
+
+
 @pytest.mark.parametrize(
     "axes,sigma",
     [((), False), (("polarization",), True), (("frequency",), False), (("frequency", "polarization"), True)],
 )
 def test_row_or_spectral_uncertainty_reaches_stokes_noise(node, tmp_path, axes, sigma):
-    from pfb_imaging.utils.stokes2vis import stokes_vis
-
     tree, _ = node
     tree = tree.isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 4)).copy()
     data = tree["VISIBILITY"]
@@ -347,24 +365,7 @@ def test_row_or_spectral_uncertainty_reaches_stokes_noise(node, tmp_path, axes, 
     expected = tree["UNC"].broadcast_like(data).values
     expected = expected**-2 if sigma else expected
     assert_allclose(read_item(tree, {}, _cfg(**options)).weight, expected)
-    _, _, piece = stokes_vis(
-        dc1="VISIBILITY",
-        node_dt=tree,
-        scratch_store=tmp_path / "input.scratch",
-        msid=0,
-        bandid=0,
-        timeid=0,
-        counts_nx=64,
-        counts_ny=64,
-        counts_cell=1e-8,
-        max_blength=1000,
-        max_freq=1.5e9,
-        freq_nominal=1.4e9,
-        **options,
-    )
-    with xr.open_zarr(
-        tmp_path / "input.scratch", group=f"band0000_time0000/{piece}", chunks=None, consolidated=False
-    ) as ds:
+    with _stokes_scratch(tree, tmp_path / "input.scratch", **options) as ds:
         sigma2 = (1 / expected[..., 0] + 1 / expected[..., -1]) / 8
         assert_allclose(ds.NOISE_SIGMA.values[0] ** 2, sigma2.reshape(ds.MASK.shape), rtol=1e-7)
     # Equal-size hand and channel axes cannot be silently interchanged.
@@ -377,6 +378,84 @@ def test_row_or_spectral_uncertainty_reaches_stokes_noise(node, tmp_path, axes, 
             images_per_chunk=1,
             visibility_columns=VisibilityColumns("DATA", uncertainty="UNC"),
         )
+
+
+@pytest.mark.parametrize("spectral", [False, True], ids=["broadcast-sigma", "sigma-spectrum"])
+@pytest.mark.parametrize("calibrate", [False, True], ids=["raw", "gains"])
+def test_msv2_sigma_in_both_imagers(writable_ms: str, tmp_path: Path, spectral: bool, calibrate: bool) -> None:
+    """Use raw MSv2 sigmas even when WEIGHT describes an earlier calibration (#458)."""
+    flux = np.array([12.0, 24.0])
+    sigma = np.array([4.0, 8.0] if spectral else [2.0, 2.0])
+    column = "SIGMA_SPECTRUM"
+    with arcae.table(writable_ms, readonly=False) as tab:
+        data = np.zeros_like(tab.getcol("DATA"))
+        data[:, :2, :] = flux[:, None]
+        tab.putcol("DATA", data)
+        tab.putcol("FLAG", np.zeros(data.shape, dtype=bool))
+        tab.putcol("SIGMA", np.full_like(tab.getcol("SIGMA"), 2.0))
+        assert column not in tab.columns()
+        if spectral:
+            tab.addcols({column: ms_descriptor("MAIN", complete=True)[column]}, None)
+            spectrum = np.full(data.shape, 4.0, dtype=np.float32)
+            spectrum[:, :2, :] = sigma[:, None]
+            tab.putcol(column, spectrum)
+
+    with xr.open_datatree(writable_ms, **get_engine(writable_ms)) as dt:
+        tree = dt[select_vis_nodes(dt)[0].path].isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 2))
+        term = None
+        if calibrate:
+            ants = tree["antenna_xds"].antenna_name.values
+            gains = np.full((2, 2, len(ants), 1, 2), 2.0, dtype=np.complex128)
+            flags = np.zeros(gains.shape[:-1], dtype=np.int8)
+            term = _write_term(
+                tmp_path / "g.qc", [({}, tree.time.values, tree.frequency.values, gains, flags)], ants=ants
+            )
+
+        # The two antenna gains multiply. Each hand's sigma is divided by the same factor as its flux.
+        scale = 4 if calibrate else 1
+        cfg = _cfg(dc1="DATA", weight_column=None, sigma_column=column, robustness=None, psf_out=False)
+        inp = read_item(tree, {}, cfg, gain_spec=term)
+        weights = 1 / sigma**2
+        assert_allclose(inp.weight, np.broadcast_to(weights[:, None], inp.weight.shape))
+        image = image_item(inp, cfg, None, 128, 128)
+        assert_allclose(image["cube"][0, 64, 64], np.average(flux, weights=weights) / scale, rtol=1e-6)
+
+        with _stokes_scratch(
+            tree, tmp_path / "sigma.scratch", sigma_column=column, gain_spec=term, wgt_mode="l2"
+        ) as ds:
+            assert_allclose(ds.VIS.values, np.broadcast_to(flux / scale, ds.VIS.shape))
+            # Averaging two independent hands and taking one real component gives sigma / 2.
+            assert_allclose(ds.NOISE_SIGMA.values, np.broadcast_to(sigma / (2 * scale), ds.NOISE_SIGMA.shape))
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, np.nan])
+def test_invalid_sigma_flags_the_sample_in_both_imagers(node, tmp_path, bad):
+    """A zero, negative or NaN sigma flags its sample instead of spoiling the band's weights."""
+    tree, _ = node
+    tree = tree.isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 4)).copy()
+    sample = (0, 1, 2, 0)
+    sigma = np.ones(tree["VISIBILITY"].shape)
+    sigma[sample] = bad
+    tree["UNC"] = xr.DataArray(sigma, dims=tree["VISIBILITY"].dims)
+    tree["FLAG"] = xr.zeros_like(tree["FLAG"])
+    reference = tree.copy()
+    reference["UNC"] = xr.ones_like(tree["UNC"])
+    flags = np.zeros(tree["FLAG"].shape, dtype=bool)
+    flags[sample] = True
+    reference["FLAG"] = xr.DataArray(flags, dims=tree["FLAG"].dims)
+
+    options = dict(sigma_column="UNC", weight_column=None)
+    inp = read_item(tree, {}, _cfg(**options))
+    assert inp.flag[sample] and inp.weight[sample] == 0
+    with (
+        _stokes_scratch(tree, tmp_path / "bad.scratch", **options) as ds,
+        _stokes_scratch(reference, tmp_path / "ref.scratch", **options) as ref,
+    ):
+        for var in ("VIS", "WEIGHT", "WSUM_VALUE"):
+            assert np.isfinite(ds[var].values).all(), var
+        # NOISE_SIGMA is infinite exactly where the reference flags the sample.
+        for var in ("VIS", "WEIGHT", "WSUM_VALUE", "NOISE_SIGMA", "MASK"):
+            assert_allclose(ds[var].values, ref[var].values, err_msg=var)
 
 
 def test_read_item_shapes_and_dtypes(node):
@@ -546,9 +625,7 @@ def test_read_item_gain_flags_follow_antennas(node, monkeypatch):
 @pytest.mark.parametrize("kind,mode", [("scalar", "l2"), ("diagonal", "l2"), ("diagonal", "minvar"), ("full", "l2")])
 def test_calibrated_residual_and_noise_from_a_real_gain_table(node, tmp_path, kind, mode):
     from pfb_imaging.utils.gains import subtract_gained_model
-    from pfb_imaging.utils.stokes2vis import stokes_vis
     from pfb_imaging.utils.weighting import weight_data
-    from tests.test_gains import _write_term
 
     tree, _ = node
     tree = tree.isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 2)).copy()

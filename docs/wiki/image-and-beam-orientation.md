@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-11T15:40:43Z
-last_verified_commit: fd9c4b1
+timestamp: 2026-12-15T18:50:10Z
+last_verified_commit: 972abec
 ---
 
 # Image and beam orientation conventions (hci)
@@ -176,17 +176,17 @@ The `[:, ::-1, :]` flip was *not* the physical feed-plane→sky flip. Only the w
 survives, so that parity question is owned entirely by meerkat-beams (landmanbester/meerkat-beams#8,
 M1 validation) and would have to be re-answered from scratch if raw MdV zarr beams ever came back.
 
-**Interim answer: flip vertically.** pfb depends on meerkat-beams >= 0.4.0rc1, whose
-`BeamWizard.flip_y` (default `True`, landmanbester/meerkat-beams#62) negates
-the beam-frame `m` after the parallactic rotation, as meerkat-beams'
-`docs/beam_orientation_diagram.pdf` says the supplied patterns need. Every pfb beam (imager
-`BEAM`/`BEAM_SMALL`, degrid's Mueller beams, hci's `beam_weight`) goes through the renders
-that take it, and so does hci's point-evaluated injection gain since meerkat-beams `193dddb`
-(§7). The
-evidence is an ESO137-006 MeerKAT+ residual diagnostic: with a fixed model the flipped per-scan beams
-lowered the residual near the brightest sources by up to 14-19% while `flip_x` was neutral.
-It stays a stop-gap until the reference beams are regenerated; the parity is still
-meerkat-beams' to settle (landmanbester/meerkat-beams#9 to landmanbester/meerkat-beams#12).
+**Orientation of measured beams.** MeerKAT beams use the orientation set by
+`BeamWizard.flip_y`. From meerkat-beams 0.4.0rc3 this defaults to `False` because
+the MdV arrays already store ascending `m` (landmanbester/meerkat-beams#9).
+Imager, degrid and hci use that convention for both maps and point gains.
+
+In 0.4.0rc1 and 0.4.0rc2 the default was `True`, negating beam-frame `m`
+after the parallactic rotation (landmanbester/meerkat-beams#62). An earlier
+ESO137-006 MeerKAT+ diagnostic with a fixed model found that this flip reduced
+residuals near the brightest sources by 14–19% while `flip_x` was neutral.
+The imager stores the rendered `BEAM_SMALL` in scratch, so changing the
+convention requires rebuilding those measured beams (design-decisions.md D67).
 
 ## 6. The corrected construction (validated)
 
@@ -269,15 +269,14 @@ one Stokes plane at a fixed sky position on the chunk's own `(row, chan)` grid
 (`get_time_variable_beamgain` returns `(nchan, ntime)`, expanded onto rows) —
 no maps, no reprojection, no transposes. It is taken about the chunk's own
 pointing, passed per call (`pointing_centre=`, landmanbester/meerkat-beams#64).
-The point gain takes meerkat-beams' interim `flip_y` too, so the injection
+The point gain follows the same `flip_y` setting as the map (§5), so the injection
 gain and `beam_weight` see the same pattern. Until meerkat-beams `193dddb`
 `flip_y` reached only the render path (`lm_to_pixel` with an angle), not
 `get_source_coordinates`: on the L cube, 0.4 deg off the pointing, the
 time-mean point gain was 0.7717 against a rotation-averaged 0.7472 at 1300 MHz,
 and centred hci injections came out 0.986-1.036 of the expected flux per
-channel. Both paths now give 0.7472, and the same run gives 1.0015-1.0038
-(D69). The orientation convention itself stays provisional, meerkat-beams'
-to settle.
+channel. With `flip_y=True` on both paths the original check gave 0.7472
+for each and a recovered flux ratio of 1.0015–1.0038 (D69).
 
 Sources: `src/pfb_imaging/utils/hci_common.py` (`beam_for_band`,
 `beam_gain_for_source`, `build_scaffold`), `utils/fits.py` (`hci_fits_header` for the scaffold),

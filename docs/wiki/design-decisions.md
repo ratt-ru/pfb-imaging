@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T18:48:18Z
-last_verified_commit: e3f8314
+timestamp: 2026-12-17T10:49:35Z
+last_verified_commit: c1b06c9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -625,20 +625,22 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 - **Per-window beam selection (#359).** `--beam-model auto` resolves each selected node's
   full spectral window on MeerKAT and MeerKAT+. This precedes frequency cuts because a cut
-  can put a UHF or L observation wholly inside their overlap. Consistent receiver labels
-  in the SPW or frequency-group name can disambiguate it. The measured products are U, L,
-  S0 and S4. Detection also considers the physical S1, S2 and S3 tunings. A narrow
-  unlabelled 2.5 GHz SPW fits S0, S1, S2 and S3 and requires a receiver label or an
-  explicit beam. A full-width S0 or S4 SPW identifies its tuning by frequency alone.
-  Nominal edges take priority. If a channel centre overshoots its nominal edge, its own
-  absolute channel width supplies up to one channel of tolerance. The two edge widths come
-  from MSv4 `CHANNEL_WIDTH` for irregular channels or frequency metadata for regular channels.
-  Ambiguous, contradictory or unsupported metadata raises before imaging or MS
+  can put a UHF or L observation wholly inside their overlap. The passbands (U, L, S0–S4)
+  and the matching rules belong to meerkat-beams: `meerkat_beams.bands.identify_band`
+  (landmanbester/meerkat-beams#75, its D23). An earlier draft kept them here and refused
+  S1–S3 as tunings without a beam; meerkat-beams then published those beams. pfb-imaging
+  only reads what the function needs from the MSv4 node: the window's frequency extent, the
+  receiver labels in the SPW and frequency-group names, and the absolute widths of its two
+  edge channels. Those come from MSv4 `CHANNEL_WIDTH` for irregular channels or frequency
+  metadata for regular ones. Consistent labels disambiguate overlaps. A narrow unlabelled
+  2.5 GHz SPW fits S0, S1, S2 and S3 and requires a receiver label or an explicit beam.
+  A full-width S-band SPW identifies its tuning by frequency alone. Nominal edges take
+  priority; a channel centre that overshoots its edge gets up to its own width of tolerance.
+  Ambiguous, contradictory or non-MeerKAT metadata raises before imaging or MS
   column creation. A mixed-band job builds one recipe per detected band and baseline group.
   The actual frequencies checked are those used on the selected channels (D28, D59).
-  Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py` and the nominal passbands
-  published in [SARAO's MeerKAT instrument table](https://www.sarao.ac.za/wp-content/uploads/2024/04/SARAO_Anniversary_Report20_Resized.pdf#page=43)
-  and [Table A1, "Frequency range of the MeerKAT S sub-bands"](https://academic.oup.com/view-large/500078162).
+  `MEERKAT_BEAM_BANDS` in `utils/hci_common.py` is meerkat-beams' `cache.SUPPORTED_BANDS`.
+  Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py`.
 
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
 
@@ -2185,11 +2187,13 @@ update it (and this page's `last_verified_commit`) in the same session.
     are flagged, with a driver warning. The driver runs the same selection and alignment on
     coordinates only (`gains.check_node_grid`) for every node before Ray starts, so a bad term
     fails in seconds rather than in a worker hours in. Gain flags are honoured.
-  - **Refused before Ray**, as is every planning or column error, all before `--overwrite`
-    deletes an existing cube: originally `--weight-grid-out` (now supported with robustness, #360), `--transfer-model-from`, `--sigma-column`
-    (xarray-ms does not expose SIGMA, `docs/msv4_issues.md` issue 8), `nworkers < 1`, `--natural-grad` without a PSF twice the image size
-    (its Hessian assumes it), rephasing or `--target` without python-casacore, and correlations
-    in a non-canonical order.
+  - **Input noise** (#374, #458). HCI now accepts `--sigma-column SIGMA_SPECTRUM` with
+    or without a gain table. The pinned xarray-ms exposes either a stored spectrum or
+    broadcast row sigmas under that name (see `docs/msv4_issues.md` issue 8).
+  - **Refused before Ray** and before `--overwrite` deletes an existing cube are missing
+    columns, `--transfer-model-from`, `nworkers < 1`, `--weight-grid-out` without robustness,
+    `--natural-grad` without a PSF twice the image size (its Hessian assumes it), rephasing
+    or `--target` without python-casacore, and correlations in a non-canonical order.
   - **Behaviour that differs from `hci`, and will show in the side-by-side runs:**
     - Two partitions mapping to one output image raise.
     - `FLAG_ROW` is ignored: xarray-ms reads it only when `FLAG` is absent, so a row flagged only
@@ -2244,7 +2248,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   `utils/stokes2vis_msv4.py` -> `utils/stokes2vis.py`, and their tests.
 - **Current option contract** of `pfb hci` (all from `hci-msv4`): selection by
   `--field-names`/`--spw-names`/`--scan-names`; `--temp-dir` and `--check-ants` gone;
-  `--sigma-column` and `--transfer-model-from` refused; gain flags honoured;
+  `--sigma-column` supported since #458, `--transfer-model-from` refused, gain flags honoured,
   `FLAG_ROW` not (D60's list of differences is the full one).
 - **Storage order** (#412). The default legacy layout keeps existing consumers' axis names
   and order. `--output-format xradio` writes the breifast-compatible 0.0.2 scaffold directly
@@ -2544,7 +2548,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   every cache (a reuse across versions warns); `SCRATCH_SCHEMA` is bumped when what pass 1
   writes changes. A beam model
   passed as an object (tests) cannot be compared and never matches. Automatic beam selection
-  has a distinct, case-normalised pass-1 key (#359). As with any input edited in place,
+  has a distinct, case-normalised pass-1 key (#359). Explicit measured bands and
+  `auto` also record `BeamWizard.flip_y` as `beam_flip_y` (#449). An older record
+  without that field cannot establish the orientation of its rendered `BEAM_SMALL`.
+  A per-input check preserves existing scratch for `katbeam` and no-beam runs.
+  As with any input edited in place,
   changing the MS receiver metadata requires `--rebuild-scratch`. Under
   `--weight-on-image-grid` (the default, D66) the counts follow the image, so a change of cell
   or field of view rebuilds, while robustness, `--filter-counts-level`, `--npix-super`,

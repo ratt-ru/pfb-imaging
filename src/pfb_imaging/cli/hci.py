@@ -182,8 +182,9 @@ def hci(
     sigma_column: Annotated[
         str | None,
         typer.Option(
-            help="Not supported by hci and refused, since xarray-ms does not expose SIGMA. "
-            "Use --weight-column instead.",
+            help="Initialise natural weights as 1/sigma² from this standard deviation column. "
+            "For MSv2 use SIGMA_SPECTRUM, which falls back to SIGMA across channels. "
+            "This takes precedence over --weight-column.",
             rich_help_panel="Data Selection",
         ),
     ] = None,
@@ -275,7 +276,7 @@ def hci(
         typer.Option(
             help="Primary beam, as a meerkat-beams band name. "
             "Use auto to select the MeerKAT receiver from each full spectral window. "
-            "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache. "
+            "One of U, L or S0 to S4 initialises a BeamWizard from the meerkat-beams band cache. "
             "katbeam is not supported here. "
             "With auto, multi-node clusters need MBEAMS_CACHE_DIR on shared storage.",
             rich_help_panel="Input",

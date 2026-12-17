@@ -512,6 +512,14 @@ def stokes_vis(
     # combine flag and frow
     flag = np.logical_or(flag, frow[:, None, None])
 
+    # Flag weights that are not finite, such as those from a zero or NaN sigma, as read_item does.
+    # Otherwise a single such sample makes the whole band's weights non-finite.
+    bad_weight = ~np.isfinite(weight)
+    if bad_weight.any():
+        flag |= bad_weight
+        weight = np.where(bad_weight, 0, weight)
+    del bad_weight
+
     # we rely on this to check the number of output bands and
     # to ensure we don't end up with fully flagged chunks
     if flag.all():

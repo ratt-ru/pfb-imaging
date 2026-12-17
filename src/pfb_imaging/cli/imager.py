@@ -174,9 +174,9 @@ def imager(
     sigma_column: Annotated[
         str | None,
         typer.Option(
-            help="Column containing standard devations. "
-            "Will be used to initialise natural weights if detected. "
-            "Must be the same across MSs",
+            help="Initialise natural weights as 1/sigma² from this standard deviation column. "
+            "For MSv2 use SIGMA_SPECTRUM, which falls back to SIGMA across channels. "
+            "This takes precedence over --weight-column.",
             rich_help_panel="Data Selection",
         ),
     ] = None,
@@ -265,7 +265,7 @@ def imager(
             help="Beam model to use. "
             "Use auto to select the MeerKAT receiver from each full spectral window. "
             "Either katbeam or a MeerKAT band name. "
-            "One of U, L, S0 or S4 initialises a BeamWizard from the meerkat-beams band cache. "
+            "One of U, L or S0 to S4 initialises a BeamWizard from the meerkat-beams band cache. "
             "Multi-node clusters need MBEAMS_CACHE_DIR on shared storage.",
             rich_help_panel="Input",
         ),
