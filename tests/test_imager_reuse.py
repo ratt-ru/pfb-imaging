@@ -43,6 +43,11 @@ def test_record_diffs_names_each_changed_input_and_the_counts_grid():
     assert "schema" in record_diffs(stale, old)[0]
 
 
+def test_flag_column_changes_invalidate_cached_sample_counts():
+    record = _record({"flag_column": "FLAG"})
+    assert record_diffs(record, {"flag_column": "MY_FLAGS"}) == ["flag_column: 'FLAG' -> 'MY_FLAGS'"]
+
+
 @pytest.mark.parametrize("schema", [2, 5])
 def test_legacy_time_plan_reuse_checks_only_the_scratch(schema, tmp_path):
     store = tmp_path / "legacy.scratch"

@@ -13,14 +13,14 @@ uv run python scripts/msv4_issues/<script>.py tests/data/test_ascii_1h60.0s.MS [
 
 ## Versions
 
-| | pinned in `pyproject.toml` | installed | latest alpha | latest stable |
-|---|---|---|---|---|
-| xarray-ms | `>=0.4.0a12,<0.5.0` | 0.4.0a12 | 0.4.0a12 | 0.5.12 |
-| arcae | `>=0.4.0a14,<0.5.0` | 0.4.0a14 | 0.4.0a14 | 0.5.7 |
+| Package | Pinned for #458 | Latest published write-support release |
+|---|---|---|
+| xarray-ms | [`0724f89`](https://github.com/ratt-ru/xarray-ms/commit/0724f89b7dcf6958306f6f820076ec1930c095d7) | 0.4.0a12 |
+| arcae | 0.4.0a17 | 0.4.0a17 |
 
-The `<0.5.0` ceiling is deliberate and must stay: write support ships only on the
-`0.4.0-alpha` line, which is cut from *later* commits than the 0.5.x line. Version numbers
-do not order by capability here (wiki D14, ratt-ru/xarray-ms#170).
+As of 2026-12-17 the 0.5.x series lacks the MSv2 write APIs used by degrid
+(wiki D14, ratt-ru/xarray-ms#170). Replace the temporary Git pin with a compatible
+write-support release before publishing pfb-imaging.
 
 The floors are load bearing, not just currency: 0.4.0a8 is what lets `sync_msv2` create
 canonical MAIN columns, which is what allowed the `_create_missing_columns` fallback to go.
@@ -37,7 +37,7 @@ xarray-ms 0.4.0a12 / arcae 0.4.0a14 are the floors that carry the fixes for issu
 | 5 | No public way to evict xarray-ms's own table cache | rarg-python-patterns | [ratt-ru/xarray-ms#177](https://github.com/ratt-ru/xarray-ms/issues/177) | **Fixed**: keyed `Multiton.clear_cache` in 0.0.5 (via xarray-ms 0.4.0a12) |
 | 6 | `open_datatree` ignores `cache`, so every load is cached on the tree | xarray-ms | not yet | Worked around by `utils.msv4.load_detached` |
 | 7 | `FLAG_ROW` is ignored when `FLAG` is present | xarray-ms | not yet | Documented, not worked around (`hci`, D60) |
-| 8 | `SIGMA`/`SIGMA_SPECTRUM` are not exposed | xarray-ms | not yet | `hci` refuses `--sigma-column` (D60) |
+| 8 | MSv2 sigma missing | xarray-ms | [ratt-ru/xarray-ms#195](https://github.com/ratt-ru/xarray-ms/pull/195) | **Fixed** in the pinned revision (#458) |
 
 ---
 
@@ -247,21 +247,16 @@ test never saw it. Deliberately documented rather than worked around
 (D60): the fix belongs in xarray-ms's `FLAG` factory, which should OR in `FLAG_ROW` whenever
 both columns exist. The ask upstream is exactly that.
 
-### 8. `SIGMA` and `SIGMA_SPECTRUM` are not exposed — NOT YET FILED
+### 8. MSv2 sigma missing from the MSv4 tree — fixed in the pinned revision
 
-xarray-ms maps the standard MAIN columns it knows (`DATA`, `FLAG`, `WEIGHT_SPECTRUM` /
-`WEIGHT`, `UVW`, ...) and passes through non-standard ones, but its secondary-variable pass
-(`CorrelatedFactory`, `xarray_ms/backend/msv2/factories/correlated.py`) *drops* every other
-standard column except `CORRECTED_DATA`, `CORRECTED_WEIGHT_SPECTRUM`, `MODEL_DATA` and
-`FLOAT_DATA`. `SIGMA` and `SIGMA_SPECTRUM` are standard, so they never reach the tree.
-[`sigma_not_exposed.py`](../scripts/msv4_issues/sigma_not_exposed.py) lists both sides; on
-xarray-ms 0.4.0a12 the test MS has `SIGMA` in MSv2 and no sigma variable in MSv4.
+On xarray-ms 0.4.0a12, [`sigma_not_exposed.py`](../scripts/msv4_issues/sigma_not_exposed.py)
+finds `SIGMA` in the test MS and no sigma variable on the tree. With ratt-ru/xarray-ms#195,
+both imagers can request `--sigma-column SIGMA_SPECTRUM`. The backend prefers the stored spectrum
+and otherwise broadcasts row `SIGMA` over channels. Both sources have the same MSv4 name.
 
-**Why it matters to us.** The dask-ms `pfb hci --sigma-column SIGMA` initialised natural
-weights as `1/σ²`; the MSv4 `pfb hci` cannot, so it refuses the option before any I/O rather than failing in
-the column check (D60). The ask upstream: expose `SIGMA` (and `SIGMA_SPECTRUM`, broadcast like
-`WEIGHT`) as data variables, or add them to the pass-through set. Once it lands, drop the
-refusal in `core/hci.py` and map `SIGMA` through the data group as `WEIGHT` is.
+The temporary revision precedes [ratt-ru/xarray-ms#203](https://github.com/ratt-ru/xarray-ms/pull/203).
+Before moving past it, handle the corrected and model groups in both imagers and check
+`degrid --accumulate`, which reads the existing model by its MSv2 name (#458).
 
 ### 9. Opening a tree probes every secondary column's row shapes (~1 s per MS) — NOT YET FILED
 

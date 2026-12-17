@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-15T15:18:02Z
-last_verified_commit: 71ad0a9
+timestamp: 2026-12-17T10:49:35Z
+last_verified_commit: c1b06c9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2180,11 +2180,13 @@ update it (and this page's `last_verified_commit`) in the same session.
     are flagged, with a driver warning. The driver runs the same selection and alignment on
     coordinates only (`gains.check_node_grid`) for every node before Ray starts, so a bad term
     fails in seconds rather than in a worker hours in. Gain flags are honoured.
-  - **Refused before Ray**, as is every planning or column error, all before `--overwrite`
-    deletes an existing cube: originally `--weight-grid-out` (now supported with robustness, #360), `--transfer-model-from`, `--sigma-column`
-    (xarray-ms does not expose SIGMA, `docs/msv4_issues.md` issue 8), `nworkers < 1`, `--natural-grad` without a PSF twice the image size
-    (its Hessian assumes it), rephasing or `--target` without python-casacore, and correlations
-    in a non-canonical order.
+  - **Input noise** (#374, #458). HCI now accepts `--sigma-column SIGMA_SPECTRUM` with
+    or without a gain table. The pinned xarray-ms exposes either a stored spectrum or
+    broadcast row sigmas under that name (see `docs/msv4_issues.md` issue 8).
+  - **Refused before Ray** and before `--overwrite` deletes an existing cube are missing
+    columns, `--transfer-model-from`, `nworkers < 1`, `--weight-grid-out` without robustness,
+    `--natural-grad` without a PSF twice the image size (its Hessian assumes it), rephasing
+    or `--target` without python-casacore, and correlations in a non-canonical order.
   - **Behaviour that differs from `hci`, and will show in the side-by-side runs:**
     - Two partitions mapping to one output image raise.
     - `FLAG_ROW` is ignored: xarray-ms reads it only when `FLAG` is absent, so a row flagged only
@@ -2239,7 +2241,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   `utils/stokes2vis_msv4.py` -> `utils/stokes2vis.py`, and their tests.
 - **Current option contract** of `pfb hci` (all from `hci-msv4`): selection by
   `--field-names`/`--spw-names`/`--scan-names`; `--temp-dir` and `--check-ants` gone;
-  `--sigma-column` and `--transfer-model-from` refused; gain flags honoured;
+  `--sigma-column` supported since #458, `--transfer-model-from` refused, gain flags honoured,
   `FLAG_ROW` not (D60's list of differences is the full one).
 - **Storage order** (#412). The default legacy layout keeps existing consumers' axis names
   and order. `--output-format xradio` writes the breifast-compatible 0.0.2 scaffold directly
@@ -2249,7 +2251,8 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Optional HCI products.** Both are off by default; most runs need only the residual.
   `--dirty` computes and writes the data before any model subtraction as `dirty` in the same
   pass (#414): `A` of `--data-column A-B` (already loaded for the difference), or the
-  Stokes data before `--model-column` is subtracted (no extra read). With nothing subtracted it
+  observed data before subtracting the gain-corrupted `--model-column`. Both images apply the same
+  Jones correction and read each input column once. With nothing subtracted it
   is the residual itself, with a warning and no extra gridding. A nonfinite `A` makes `A-B`
   nonfinite, so the residual's mask covers it. The two cubes share their sample mask, imaging
   weights, PSF, beam correction and BEAMS table. Only the main
@@ -2519,10 +2522,10 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `SCRATCH_SCHEMA`, the canonical pass-1 inputs (`pass1_inputs`: selection, columns,
   chunking, product, precision, averaging, BDA, `--max-field-of-view`, beam model, baseline
   groups, rephasing, `--target`, weighting mode, `--double-accum`,
-  `--weight-on-image-grid`; names sorted and `--freq-range` parsed, so equivalent spellings
-  match; `--flag-column` is not recorded because the imager never reads it), the MS-derived
-  values set-up needs (`scan_ms`), the counts grid,
-  the bands' channel extents and the beam axis. The next run compares, before any MS is
+  `--weight-on-image-grid`, `--flag-column`, `--model-column` and the resolved gain terms
+  and revisions), the MS-derived geometry from `scan_ms`, the counts grid, the bands'
+  channel extents and the beam axis. Sorting selection names and parsing `--freq-range`
+  make equivalent spellings match. The next run compares, before any MS is
   opened: inputs first, then the counts grid its own image settings imply. A match is
   reused; a mismatch is refused, listing every differing field. No record is a mismatch.
   `--rebuild-scratch` runs pass 1 again and replaces the scratch, whether or not it matches.
@@ -2889,12 +2892,22 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     sample. The MS weights are inverse complex noise powers. With unit gains and independent
     circular noise in XX and YY, each component of Stokes I has variance
     `v = (1/w_xx + 1/w_yy)/8`. The same propagation applies to each sum or difference
-    of two correlations. For an average with the imager's actual weights `a_i`, propagate
+    of two correlations. For DI gain correction, let `c_k` be the complex response of
+    a Stokes component to a unit perturbation of observed correlation `k` after applying
+    the inverse Jones pair. Its real and imaginary components each have variance
+    `0.5 sum_k |c_k|² / w_k`. A missing input weight with a nonzero coefficient gives
+    infinite uncertainty. Flagged or singular antenna solutions flag their baselines.
+    `tests/test_stokes2im.py::test_calibrated_residual_and_noise_from_a_real_gain_table`
+    checks all four Stokes against an independent matrix calculation, including diagonal
+    Jones with minvar weighting. Radiomesh uses the same calibrated Stokes visibility
+    estimator in L2 and minvar. For an average with the imager's actual weights `a_i`,
+    including any inner uv taper, propagate
     `sum(a_i² v_i) / sum(a_i)²` through channel averaging and BDA by averaging the companion
     `a_i v_i` alongside each visibility with the same weights. Neither the chosen Stokes imaging weights nor the Briggs density
     changes. Before tapering, `|r|² / NOISE_SIGMA² ~ χ²₂` for a pure thermal residual.
     New scratches store the standard deviation even for a plain run so they can serve later L2 runs.
-    A schema-2 scratch remains usable for plain imaging and requires rebuilding for L2.
+    Rebuilding a schema-2 scratch supplies the propagated uncertainty for L2. A scratch
+    written before #419 also lacks the flag-selection record and needs a one-time rebuild.
     `g_ν = E[(ν + 2) / (ν + y)]`, `y ~ χ²₂`, is `τ`'s Gaussian mean
     (`l2reweight.gauss_mean_tau`; 1.062 at ν = 5), so `τ` averages 1 over clean data and
     reaches at most `(ν + 2) / (ν g_ν)` (1.32 at ν = 5). Without `--weight-column` or
@@ -2967,25 +2980,13 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   2 the Briggs denominator (`write_group_counts` already forms it) instead of the counts, so
   it needs no copy. Raised in the review of #354.
 
-- **`hci` has no antenna-dependent gain test.** Both end-to-end gain tests give every
-  antenna the same gain, so the phase cancels on each baseline: a swapped ant1/ant2, a
-  mis-ordered Jones antenna axis or a dropped conjugate would all pass. The reader's antenna
-  mapping is unit-tested (`tests/test_gains.py`) and `weight_data` recovers a known sky through random
-  per-antenna gains (`tests/test_weight_data.py`), but nothing checks the two
-  joined through `read_item`. **Follow-up:** at `image_item` level, corrupt an item's data
-  with random per-antenna complex gains (`g_p V g_q^H`), image it with those gains, and
-  compare with imaging the uncorrupted data without gains. Raised in the review of PR #358.
-
-- **`imager` does not apply gains.** The MSv4 rewrite never carried the MSv2
-  `stokes2vis` gain application across: `--gain-table` was validated, globbed and
-  logged into the options block and then dropped, so a calibrated-imaging run
-  produced uncalibrated images with nothing in the log to say so (#333). It is now
-  refused outright at the top of `imager()` -- an explicit `NotImplementedError`
-  before `init_ray` -- which fixes the silence but not the gap. Implementing it
-  means threading gains into `utils/stokes2vis.stokes_vis` the way
-  `utils/stokes2im` does for `hci`. The reader exists and needs neither dask-ms nor
-  python-casacore: `utils/gains.load_node_gains` reads a QuartiCal term with plain
-  xarray/zarr onto a node's `(time, frequency)` grid (D60).
+- **Gain calibration uses independent per-hand thermal weights.** The real-table test in
+  `tests/test_stokes2im.py::test_calibrated_residual_and_noise_from_a_real_gain_table`
+  exercises the reader, Stokes conversion and paired residual/dirty images with complex
+  per-antenna solutions, a reversed antenna axis, and flagged or singular solutions.
+  The image-level gain tests in `tests/test_hci.py` cover time and channel alignment (#358).
+  Explicit covariances between input correlations and direction-dependent gains remain
+  outside the current data model.
 
 - **`HessTreeRay.cg`'s two branches have opposite `x0` aliasing.** The uncoupled branch
   allocates a fresh `out` and leaves `x0` untouched; the coupled branch hands `x0` to

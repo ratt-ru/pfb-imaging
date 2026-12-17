@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-15T15:18:02Z
-last_verified_commit: 71ad0a9
+timestamp: 2026-12-17T11:40:47Z
+last_verified_commit: bd9a552
 ---
 
 # MSv4 DataTree imager pipeline
@@ -147,6 +147,56 @@ scan and pass 1 entirely and goes straight to the counts reduction, replacing th
 `--rebuild-scratch` runs pass 1 again and replaces the scratch, matching or not.
 `--overwrite` governs only the `.dt`, which is refused before anything runs when it exists
 without it.
+
+Both `imager` and `hci` resolve `DATA`, `WEIGHT_SPECTRUM` and `FLAG` against each node's
+selected MSv4 data group. An explicit `--flag-column` selects a spectrum or a row mask
+broadcast over channels and correlations. A row flagged only through the hidden MSv2
+`FLAG_ROW` is still subject to the xarray-ms limitation in `docs/msv4_issues.md` §7.
+The imager records the selected flag column in its scratch. Rebuild a pre-#419 scratch
+once to establish that identity.
+
+Visibility inputs use time, the shared dimension of the two baseline antenna coordinates,
+frequency and polarization, in that order. The calibrated Stokes kernels require
+XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands. Both front ends accept
+weight and sigma columns that omit frequency, polarization, or both. Workers convert
+sigma to inverse variance before broadcasting over any missing axes. A supplied
+`--sigma-column` takes precedence over `--weight-column`. Both front ends flag a sample
+whose weight is not finite, including one from a zero, negative or NaN sigma. An
+infinite sigma gives a zero weight. Without this, one such sample would make the imager
+band's summed weights non-finite
+(`tests/test_stokes2im.py::test_invalid_sigma_flags_the_sample_in_both_imagers`).
+
+For raw MSv2 `DATA` with `--gain-table`, use `--sigma-column SIGMA_SPECTRUM` when
+`WEIGHT_SPECTRUM` already contains corrected weights. The xarray-ms reader exposes the
+stored spectrum or, if absent, row `SIGMA` broadcast over frequency under this same name.
+The resulting per-hand weights describe the observed data before Jones correction.
+`tests/test_stokes2im.py::test_msv2_sigma_in_both_imagers` checks both sources with and
+without calibration (#458).
+
+The pass-1 memory estimate allows for the contiguous weight spectrum used by the kernel.
+The planners check the dimension names and correlation labels before loading visibilities
+or replacing an output. The same checks guard direct worker calls.
+
+With `--gain-table`, each MS takes one direction-independent QuartiCal term. Gain time
+and frequency axes must align with the selected samples or broadcast from a single
+solution. Antennas match by name. A missing antenna, flagged solution, or singular Jones
+matrix flags affected samples before gridding or averaging. A full Jones term requires
+all four correlations and `--wgt-mode l2`. `--model-column` names a model in calibrated
+correlations. Both readers subtract its prediction `J_p M J_qᴴ` from the observed data,
+then correct and convert the residual to Stokes. Legacy `--data-column A±B` computes an
+observed-frame input expression before these operations. An expression can subtract a
+different observed component. Specifying the same subtracted column again as the explicit
+model is an error, including when the two spellings resolve to the same variable in a data
+group. Use the plain observed column with `--model-column` for gain-aware subtraction.
+Both drivers warn when an `A±B` expression meets `--gain-table`. Addition and subtraction
+both combine the observed columns before gain correction. Only subtraction has a model-column counterpart. The imager also warns when `--model-column` meets
+`--transfer-model-from`, whose model pass 2 subtracts again.
+Each driver fingerprints each distinct gain term once per run from its metadata and
+chunk file paths, sizes and timestamps, even when several MSs share a term. The imager keys scratch reuse on it, and both key the process-local gain
+cache on it, so a term rewritten in place is never served stale.
+For a paired HCI dirty image the worker also calibrates the unsubtracted column. When that
+column is the observed input, it supplies both products from one MS read. Both products
+use the final selected samples, including gain flags and per-channel uv cuts.
 
 For an explicit measured band or `--beam-model auto`, the record includes
 `beam_flip_y`, the value of `BeamWizard.flip_y` used to orient `BEAM_SMALL`.

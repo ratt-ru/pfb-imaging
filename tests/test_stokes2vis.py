@@ -284,3 +284,52 @@ def test_scratch_noise_sigma_follows_visibility_average(tmp_path, chan_average, 
                 assert 1 / expected[0, 0] ** 2 > np.finfo(np.float32).max
             assert_allclose(ds.WEIGHT.values[i], wsum, rtol=2e-7)
             assert_allclose(ds.NOISE_SIGMA.values[i], expected, rtol=2e-7)
+
+
+def test_explicit_model_column_subtracts_before_imager_stokes_conversion(ms_name, tmp_path):
+    from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
+
+    with xr.open_datatree(ms_name, **get_engine(ms_name)) as dt:
+        tree = dt[select_vis_nodes(dt)[0].path].isel(time=slice(0, 1), frequency=slice(0, 2)).copy()
+        vis = tree["VISIBILITY"]
+        tree["OBS"] = xr.full_like(vis, 5 + 2j)
+        tree["MODEL"] = xr.full_like(vis, 3 + 1j)
+        tree["FLAG"] = xr.zeros_like(tree["FLAG"])
+        store = tmp_path / "residual.scratch"
+        _, _, piece = stokes_vis(
+            dc1="OBS",
+            model_column="MODEL",
+            node_dt=tree,
+            scratch_store=store,
+            bandid=0,
+            timeid=0,
+            msid=0,
+            product="I",
+            counts_nx=64,
+            counts_ny=64,
+            counts_cell=1e-8,
+            freq_nominal=1.4e9,
+            max_blength=1000,
+            max_freq=1.5e9,
+        )
+    with xr.open_zarr(store, group=f"band0000_time0000/{piece}", consolidated=False, chunks=None) as ds:
+        assert ds.MASK.values.all()
+        np.testing.assert_allclose(ds.VIS.values, 2 + 1j)
+
+
+@pytest.mark.parametrize("poltype, corr", [("linear", ["I", "Q"]), ("circular", ["I", "V"])])
+def test_two_hand_gain_variance_broadcasts_and_ignores_missing_hands_only_at_zero_weight(poltype, corr):
+    from pfb_imaging.utils.stokes2vis import _calibrated_weighted_variance
+
+    # One time/frequency solution, two unequal diagonal gains on each antenna.
+    gains = np.array([[[[[1 + 1j, 2]], [[3, 4j]]]]])
+    gains = np.broadcast_to(gains, (1, 1, 2, 1, 2))
+    hands = np.full((2, 1, 3, 2), [0.25, 0.5])
+    imw = np.ones((2, 3, 2))
+    hands[1, 0, 1, 0] = 0
+    imw[1, 1, 1] = 0
+    actual = _calibrated_weighted_variance(hands, imw, gains, np.array([0]), np.array([1]), corr, poltype)
+    variance = (1 / (0.25 * 2 * 9) + 1 / (0.5 * 4 * 16)) / 8
+    expected = np.full_like(actual, variance)
+    expected[1, 1] = [np.inf, 0]
+    np.testing.assert_allclose(actual, expected)

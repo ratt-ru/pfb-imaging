@@ -220,3 +220,11 @@ def test_pass2_holds_one_counts_plane_whatever_the_correlations():
     counts = pass2_image_bytes(**geom, counts_planes=1)
     weights = pass2_image_bytes(**geom)
     assert weights - counts >= 3 * 8 * COUNTS_CELLS
+
+
+def test_gain_solution_and_flag_workspaces_enter_the_pass1_estimate():
+    from pfb_imaging.utils.memplan import MARGIN, pass1_task_bytes
+
+    base = pass1_task_bytes(5000, 1000, 8, 4, 500)
+    gained = pass1_task_bytes(5000, 1000, 8, 4, 500, gain_cells=132)
+    assert abs((gained - base) - MARGIN * (132 * 4 * 4 * 16 + 3 * 500)) < 1

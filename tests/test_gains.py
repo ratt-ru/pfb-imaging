@@ -287,3 +287,55 @@ def test_a_table_without_array_dimensions_is_refused_clearly(tmp_path):
     zattrs.write_text("{}")
     with pytest.raises(ValueError, match="older"):
         open_term(spec)
+
+
+def test_gain_revision_tracks_changes_to_existing_chunks(tmp_path):
+    from pfb_imaging.utils.gains import gain_revision
+
+    root = tmp_path / "NET"
+    root.mkdir()
+    chunk = root / "0"
+    chunk.write_bytes(b"one")
+    first = gain_revision(str(root))
+    chunk.write_bytes(b"second")
+    assert gain_revision(str(root)) != first
+
+
+@pytest.mark.parametrize("pipeline", ["hci", "imager"])
+@pytest.mark.parametrize("operator", ["+", "-"])
+def test_observed_arithmetic_warnings_preserve_the_sign(pipeline, operator, ms_name, tmp_path, monkeypatch, caplog):
+    from unittest.mock import Mock
+
+    from pfb_imaging.core import hci, imager
+
+    driver = hci if pipeline == "hci" else imager
+    term = tmp_path / "NET"
+    term.mkdir()
+    monkeypatch.setattr(
+        driver, "plan_ms" if pipeline == "hci" else "scan_ms", Mock(side_effect=RuntimeError("planned"))
+    )
+    with pytest.raises(RuntimeError, match="planned"):
+        getattr(driver, pipeline)(
+            [ms_name, ms_name],
+            str(tmp_path / "out"),
+            data_column=f"DATA{operator}MODEL_DATA",
+            gain_table=[term, f"{tmp_path}::NET"],
+        )
+    (note,) = [r.getMessage() for r in caplog.records if "in the observed frame" in r.getMessage()]
+    assert ("--model-column MODEL_DATA" in note) == (operator == "-")
+
+
+def test_gain_term_fingerprints_follow_ms_order_and_share_filesystem_aliases(tmp_path, monkeypatch):
+    from unittest.mock import Mock, call
+
+    from pfb_imaging.utils import gains
+
+    first, second, alias = (tmp_path / name for name in ("G", "B", "linked"))
+    first.mkdir()
+    second.mkdir()
+    alias.symlink_to(first, target_is_directory=True)
+    fingerprint = Mock(side_effect=["first", "second"])
+    monkeypatch.setattr(gains, "gain_revision", fingerprint)
+    _, revisions = gains.resolve_gain_terms([first, second, alias, f"{tmp_path}::G"], 4)
+    assert fingerprint.call_args_list == [call(str(first)), call(str(second))]
+    assert revisions == ["first", "second", "first", "first"]

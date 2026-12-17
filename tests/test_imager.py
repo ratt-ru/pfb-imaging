@@ -910,15 +910,8 @@ def test_imager_effective_freq_uneven_bands(ms_name, tmp_path):
         assert_allclose(dt[name].ds.attrs["freq_out"], (w * f).sum() / w.sum(), rtol=1e-10)
 
 
-def test_gain_table_is_refused_before_ray_init(ms_name, tmp_path, monkeypatch):
-    """--gain-table is refused, not silently ignored (#333).
-
-    The MSv4 imager never carried the MSv2 path's gain application across, so a
-    calibrated-imaging run produced uncalibrated images with nothing in the log
-    to say so. Refusing is the interim contract until the gains are threaded
-    into `stokes_vis`; the monkeypatch pins that it happens before a cluster is
-    stood up, so the failure costs nothing.
-    """
+def test_missing_gain_table_is_refused_before_ray_init(ms_name, tmp_path, monkeypatch):
+    """Quantify a gain-table error before any cluster or scratch exists."""
     import pfb_imaging.core.imager as imager_mod
 
     def _boom(*a, **kw):
@@ -926,7 +919,7 @@ def test_gain_table_is_refused_before_ray_init(ms_name, tmp_path, monkeypatch):
 
     monkeypatch.setattr(imager_mod, "init_ray", _boom)
 
-    with pytest.raises(NotImplementedError, match="--gain-table"):
+    with pytest.raises(FileNotFoundError, match="No gain term"):
         imager_core(
             [Path(ms_name)],
             str(tmp_path / "nope"),
@@ -1806,3 +1799,70 @@ def test_weight_density_picks_what_the_density_sums(ms_name, tmp_path):
         grids[density] = grid
     # the test is vacuous if the weight sums are a copy of the counts
     assert not np.allclose(grids["weights"][0], grids["counts"][0])
+
+
+@pytest.mark.slow
+def test_imager_gain_table_and_model_column_match_a_precalibrated_ms(ms_name, tmp_path):
+    """The driver's gain plumbing, end to end: per-node gain grids, per-task specs and revisions.
+
+    Run A images DATA with --model-column and a QuartiCal term of random diagonal
+    gains. Run B images a copy calibrated by hand, CORRECTED_DATA = DATA / (g_p g_q*) - M,
+    with WEIGHT scaled by |g_p g_q*|^2. The two must agree.
+    """
+    import shutil
+
+    import arcae
+
+    from pfb_imaging.utils.misc import to_unix_time
+    from tests.test_gains import _write_term
+
+    ms_a, ms_b = tmp_path / "A.MS", tmp_path / "B.MS"
+    for ms in (ms_a, ms_b):
+        shutil.copytree(ms_name, ms)
+    with arcae.table(str(ms_a)) as t:
+        a1, a2 = np.asarray(t.getcol("ANTENNA1")), np.asarray(t.getcol("ANTENNA2"))
+        data, weight = np.asarray(t.getcol("DATA")), np.asarray(t.getcol("WEIGHT"))
+        times = np.unique(np.asarray(t.getcol("TIME")))
+    with arcae.table(str(ms_a) + "::SPECTRAL_WINDOW") as t:
+        freqs = np.asarray(t.getcol("CHAN_FREQ"))[0]
+    with arcae.table(str(ms_a) + "::ANTENNA") as t:
+        names = list(t.getcol("NAME"))
+    assert data.shape[-1] == 4
+    rng = np.random.default_rng(5)
+    g = rng.uniform(0.5, 2, (len(names), 2)) * np.exp(1j * rng.uniform(-np.pi, np.pi, (len(names), 2)))
+    model = (0.3 * (rng.normal(size=data.shape) + 1j * rng.normal(size=data.shape))).astype(np.complex64)
+    # (row, corr) gain products for XX XY YX YY
+    gpq = np.stack([g[a1, i] * np.conj(g[a2, j]) for i, j in ((0, 0), (0, 1), (1, 0), (1, 1))], axis=-1)
+    with arcae.table(str(ms_a), readonly=False) as t:
+        t.putcol("MODEL_DATA", model)
+    with arcae.table(str(ms_b), readonly=False) as t:
+        t.putcol("CORRECTED_DATA", (data / gpq[:, None, :] - model).astype(np.complex64))
+        t.putcol("WEIGHT", (weight * np.abs(gpq) ** 2).astype(np.float32))
+    gains = g[None, None, :, None, :].astype(np.complex128)
+    flags = np.zeros(gains.shape[:-1], np.int8)
+    term = _write_term(str(tmp_path / "g.qc"), [({}, to_unix_time(times[:1]), freqs[:1], gains, flags)], ants=names)
+
+    common = dict(
+        product="IQUV",
+        field_of_view=1.0,
+        robustness=0.0,
+        weight_column="WEIGHT",
+        channels_per_image=-1,
+        fits_mfs=False,
+        fits_cubes=False,
+        overwrite=True,
+        keep_ray_alive=True,
+    )
+    imager_core(
+        [ms_a], str(tmp_path / "A"), data_column="DATA", model_column="MODEL_DATA", gain_table=[Path(term)], **common
+    )
+    imager_core([ms_b], str(tmp_path / "B"), data_column="CORRECTED_DATA", **common)
+
+    out_a = xr.open_datatree(str(tmp_path / "A_IQUV.dt"), engine="zarr", chunks=None)
+    out_b = xr.open_datatree(str(tmp_path / "B_IQUV.dt"), engine="zarr", chunks=None)
+    bands = sorted(n for n in out_a.children if n.startswith("band"))
+    assert bands and bands == sorted(n for n in out_b.children if n.startswith("band"))
+    for name in bands:
+        for var in ("DIRTY", "WSUM", "PSF"):
+            a, b = out_a[name].ds[var].values, out_b[name].ds[var].values
+            assert_allclose(a, b, rtol=0, atol=1e-6 * np.abs(b).max())
