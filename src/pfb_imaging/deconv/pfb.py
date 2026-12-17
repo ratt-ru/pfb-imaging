@@ -1,4 +1,4 @@
-"""PFBSolver: the concrete DeconvSolver composing (hess, forward, backward, prox)."""
+"""Preconditioned forward-backward deconvolution and iterative reweighting."""
 
 import inspect
 
@@ -14,12 +14,18 @@ from pfb_imaging.utils import logging as pfb_logging
 log = pfb_logging.get_logger("PFB")
 
 
+# D56: reuse the cube to avoid first-touch page faults on every iteration.
 def reusing_dot(op, like):
-    """``op.dot`` writing into one buffer reused across calls, when ``op`` takes ``out``.
+    """Return a callable that reuses the output of a linear operator.
 
-    For loops that consume each result before the next call (gradient, CG,
-    power method): a fresh cube per call costs first-touch page faults over
-    all of it (D56). Operators without ``out`` fall back to plain ``dot``.
+    Args:
+        op: Operator with a ``dot`` method.
+        like: Array supplying the shape and dtype of the output buffer.
+
+    Returns:
+        A function that writes into the same buffer on each call if
+        ``op.dot`` accepts ``out``, or the original method otherwise.
+        Copy any result that must survive the next call.
     """
     if "out" not in inspect.signature(op.dot).parameters:
         return op.dot
@@ -28,18 +34,17 @@ def reusing_dot(op, like):
 
 
 class ReweightOnConverge:
-    """on_converge callback driving inner l1 reweighting.
+    """Refresh the regulariser's weights when an inner solve converges.
 
-    Fired by an iterative BackwardSolver when ``eps < tol``.  While the
-    regulariser's reweighting is armed and the consecutive-reweight cap is
-    not reached, reweights and returns False (keep iterating); otherwise
-    returns True (stop).  Single implementation of the counter formerly
-    duplicated in sara_fb.py/sara_pd.py.
+    The backward solver calls this with the current model, iteration number
+    and relative change when it reaches tolerance. The callback returns
+    False after a weight update to continue the solve. It returns True to
+    stop when reweighting is inactive or the counter reaches its limit.
 
     Args:
         regulariser: Object with ``reweight_active`` and ``update_weights``.
         maxreweight: Maximum consecutive reweighting steps.
-        verbosity: > 1 logs convergence-event metrics.
+        verbosity: Values above one log each weight update.
     """
 
     def __init__(self, regulariser, maxreweight: int = 20, verbosity: int = 1):
@@ -73,27 +78,34 @@ class ReweightOnConverge:
 class PFBSolver:
     """Preconditioned forward-backward solver from four composable pieces.
 
-    Satisfies the ``DeconvSolver`` Protocol consumed by the outer major-cycle
-    loop.  All wiring between the pieces lives here: the grad closure built
-    from ``hess.dot``, the ``backward_alg.setup`` binding, and the
-    ``ReweightOnConverge`` installation (plain attribute assignment on the
-    concrete solver — the hook is not part of any Protocol).
+    Follow the :class:`~pfb_imaging.deconv.DeconvSolver` major cycle.
+    The solver takes ownership of the input arrays. Read the current
+    ``model`` and ``update`` properties after each step, since an algorithm
+    may overwrite or replace its buffers.
 
     Args:
-        hess: Data-fidelity Hessian satisfying ``LinearOperator``.
+        hess: Hessian approximation satisfying ``LinearOperator``.
         forward_alg: ``ForwardSolver`` for ``update ≈ hess^{-1} residual``.
         backward_alg: ``BackwardSolver`` for the proximal step.
-        prox: ``Regulariser``; may expose the optional reweighting trio.
-        model: Initial model image ``(nband, nx, ny)``; owned by the solver
-            (updated in place, not copied).
-        update: Initial update image ``(nband, nx, ny)``; owned likewise.
+        prox: Coefficient penalty satisfying ``Regulariser``.
+        model: Initial model cube of shape ``(nband, ny, nx)``.
+        update: Initial forward estimate of the same shape. Use zeros
+            for a cold start.
         gamma: PFB step size for ``xtilde = model + gamma * update``.
-        hessnorm: Spectral norm of ``hess`` (power method when None).
+        hessnorm: Spectral norm of ``hess``. If omitted, the solver multiplies
+            a power-method estimate by 1.05.
         l1_reweight_from: Arm reweighting after this many major cycles
             (negative disables).
         maxreweight: Cap for ``ReweightOnConverge``.
-        pm_tol, pm_maxit, pm_verbose, pm_report_freq: power-method controls.
-        verbosity: Logging level.
+        pm_tol: Relative convergence tolerance for the power method.
+        pm_maxit: Maximum number of power iterations.
+        pm_verbose: Logging level for the power method.
+        pm_report_freq: Power iterations between progress reports.
+        verbosity: Logging level for reweighting.
+
+    Raises:
+        TypeError: A supplied operator, algorithm or regulariser lacks a
+            required protocol member.
     """
 
     def __init__(
@@ -166,22 +178,28 @@ class PFBSolver:
     # --- DeconvSolver interface ---
 
     def first(self, residual: np.ndarray) -> None:
-        """Cache the beam-attenuated gradient residual (BRESIDUAL/wsum).
+        """Cache the gradient by reference until the next forward solve.
 
-        The Hessian applies the beam on both sides, so the forward solve's rhs
-        must carry the outer per-partition beam too (legacy sara's
-        ``residual *= beam``; wiki D23). The caller passes the attenuated cube;
-        the apparent residual never enters the solver.
+        Args:
+            residual: Beam-attenuated ``BRESIDUAL`` divided by the total
+                weight sum across bands. With ``--eta-in-grad``, subtract
+                the prior gradient before calling this method.
         """
         self._residual = residual
 
     def forward(self, residual: np.ndarray) -> np.ndarray:
-        """Forward solve: ``update ≈ hess^{-1} residual``.
+        """Solve for the update using the gradient cached by :meth:`first`.
 
-        Consumes the residual stored by :meth:`first` (the per-iteration
-        preprocessing hook of the DeconvSolver contract, e.g. beam
-        application); the ``residual`` argument is part of the Protocol
-        signature and is not read directly.
+        Args:
+            residual: The gradient passed to ``first``. This argument is
+                required by the protocol but the solver reads the cache.
+
+        Returns:
+            The update cube, also used to initialise the next forward solve.
+
+        Raises:
+            RuntimeError: No gradient is cached. Each solve consumes one
+                call to ``first``.
         """
         if self._residual is None:
             raise RuntimeError("residual not set; call first() before forward()")
@@ -229,11 +247,14 @@ class PFBSolver:
         return self._xtilde
 
     def backward(self, lam: float) -> np.ndarray:
-        """Backward (proximal) solve; returns the updated model.
+        """Apply the proximal step to ``model + gamma * update``.
 
-        Also sets ``model_change``, ``||model_new - model_old|| / ||model_new||``,
-        from ``model_old = xtilde - gamma * update`` so that the driver needs no
-        copy of the model to measure it.
+        Args:
+            lam: Regularisation strength for this major cycle.
+
+        Returns:
+            The updated model cube. The solver also records the relative
+            change with respect to the new model in ``model_change``.
         """
         if self._reweight_cb is not None:
             self._reweight_cb.reset()
@@ -251,7 +272,7 @@ class PFBSolver:
 
     @property
     def model(self) -> np.ndarray:
-        """The solver's model cube (updated in place by ``backward``)."""
+        """The current model cube, shared with the solver."""
         return self._model
 
     @property

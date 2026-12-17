@@ -1,10 +1,8 @@
-"""Shared MSv4 access helpers.
+"""Open MSv4 data and select visibility nodes for imaging and degridding.
 
-`get_engine` is lifted verbatim out of `core/imager.py` so both MSv4 front
-ends (`imager`, `degrid`) resolve backend kwargs the same way. The
-selection and angle helpers below are new and used only by `degrid`:
-the imager's own node loop also computes imaging geometry and the rephasing
-barycentre, so sharing it would be a contortion, not a simplification.
+Use :func:`get_engine` with ``xarray.open_datatree``, then :func:`select_vis_nodes`
+to plan reads against the original time and frequency axes. The imager and
+high-cadence imager share the same column checks and sample broadcasting.
 """
 
 import warnings
@@ -48,21 +46,23 @@ def get_engine(
     auto_corrs: bool = False,
     main_ninstances: int | None = None,
 ) -> dict[str, Any]:
-    """Resolve `xr.open_datatree` kwargs for the backend `ms_path` lives on.
+    """Choose how xarray opens a Measurement Set as an MSv4 tree.
 
     Args:
-        ms_path: Path to the MS, zarr store or MeerKAT dataset.
-        partition_columns: MSv2 partition schema override.
-        auto_corrs: Include autocorrelation baselines (MSv2 only).
-        main_ninstances: MSv2 only. Number of casacore table instances on the
-            MAIN table; `None` keeps xarray-ms's default (8). Pass `1` for a tree
-            that will add columns: arcae adds a column on instance 0 but serves
-            reads from whichever instance is least busy, and any other instance
-            then either fails to resync ("another process changed the number of
-            columns") or returns a stale column list (ska-sa/arcae#241).
+        ms_path: Path or URI of a CASA table, Zarr store or MeerKAT dataset.
+        partition_columns: MSv2 partition keys. Defaults to field, data
+            description and scan number.
+        auto_corrs: Include autocorrelations when opening an MSv2 table.
+        main_ninstances: Number of MSv2 MAIN table instances. Use one when
+            adding columns so subsequent reads see the updated schema.
+            By default xarray-ms chooses the number of instances.
 
     Returns:
-        Keyword arguments for `xr.open_datatree`.
+        Keyword arguments for ``xarray.open_datatree``.
+
+    Raises:
+        ValueError: If the backend is unknown.
+        ImportError: If the MeerKAT backend needs an unavailable xarray-kat installation.
     """
     if "file://" in ms_path:
         ms_path = ms_path.replace("file://", "")
@@ -79,6 +79,7 @@ def get_engine(
             "partition_schema": partition_columns or ["FIELD_ID", "DATA_DESC_ID", "SCAN_NUMBER"],
             "auto_corrs": auto_corrs,
         }
+        # A schema change on instance 0 can leave other instances stale (ska-sa/arcae#241).
         if main_ninstances is not None:
             # deferred: xarray-ms internals, only needed for this backend
             from xarray_ms.backend.msv2.entrypoint_utils import (
@@ -115,7 +116,18 @@ def get_engine(
 
 
 def parse_data_column(expression: str) -> tuple[str, str | None, str | None]:
-    """Separate a data column or legacy binary column expression into its operands and sign."""
+    """Split a visibility column expression into operands and an operator.
+
+    Args:
+        expression: One column name or two joined by ``+`` or ``-``. Spaces are ignored.
+
+    Returns:
+        A tuple of the first column, second column and operator. The last
+        two entries are ``None`` for a single column.
+
+    Raises:
+        ValueError: If an operand is empty or the expression has multiple operators.
+    """
     expr = expression.replace(" ", "")
     for sign in ("+", "-"):
         if sign in expr:
@@ -132,13 +144,37 @@ _GROUP_ALIASES = {"DATA": "correlated_data", "WEIGHT_SPECTRUM": "weight", "FLAG"
 
 
 def resolve_ms_column(name: str | None, group: dict) -> str | None:
-    """Resolve an MSv2 option alias against the current node's data group."""
+    """Map a conventional MSv2 column name to its MSv4 data variable.
+
+    Args:
+        name: Column name or ``None``.
+        group: The node's data group with its variable names.
+
+    Returns:
+        The group's correlated data, weight or flag variable for ``DATA``,
+        ``WEIGHT_SPECTRUM`` or ``FLAG``, respectively. Other inputs pass through.
+
+    Raises:
+        KeyError: If the group lacks the requested mapping.
+    """
     key = _GROUP_ALIASES.get(name)
     return group[key] if key is not None else name
 
 
 def imaging_basis(correlations: Iterable[str]) -> str:
-    """Identify the receptor basis in the correlation order used by the Stokes kernels."""
+    """Identify the receptor basis expected by the Stokes kernels.
+
+    Args:
+        correlations: Ordered correlation labels. Use XX, XY, YX, YY for
+            linear feeds or RR, RL, LR, LL for circular feeds. Both also
+            support just the two parallel hands in the same order.
+
+    Returns:
+        The basis name, ``linear`` or ``circular``.
+
+    Raises:
+        ValueError: If the labels or their order are unsupported.
+    """
     corr = tuple(correlations)
     if corr in (("XX", "YY"), ("XX", "XY", "YX", "YY")):
         return "linear"
@@ -148,7 +184,18 @@ def imaging_basis(correlations: Iterable[str]) -> str:
 
 
 def baseline_dimension(ds: xr.Dataset) -> str:
-    """Name of the shared baseline axis of the two MSv4 antenna coordinates."""
+    """Find the shared baseline dimension of a visibility dataset.
+
+    Args:
+        ds: Dataset with both baseline antenna name coordinates.
+
+    Returns:
+        The dimension name shared by the two coordinates.
+
+    Raises:
+        KeyError: If either coordinate is missing.
+        ValueError: If the coordinates do not share a single dimension.
+    """
     dims = ds.variables["baseline_antenna1_name"].dims
     if len(dims) != 1 or ds.variables["baseline_antenna2_name"].dims != dims:
         raise ValueError("Baseline antenna coordinates must share a single dimension")
@@ -157,7 +204,18 @@ def baseline_dimension(ds: xr.Dataset) -> str:
 
 @dataclass(frozen=True)
 class VisibilityColumns:
-    """Input expression and optional correlation-frame columns for one imaging run."""
+    """Describe input visibility columns for one imaging run.
+
+    Attributes:
+        data: Primary visibility column.
+        operand: Second visibility column for arithmetic in the observed frame.
+        operator: ``+`` or ``-`` for a two-column expression.
+        model: Model column to subtract after applying any antenna gains to the model.
+        uncertainty: Weight or standard deviation column.
+
+    Raises:
+        ValueError: If the expression already subtracts the model column.
+    """
 
     data: str
     operand: str | None = None
@@ -177,7 +235,19 @@ class VisibilityColumns:
             )
 
     def validate(self, ds: xr.Dataset, group: dict | None = None) -> None:
-        """Check variable dimension order and the resolved subtraction using metadata alone."""
+        """Check column dimensions and model subtraction without loading visibilities.
+
+        Args:
+            ds: Visibility dataset. Only columns present in the dataset are checked.
+            group: Optional MSv4 data group for resolving MSv2 aliases.
+
+        Raises:
+            KeyError: If an alias or a baseline antenna coordinate is missing.
+            ValueError: If the model would be subtracted twice or a column has
+                incompatible dimensions. Visibilities require time, baseline,
+                frequency and polarization in that order. Uncertainties can
+                omit frequency, polarization or both.
+        """
         names = (self.data, self.operand, self.model)
         if group is not None:
             names = tuple(resolve_ms_column(name, group) for name in names)
@@ -198,11 +268,16 @@ class VisibilityColumns:
 
 
 def sample_weights(column: xr.DataArray, data: xr.DataArray, from_sigma: bool) -> np.ndarray:
-    """Broadcast validated row, correlation or channel weights onto the full visibility grid.
+    """Broadcast weights or convert standard deviations to inverse variances.
 
-    Convert sigmas at their stored resolution before broadcasting to avoid repeated arithmetic.
-    A sigma that is not positive, or is NaN, gives a NaN weight, which both readers flag.
-    An infinite sigma gives a zero weight.
+    Args:
+        column: Uncertainty column with dimensions checked by :meth:`VisibilityColumns.validate`.
+        data: Visibility array defining the output shape and dimension order.
+        from_sigma: Convert standard deviations to weights before broadcasting.
+            Nonpositive or NaN values give NaN weights. Positive infinity gives zero.
+
+    Returns:
+        Weights on the visibility grid. Broadcast views are read-only.
     """
     values = column.values
     if from_sigma:
@@ -214,7 +289,20 @@ def sample_weights(column: xr.DataArray, data: xr.DataArray, from_sigma: bool) -
 
 
 def sample_flags(flags: xr.DataArray, data: xr.DataArray) -> np.ndarray:
-    """Return the selected spectrum or row flags on the visibility grid. Nonzero means flagged."""
+    """Expand row flags or pass through per-correlation channel flags.
+
+    Args:
+        flags: Boolean or integer flags. Nonzero values mark flagged samples.
+        data: Visibility array in time, baseline, frequency, polarization order.
+
+    Returns:
+        Flags with the input flag dtype and the visibility shape. Broadcast
+        row flags are read-only.
+
+    Raises:
+        ValueError: If the dtype is unsupported or the dimensions match
+            neither the visibility grid nor its first two axes.
+    """
     if flags.dtype.kind not in "bui":
         raise ValueError(f"Flag column {flags.name!r} must be boolean or integer, got {flags.dtype}")
     if flags.dims == data.dims:
@@ -225,29 +313,32 @@ def sample_flags(flags: xr.DataArray, data: xr.DataArray) -> np.ndarray:
 
 
 def wrapped_angle_diff(a, b):
-    """Smallest absolute angular separation between two angles, in radians.
-
-    Compare sky coordinates with this, never with a bare ``abs(a - b)``: two
-    RAs either side of zero differ by ~2*pi under subtraction while being the
-    same direction, and a signed difference accepts half of all real
-    mismatches. Correct for declination too, since |dec| <= pi/2 never wraps.
+    """Compute the shortest absolute difference between angles across the wrap at zero.
 
     Args:
-        a: Angle(s) in radians.
-        b: Angle(s) in radians, broadcastable against ``a``.
+        a: Angle or array of angles in radians.
+        b: Angles in radians broadcastable against ``a``.
 
     Returns:
-        Elementwise separation in radians, in [0, pi].
+        Elementwise differences from zero to pi radians. For coordinate pairs
+        this gives separate right ascension and declination differences.
     """
     return np.abs((np.asarray(a) - np.asarray(b) + np.pi) % (2.0 * np.pi) - np.pi)
 
 
 def channel_widths(ds: xr.Dataset) -> xr.DataArray:
-    """Return signed channel widths in Hz, indexed by the node's frequency dimension.
+    """Read signed channel widths from an MSv4 visibility dataset.
 
-    MSv4 stores irregular widths in CHANNEL_WIDTH and regular widths in a coordinate
-    measure. Keep the variable lazy so callers can select channels before reading.
-    Missing or empty metadata are represented by NaN.
+    Args:
+        ds: Dataset with a frequency axis. A ``CHANNEL_WIDTH`` variable
+            takes precedence over the ``channel_width`` frequency attribute.
+
+    Returns:
+        Widths in Hz along the frequency axis. A per-channel variable stays
+        lazy. A scalar width broadcasts to all channels and missing metadata gives NaN.
+
+    Raises:
+        ValueError: If the width dimensions or shape conflict with the frequency axis.
     """
     if "CHANNEL_WIDTH" in ds:
         widths = ds.CHANNEL_WIDTH
@@ -272,29 +363,25 @@ def channel_widths(ds: xr.Dataset) -> xr.DataArray:
 
 @dataclass(frozen=True)
 class SelectedNode:
-    """A visibility node that passed selection, plus what the driver needs.
+    """Locate a selection on the original time and frequency axes of one visibility node.
 
     Attributes:
-        path: DataTree node path, e.g. `/name_partition_000`. Replicas index
-            their own reconstructed tree with this.
-        chan0: Offset of the frequency selection in **full-node** channel
-            indices. Write regions are expressed against the unsliced node, so
-            every frequency slice this node produces is shifted by `chan0`.
-            Derived from matching channel indices, not a label slice, so it is
-            correct for a descending spectral window.
+        path: Node path in the original DataTree.
+        chan0: First selected channel index. Add this offset to frequency
+            slices when writing into the full node.
         nchan: Number of selected channels.
-        chan_width: Smallest finite, positive channel width among the selected channels, in Hz.
-        chan_widths: Signed per-channel widths in selected frequency order, in Hz.
+        chan_width: Smallest finite nonzero absolute width in Hz, or NaN if unavailable.
         ntime: Number of selected timestamps.
-        time0: First selected index when the region is contiguous.
-        time_order: Full-node indices in chronological order for a permuted axis.
-        field_name: The node's single field name.
-        spw_name: The node's spectral window name.
-        scan_name: The node's single scan name.
-        field_radec: `(ra, dec)` of `FIELD_PHASE_CENTER_DIRECTION`, radians.
-        corr_types: The `polarization` coord values, e.g. `("XX", "XY", "YX", "YY")`.
-        freq: The selected channel frequencies in Hz, in node order (so
-            descending for a descending spectral window).
+        field_name: Field name.
+        spw_name: Spectral window name.
+        scan_name: Scan name.
+        field_radec: Phase centre right ascension and declination in radians.
+        corr_types: Correlation labels in the stored polarization order.
+        freq: Selected channel frequencies in Hz, in the original order.
+        time0: First selected time index on a contiguous axis.
+        time_order: Original indices in chronological order for a reordered
+            axis, otherwise ``None``.
+        chan_widths: Signed channel widths in Hz, in selected frequency order.
     """
 
     path: str
@@ -313,7 +400,16 @@ class SelectedNode:
     chan_widths: np.ndarray | None = None
 
     def time_index(self, start: int = 0, stop: int | None = None) -> slice | np.ndarray:
-        """Map a chronological block to its original node rows, using slices on ordered data."""
+        """Map a block of selected timestamps back to the original node.
+
+        Args:
+            start: First position in the selection, counted from zero.
+            stop: Exclusive end position, defaulting to the end of the selection.
+
+        Returns:
+            A slice for contiguous times or an array of original indices for a
+            reordered time axis.
+        """
         if stop is None:
             stop = self.ntime
         if self.time_order is not None:
@@ -333,29 +429,39 @@ def select_vis_nodes(
     quack: int = 0,
     chronological: bool = False,
 ) -> list[SelectedNode]:
-    """Enumerate the visibility nodes of an MSv4 DataTree that pass selection.
+    """Select visibility nodes and channel ranges from an MSv4 tree.
 
-    Iterates `dt.subtree`, not `dt.children`: `sync_msv2` counts correlated
-    nodes over the whole subtree, and the two must agree about which nodes
-    exist or column creation silently drops variables.
+    Nodes retain their original channel order, including descending spectral
+    windows. With time trimming or chronological ordering, use
+    :meth:`SelectedNode.time_index` to recover the original indices.
 
     Args:
-        dt: An opened MSv4 DataTree.
-        data_group: Data group used to resolve the field_and_source subtable.
-        field_names: Field names to keep; `None` keeps all.
-        spw_names: Spectral window names to keep; `None` keeps all.
-        scan_names: Scan names to keep; `None` keeps all.
-        freq_min: Lower frequency bound in Hz, inclusive.
-        freq_max: Upper frequency bound in Hz, inclusive.
-        quack: Number of distinct timestamps to discard at each end of a scan.
-        chronological: Plan time blocks in increasing timestamp order (imaging).
+        dt: Open MSv4 tree with one field and scan per visibility node.
+        data_group: Group identifying the field and source subtable.
+        field_names: Field names to keep. ``None`` keeps all.
+        spw_names: Spectral window names to keep. ``None`` keeps all.
+        scan_names: Scan names to keep. ``None`` keeps all.
+        freq_min: Inclusive lower frequency bound in Hz.
+        freq_max: Inclusive upper frequency bound in Hz.
+        quack: Distinct timestamps to remove from each end of a scan,
+            counted across all its visibility nodes. Empty selections drop out.
+        chronological: Order each node's timestamps from earliest to latest.
+            A positive ``quack`` also enables this ordering.
 
     Returns:
-        One `SelectedNode` per surviving node, in tree order.
+        One :class:`SelectedNode` per surviving node, in tree order.
+
+    Raises:
+        ValueError: If a node spans multiple fields or scans, a frequency
+            selection is discontiguous, channel widths have incompatible
+            dimensions, or ``quack`` is negative. Time ordering also rejects
+            non-finite timestamps and duplicates within a selected node.
+        KeyError: If a required group, coordinate or metadata entry is absent.
     """
     if quack < 0:
         raise ValueError("--quack must be non-negative")
     out: list[SelectedNode] = []
+    # Match sync_msv2 across the entire subtree or column creation can silently miss nodes.
     for node in dt.subtree:
         if node.attrs.get("type") not in VISIBILITY_XDS_TYPES:
             continue
@@ -458,26 +564,16 @@ def select_vis_nodes(
 
 
 def load_detached(ds: xr.Dataset) -> xr.Dataset:
-    """Load ``ds`` into memory without caching the data on the tree it came from.
+    """Load a selected dataset without pinning its lazy arrays in the parent tree.
 
-    A Dataset taken from a tree node (``node.ds``, ``node.ds[names]``) shares
-    its Variables' lazy-array wrappers with that node, and loading caches the
-    data in them: in place for ``.load()``, and inside any ``MemoryCachedArray``
-    in the chain even for a shallow copy. xarray-ms opens every MSv4 partition
-    with xarray's default ``cache=True`` and does not forward the caller's
-    ``cache``, so its variables always carry such a layer (docs/msv4_issues.md
-    6). A load pinned on the tree lives as long as the tree: a Ray task
-    argument until it is collected -- the next gc, after the next task has
-    peaked -- or an open store until it is closed (#339: ~1.7 GiB per pass-1
-    task on real data; every scratch piece in pass 2).
-
-    Indexing a wrapper returns a new one rather than populating it, so a
-    full-slice ``isel`` gives the load private wrappers to fill.
+    Select the variables and region first. A full slice creates fresh array
+    wrappers so loading this selection leaves the tree's cache untouched.
 
     Args:
-        ds: a Dataset taken from an open DataTree node.
+        ds: Dataset selected from an open DataTree node.
 
     Returns:
-        An in-memory Dataset that nothing else references.
+        An in-memory dataset. Arrays already in memory may share storage.
     """
+    # A shallow copy still fills shared MemoryCachedArray wrappers (docs/msv4_issues.md, issue 6).
     return ds.isel({dim: slice(None) for dim in ds.dims}).load()

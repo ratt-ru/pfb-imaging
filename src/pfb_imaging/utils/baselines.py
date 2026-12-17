@@ -364,10 +364,10 @@ def node_baseline_groups(node: xr.DataTree, override) -> tuple[dict[str, np.ndar
         override: Parsed --antenna-groups, or None to classify on dish diameter.
 
     Returns:
-        (`{label: baseline indices}` as `baseline_group_masks` returns, `(nbl,)`
-        bool marking baselines whose antenna1 is MeerKAT+ and antenna2 MeerKAT.)
-        meerkat-beams fixes p = MeerKAT for the cross group, so those rows take
-        the conjugate Mueller block.
+        A mapping from group labels to baseline indices and a Boolean mask
+        marking baselines with MeerKAT+ first and MeerKAT second. Those rows
+        take the conjugate Mueller block because the cross group assumes
+        MeerKAT first.
 
     Raises:
         ValueError: From `classify_antennas` on anything ambiguous.

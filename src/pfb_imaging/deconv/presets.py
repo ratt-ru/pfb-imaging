@@ -1,7 +1,15 @@
-"""Minor-cycle preset factories: assemble PFBSolver from CLI options.
+"""Build a deconvolution solver from the options used by ``pfb deconv``.
 
-Contributors add a deconvolution algorithm by writing a Regulariser and
-registering a factory here ("kclean" will slot in as OneShot + ClarkProx).
+The ``PRESETS`` mapping selects :func:`make_sara` for a wavelet dictionary
+or :func:`make_ista` for image-domain sparsity. Both use conjugate gradients
+for the forward step and normalise the Hessian by the total weight sum
+across bands.
+
+Supply one list of partition dictionaries per band, each dictionary
+containing ``psfhat``, ``beam`` and ``wsum``. Alternatively, pass
+``partitions_per_band=None`` with a pool prepared by ``load_bands`` and
+the per-band weight sums. Both presets take ownership of the model and
+update buffers.
 """
 
 import numpy as np
@@ -122,13 +130,30 @@ def _common_kwargs(model, update, opts):
 
 
 def make_sara(partitions_per_band, geometry, model, update, opts, workers=None, wsums=None):
-    """SARA: l21 over a wavelet dictionary, PD or FB backward.
+    """Build a SARA solver with a wavelet dictionary shared across bands.
 
-    Psi and the Hessian share one ``BandWorkerPool`` (co-located per-band
-    state, one worker process per band); the driver passes its pool so the
-    exact-residual role lands in the same workers, with
-    ``partitions_per_band=None`` + ``wsums`` when the workers loaded their
-    own band data.
+    The dictionary and Hessian share a single pool. The squared frame
+    bound for the L21 regulariser is the number of bases, including the
+    identity when selected.
+
+    Args:
+        partitions_per_band: Partition lists, or None for preloaded bands.
+        geometry: Mapping with ``nx``, ``ny``, ``nx_psf`` and ``ny_psf``.
+            Include ``freq_out`` in Hz for a frequency prior.
+        model: Initial model cube of shape ``(nband, ny, nx)``.
+        update: Initial forward estimate of the same shape.
+        opts: Deconvolution options including ``bases`` (sequence or
+            comma-separated string), ``nlevels`` and ``opt_backend``
+            (``primal-dual`` or ``forward-backward``).
+        workers: Optional shared ``BandWorkerPool`` matching the band count.
+        wsums: Raw weight sum per band, required for preloaded bands.
+
+    Returns:
+        A configured :class:`~pfb_imaging.deconv.pfb.PFBSolver`.
+
+    Raises:
+        ValueError: The pool is missing for preloaded bands, its size
+            differs from the band count, or the backend is unknown.
     """
     if partitions_per_band is None and workers is None:
         raise ValueError("partitions_per_band=None requires a workers pool with loaded bands")
@@ -174,7 +199,29 @@ def make_sara(partitions_per_band, geometry, model, update, opts, workers=None, 
 
 
 def make_ista(partitions_per_band, geometry, model, update, opts, workers=None, wsums=None):
-    """ISTA: image-domain l1, forward-backward without acceleration."""
+    """Build an ISTA solver with an image-domain L1 penalty.
+
+    ISTA always uses forward-backward steps without acceleration or
+    iterative reweighting.
+
+    Args:
+        partitions_per_band: Partition lists, or None for preloaded bands.
+        geometry: Image and PSF dimensions as in :func:`make_sara`, plus
+            ``freq_out`` in Hz for a frequency prior.
+        model: Initial model cube of shape ``(nband, ny, nx)``.
+        update: Initial forward estimate of the same shape.
+        opts: Deconvolution options including the ``fb_`` solver controls
+            and ``positivity``. The ``opt_backend`` option is ignored.
+        workers: Optional shared ``BandWorkerPool`` matching the band count.
+        wsums: Raw weight sum per band, required for preloaded bands.
+
+    Returns:
+        A configured :class:`~pfb_imaging.deconv.pfb.PFBSolver`.
+
+    Raises:
+        ValueError: The pool is missing for preloaded bands or its size
+            differs from the band count.
+    """
     if opts.get("opt_backend") == "primal-dual":
         log.warning("ista always uses forward-backward; opt_backend='primal-dual' is ignored.")
     if opts.get("single_precision_dual", False):

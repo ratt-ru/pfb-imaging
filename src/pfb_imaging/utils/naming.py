@@ -1,11 +1,25 @@
+"""Resolve measurement set and output store URIs and prepare local FITS and log directories."""
+
 import fsspec
 
 
 def set_output_names(
     output_filename: str, product: str, fits_output_folder: str | None = None, log_directory: str | None = None
 ):
-    """
-    Make sure base folders exist and set default naming conventions
+    """Create output directories and append the Stokes product to the output name.
+
+    Args:
+        output_filename: Local path or fsspec URL for the output prefix.
+        product: Stokes selection, appended in uppercase after an underscore.
+        fits_output_folder: Local FITS directory. Defaults to a sibling directory named ``fits`` for local output.
+        log_directory: Local log directory. Defaults to a sibling directory named ``logs`` for local output.
+
+    Returns:
+        The expanded output prefix, local FITS directory, local log directory
+        and product-qualified basename, in that order.
+
+    Raises:
+        ValueError: If a non-file URL is missing either local directory.
     """
     if "://" in output_filename:
         protocol = output_filename.split("://")[0]
@@ -55,40 +69,22 @@ def set_output_names(
 
 
 def uri_and_fs(path):
-    """Filesystem and absolute, protocol-qualified URI for a path or URL.
+    """Resolve a store path to its fsspec filesystem and absolute URI.
 
-    Replaces `daskms.fsspec_store.DaskMSStore` for the store-lifecycle calls
-    (`exists`/`rm`/`makedirs`/`.url`) the pipeline actually makes. DaskMSStore
-    predates the MSv4 migration; for a plain store -- no `path::SUBTABLE`
-    syntax -- its `.url` is exactly `fs.unstrip_protocol(fs._strip_protocol(p))`,
-    verified equal for relative paths, trailing slashes, `PurePath`, explicit
-    `file://` and `s3://`. Dropping it removes a dask-ms (and therefore
-    python-casacore) dependency from paths that only ever needed fsspec.
-
-    Two behavioural differences, both deliberate:
-
-    * DaskMSStore looked `storage_options` up in dask-ms's own config by URL
-      prefix. Nothing in pfb-imaging ever set that, and fsspec's own
-      configuration still applies, so remote credentials are now configured the
-      ordinary fsspec way.
-    * `::` is rejected rather than interpreted. dask-ms reads `path::SUBTABLE`
-      as CASA subtable syntax; fsspec reads `a::b` as a chained URL and would
-      resolve `/data/weird::name.ms` to `/data/weird` -- a different path that
-      exists and is writable. Neither reading is ours (MSv4 subtables are
-      DataTree nodes, not paths), and silently writing to the wrong store is
-      much worse than a refusal. Chained URLs never worked here either: through
-      DaskMSStore, `simplecache::file:///x` resolved to a literal directory of
-      that name under the cwd.
+    Relative paths become absolute. Remote stores use fsspec's configured
+    credentials. Select MSv4 subtables
+    through DataTree nodes. A double colon in a path would make fsspec
+    interpret it as a chained URL and could redirect a write.
 
     Args:
-        path: Path, URL or `PurePath`. Relative paths are made absolute.
+        path: Local path, path-like object or URL. The store need not exist.
 
     Returns:
-        `(fs, uri)`: the `AbstractFileSystem` and the normalised URI. Pass the
-        URI straight back to the filesystem's methods, or to zarr/xarray.
+        ``(fs, uri)``, where ``uri`` includes the protocol and can be passed
+        directly to the filesystem, Zarr or xarray.
 
     Raises:
-        ValueError: If the path contains `::`.
+        ValueError: If the path contains ``::``.
     """
     path = str(path)
     if "::" in path:
@@ -104,12 +100,13 @@ def glob_uris(pattern):
     """Expand a glob pattern to absolute, protocol-qualified URIs.
 
     Args:
-        pattern: Glob pattern, with or without a protocol. A trailing slash is
-            stripped, so `foo.ms/` and `foo.ms` glob alike.
+        pattern: Path or URL pattern. A trailing slash is ignored.
 
     Returns:
-        Matching URIs, empty when nothing matches. Callers report the "no MS
-        at ..." error themselves, because they know what they were looking for.
+        A list of matching URIs, empty if nothing matches.
+
+    Raises:
+        ValueError: If the pattern contains ``::``.
     """
     pattern = str(pattern).rstrip("/")
     fs, _ = uri_and_fs(pattern)
