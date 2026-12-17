@@ -1,3 +1,5 @@
+"""Estimate the spectral norm of a real positive semidefinite Hessian by power iteration."""
+
 from time import time
 
 import numpy as np
@@ -29,6 +31,21 @@ def _nb_vdot_triple(bp, b):
 
 
 def power_method_numba(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_freq=25):
+    """Estimate the dominant eigenpair using a fused Numba reduction.
+
+    Args:
+        aop: Linear operator returning a real array of the input shape.
+            Its output buffer can be reused on successive calls.
+        imsize: Shape of the real image or cube used for a random start.
+        b0: Optional nonzero initial vector. Normalisation leaves this array unchanged.
+        tol: Stop when the relative change in the Rayleigh quotient reaches this tolerance.
+        maxit: Maximum number of operator applications.
+        verbosity: Zero for silence, one for final status, two for progress and timings.
+        report_freq: Positive interval between progress messages.
+
+    Returns:
+        Estimated dominant eigenvalue and the last normalised iterate.
+    """
     if b0 is None:
         b = np.random.randn(*imsize)
         b /= norm(b)
@@ -79,6 +96,22 @@ def power_method_numba(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, r
 
 
 def power_method(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_freq=25):
+    """Estimate the dominant eigenpair using NumPy reductions.
+
+    Args:
+        aop: Linear operator returning a writable array of the input shape.
+            The loop normalises this result in place.
+        imsize: Shape of the real image or cube used for a random start.
+        b0: Optional nonzero initial vector. Normalisation leaves this array unchanged.
+        tol: Stop when the relative change in the Rayleigh quotient reaches this tolerance.
+        maxit: Maximum number of operator applications.
+        verbosity: Zero for silence, one for final status, two for progress and timings.
+        report_freq: Positive interval between progress messages.
+
+    Returns:
+        Estimated dominant eigenvalue and the last normalised iterate.
+        The iterate may alias the operator's output buffer.
+    """
     if b0 is None:
         b = np.random.randn(*imsize)
         b /= norm(b)
@@ -133,6 +166,18 @@ def power_method(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_
 
 
 def power(aop, bp, bnorm, eta):
+    """Perform one power iteration and collect terms for a Rayleigh quotient.
+
+    Args:
+        aop: Callable accepting a normalised iterate and ``eta``.
+        bp: Writable real iterate, divided by its norm in place.
+        bnorm: Nonzero norm of the input iterate.
+        eta: Operator parameter passed through unchanged.
+
+    Returns:
+        The operator result, its squared norm, its inner product with the
+        normalised input, and the squared norm of the normalised input.
+    """
     bp /= bnorm
     b = aop(bp, eta)
     bsumsq = np.sum(b**2)

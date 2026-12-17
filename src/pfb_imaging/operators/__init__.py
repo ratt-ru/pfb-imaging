@@ -1,35 +1,37 @@
+# pfb-imaging
+#
+# author - Landman Bester
+# email  - lbester@ska.ac.za
+# date   - 31/03/2020
+#
+# MIT License
+#
+# Copyright (c) 2020 Rhodes University Centre for Radio Astronomy Techniques & Technologies (RATT)
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""Operators for imaging, deconvolution and wavelet analysis.
+
+The runtime protocols describe the methods and array attributes that
+solvers require. Image operators return results. Wavelet operators fill
+the supplied coefficient or image buffer.
 """
-pfb-imaging
-
-author - Landman Bester
-email  - lbester@ska.ac.za
-date   - 31/03/2020
-
-MIT License
-
-Copyright (c) 2020 Rhodes University Centre for Radio Astronomy Techniques & Technologies (RATT)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-"""
-
-# defines operator protocols
 
 from collections.abc import Iterator
 from typing import Protocol, runtime_checkable
@@ -37,48 +39,76 @@ from typing import Protocol, runtime_checkable
 
 @runtime_checkable
 class Preconditioner(Protocol):
-    """
-    The preconditioner needs to be Hermitian and invertible.
-    Methods:
+    """Hermitian, invertible operator used to condition a linear solve."""
 
-    - dot: applies the preconditioner to a vector
-    - hdot: applies the adjoint of dot (same as dot for Hermitian operators)
-    - idot: applies the inverse of the preconditioner to a vector
-    """
+    def dot(self, x):
+        """Apply the preconditioner.
 
-    def dot(self, x): ...
+        Args:
+            x: Input vector.
 
-    def hdot(self, x): ...
+        Returns:
+            The transformed vector.
+        """
+        ...
 
-    def idot(self, x): ...
+    def hdot(self, x):
+        """Apply the adjoint preconditioner.
+
+        Args:
+            x: Input vector.
+
+        Returns:
+            The same result as :meth:`dot` for a Hermitian preconditioner.
+        """
+        ...
+
+    def idot(self, x):
+        """Apply the inverse preconditioner.
+
+        Args:
+            x: Right-hand side.
+
+        Returns:
+            The solution of the preconditioner system.
+        """
+        ...
 
 
 @runtime_checkable
 class LinearOperator(Protocol):
-    """Hermitian image-space operator (Hessian family). Allocating style.
+    """Hermitian image-space operator that returns its result."""
 
-    Methods:
+    def dot(self, x):
+        """Apply the operator.
 
-    - dot: apply the operator; returns a new array
-    - hdot: apply the adjoint (same as dot for Hermitian operators)
-    """
+        Args:
+            x: Image or cube on the operator's grid.
 
-    def dot(self, x): ...
+        Returns:
+            The transformed image or cube.
+        """
+        ...
 
-    def hdot(self, x): ...
+    def hdot(self, x):
+        """Apply the adjoint.
+
+        Args:
+            x: Image or cube on the operator's grid.
+
+        Returns:
+            The same result as :meth:`dot` for a Hermitian operator.
+        """
+        ...
 
 
 @runtime_checkable
 class PsiOperator(Protocol):
-    """Analysis/synthesis operator pair. In-place style.
+    """Analysis and synthesis transforms with caller-owned outputs.
 
-    Shape attributes are part of the contract; coefficient buffers have
-    shape ``(nband, nbasis, nymax, nxmax)`` and images ``(nband, nx, ny)``.
-
-    Methods:
-
-    - dot: analysis, image to coefficients, fills ``alphao`` in-place
-    - hdot: synthesis, coefficients to image, fills ``xo`` in-place
+    Coefficient buffers have shape ``(nband, nbasis, nymax, nxmax)``.
+    Image buffers have a leading band axis followed by the two spatial
+    axes in the order expected by the implementation.
     """
 
     nband: int
@@ -88,9 +118,23 @@ class PsiOperator(Protocol):
     nx: int
     ny: int
 
-    def dot(self, x, alphao): ...
+    def dot(self, x, alphao):
+        """Analyse each image in the dictionary.
 
-    def hdot(self, alpha, xo): ...
+        Args:
+            x: Input image cube.
+            alphao: Coefficient buffer to fill for all bands and bases.
+        """
+        ...
+
+    def hdot(self, alpha, xo):
+        """Synthesize images from the dictionary coefficients.
+
+        Args:
+            alpha: Coefficient buffer for all bands and bases.
+            xo: Output image cube to fill.
+        """
+        ...
 
 
 CoefficientIndex = tuple[int, slice, slice]

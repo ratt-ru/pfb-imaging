@@ -177,6 +177,7 @@ class PFBSolver:
 
     # --- DeconvSolver interface ---
 
+    # D23 explains why the right-hand side uses BRESIDUAL.
     def first(self, residual: np.ndarray) -> None:
         """Cache the gradient by reference until the next forward solve.
 

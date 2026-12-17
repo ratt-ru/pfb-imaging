@@ -65,7 +65,16 @@ class ForwardBackward:
         self._reg = None
 
     def setup(self, prox, hessnorm: float) -> None:
-        """Bind the regulariser, compute the step size, size buffers."""
+        """Bind the regulariser and size the coefficient buffers.
+
+        Args:
+            prox: Regulariser supplying the dictionary, its squared frame bound
+                and the coefficient proximal operator.
+            hessnorm: Positive spectral norm estimate for the cube Hessian.
+
+        Raises:
+            TypeError: If the regulariser or its dictionary fails the protocol check.
+        """
         require_protocol(prox, Regulariser, "prox")
         require_protocol(prox.psi, PsiOperator, "prox.psi")
         self._reg = prox
@@ -77,7 +86,12 @@ class ForwardBackward:
         self._xout = None  # sized from the first iterate: psi.nx/ny order is per-operator
 
     def set_grad(self, grad) -> None:
-        """Set the gradient of the smooth data-fidelity term."""
+        """Set the gradient for this major cycle.
+
+        Args:
+            grad: Callable mapping an image cube to its smooth-term gradient.
+                The result may be a buffer reused on the next call.
+        """
         self._grad = grad
 
     def reset(self) -> None:
@@ -106,7 +120,20 @@ class ForwardBackward:
         return x
 
     def solve(self, x, lam: float):
-        """Run the forward-backward loop; returns the final iterate."""
+        """Run ISTA or FISTA from a copy of the initial model.
+
+        Args:
+            x: Initial image cube in band, Y, X order. Remains unchanged.
+            lam: Regularisation strength.
+
+        Returns:
+            The final image cube. The loop stops at the iteration limit or when relative
+            primal change falls below the tolerance and the optional convergence
+            callback accepts the result. A zero iterate has relative change one.
+
+        Raises:
+            RuntimeError: If setup or the gradient is missing.
+        """
         if self._reg is None:
             raise RuntimeError("regulariser not bound; call setup() before solve()")
         if self._grad is None:

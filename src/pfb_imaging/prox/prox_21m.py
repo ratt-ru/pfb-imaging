@@ -1,3 +1,9 @@
+"""Shrink packed coefficient planes using the magnitude of the sum across bands.
+
+Each coefficient receives the same factor in every band. The split dual
+update lets each band retain its dual while sharing only a scale array.
+"""
+
 import numpy as np
 from numba import njit, prange
 
@@ -5,21 +11,17 @@ from pfb_imaging.utils.inplace import require_c
 
 
 def prox_21m(v, sigma, weight=1.0, axis=0):
-    """
-    Computes weighted version of
+    """Soft-threshold coefficient groups using the absolute band sum.
 
-    prox_{sigma * || . ||_{21}}(v)
+    Args:
+        v: Real coefficients, typically ``(nband, nbasis, nymax, nxmax)``.
+        sigma: Multiplier for the group thresholds.
+        weight: Scalar or weights broadcastable to the shape with the group axis removed.
+        axis: Axis grouping coefficients, defaulting to the leading band axis.
 
-     Assumed that v has shape (nband, nbasis, nymax, nxmax) where
-
-    nband   - number of imaging bands
-    nbasis  - number of orthogonal bases
-    nxmax   - number of x coefficients for each basis (must be equal)
-    nymax   - number of y coefficients for each basis (must be equal)
-
-    sigma  - scalar setting overall threshold level
-    weight  - (nbasis, nymax, nxmax) setting relative weights per components in the
-              "MFS" cube
+    Returns:
+        A new array shaped like ``v``. Groups whose absolute band sum is
+        at or below the weighted threshold become zero.
     """
     l2_norm = np.sum(v, axis=axis)  # drops axis
     l2_soft = np.maximum(np.abs(l2_norm) - sigma * weight, 0.0) * np.sign(l2_norm)
@@ -31,18 +33,14 @@ def prox_21m(v, sigma, weight=1.0, axis=0):
 
 @njit(nogil=True, cache=True, parallel=True)
 def prox_21m_numba(v, result, lam, sigma=1.0, weight=None):
-    """
-    Computes weighted version of
+    """Shrink the band sums of ``v / sigma`` at thresholds ``lam * weight / sigma``.
 
-    prox_{sigma * || . ||_{21}}(v)
-
-    Assumed that v has shape (nband, nbasis, nymax, nxmax) where
-
-    nband   - number of imaging bands
-    nbasis  - number of orthogonal bases
-    nxmax   - number of x coefficients for each basis (must be equal)
-    nymax   - number of y coefficients for each basis (must be equal)
-
+    Args:
+        v: Real coefficient cube of shape ``(nband, nbasis, nymax, nxmax)``.
+        result: Writable buffer of the same shape for the shrunk coefficients.
+        lam: Regularisation strength.
+        sigma: Positive divisor for coefficients and thresholds.
+        weight: Required array of shape ``(nbasis, nymax, nxmax)``.
     """
     nband, nbasis, nymax, nxmax = v.shape
     # sum over band axis upfront?
@@ -64,6 +62,19 @@ def prox_21m_numba(v, result, lam, sigma=1.0, weight=None):
 
 
 def dual_update(v, x, psih, lam, sigma=1.0, weight=1.0):
+    """Compute a dual update using the absolute band sum.
+
+    Args:
+        v: Previous dual of shape ``(nband, nbasis, nymax, nxmax)``.
+        x: Current image cube.
+        psih: Analysis callable that fills a coefficient buffer as ``psih(x, out)``.
+        lam: Regularisation strength.
+        sigma: Positive dual step size.
+        weight: Scalar or coefficient weights shared across bands.
+
+    Returns:
+        A new dual array of the same shape as ``v``.
+    """
     vp = v.copy()
     vout = np.zeros_like(v)
     psih(x, vout)
@@ -75,17 +86,14 @@ def dual_update(v, x, psih, lam, sigma=1.0, weight=1.0):
 
 @njit(nogil=True, cache=True, parallel=True)
 def dual_update_numba(vp, v, lam, sigma=1.0, weight=None):
-    """
-    Computes dual update
+    """Update the dual using the absolute band sum of ``vp + sigma * v``.
 
-    Assumed that v has shape (nband, nbasis, nymax, nxmax) where
-
-    nband   - number of imaging bands
-    nbasis  - number of orthogonal bases
-    nxmax   - number of x coefficients for each basis (must be equal)
-    nymax   - number of y coefficients for each basis (must be equal)
-
-    v is initialised with psih(xp) and will be updated
+    Args:
+        vp: Previous dual of shape ``(nband, nbasis, nymax, nxmax)``.
+        v: Analysis coefficients of the same shape, overwritten by the new dual.
+        lam: Regularisation strength.
+        sigma: Positive dual step size.
+        weight: Required coefficient weights of shape ``(nbasis, nymax, nxmax)``.
     """
     nband, nbasis, nymax, nxmax = v.shape
     for b in range(nbasis):
@@ -106,15 +114,18 @@ def dual_update_numba(vp, v, lam, sigma=1.0, weight=None):
 
 @njit(nogil=True, cache=True, parallel=True, fastmath=True)
 def dual_update_numba_fast(vp, v, lam, sigma=1.0, weight=None):
-    """
-    Numerically stable + fastmath-safe version of dual_update_numba.
+    """Fuse the dual step and threshold calculation.
 
-    Computes v = vtilde * min(1, lam*w / |sum(vtilde)|) where
-    vtilde = vp + sigma * v. The sigma factors cancel algebraically
-    so we avoid redundant divisions. The threshold/|sum| form avoids
-    the catastrophic cancellation in 1 - softvbij/absvbijsum.
+    Scale each group of ``vp + sigma * v`` by the threshold divided by its
+    absolute band sum when that value exceeds the threshold. Forming
+    the ratio directly avoids cancellation in the soft-threshold calculation.
 
-    v has shape (nband, nbasis, nymax, nxmax), initialised with psih(xp).
+    Args:
+        vp: Previous dual of shape ``(nband, nbasis, nymax, nxmax)``.
+        v: Analysis coefficients of the same shape, overwritten by the new dual.
+        lam: Regularisation strength.
+        sigma: Positive dual step size.
+        weight: Required coefficient weights of shape ``(nbasis, nymax, nxmax)``.
     """
     nband, nbasis, nymax, nxmax = v.shape
     for b in range(nbasis):
@@ -149,12 +160,18 @@ def dual_update_numba_fast(vp, v, lam, sigma=1.0, weight=None):
 
 @njit(nogil=True, cache=True, parallel=True, fastmath=True)
 def l21_dual_scale(vsum, c, lam, sigma, weight):
-    """Band-summed half of the split l21 dual update, in place.
+    """Compute the shrinkage factors shared by all bands.
 
-    On entry ``c`` is ``Psi^T(sum_b x_b)`` and ``vsum`` is ``sum_b v_b``. On
-    exit ``c`` holds the per-coefficient shrink factor
-    ``min(1, lam*w / |vsum + sigma*c|)`` and ``vsum`` the updated band-summed
-    dual. All three arrays are ``(nbasis, n1, n2)``.
+    All arrays have shape ``(nbasis, nymax, nxmax)``. For a combined value
+    ``s = vsum + sigma * c``, the factor is one up to the threshold and
+    ``lam * weight / abs(s)`` above it.
+
+    Args:
+        vsum: Band sum of the previous dual, overwritten with the updated sum.
+        c: Analysis of the band-summed image, overwritten with shrinkage factors.
+        lam: Regularisation strength.
+        sigma: Dual step size.
+        weight: Per-coefficient weights.
     """
     nbasis, n1, n2 = c.shape
     for b in range(nbasis):
@@ -170,7 +187,16 @@ def l21_dual_scale(vsum, c, lam, sigma, weight):
 
 @njit(nogil=True, cache=True, parallel=True, fastmath=True)
 def l21_dual_begin(c, v, sigma):
-    """One band's ``vt = v + sigma * c`` (``c = Psi^T x_b``), into ``c``."""
+    """Form one band's trial dual ``v + sigma * c`` in the analysis buffer.
+
+    Args:
+        c: Writable C-contiguous analysis coefficients in basis, Y, X order.
+        v: Previous dual of the same shape.
+        sigma: Dual step size.
+
+    Raises:
+        ValueError: If the analysis buffer is not C-contiguous.
+    """
     require_c(c)
     c_f = c.ravel()
     v_f = v.ravel()
@@ -180,10 +206,16 @@ def l21_dual_begin(c, v, sigma):
 
 @njit(nogil=True, cache=True, parallel=True, fastmath=True)
 def l21_dual_finish(c, v, scale):
-    """One band's shrink and extrapolation, in place over two buffers.
+    """Shrink and extrapolate one band's dual using two writable buffers.
 
-    ``c`` holds ``vt`` on entry and ``2 * v_new - v`` on exit, and ``v``
-    becomes ``v_new = vt * scale``: no third coefficient buffer per band.
+    Args:
+        c: C-contiguous trial dual from ``l21_dual_begin``, overwritten with
+            twice the new dual minus the old dual.
+        v: C-contiguous previous dual, overwritten with ``c * scale``.
+        scale: Shared shrinkage factors of the same shape as both buffers.
+
+    Raises:
+        ValueError: If either writable buffer is not C-contiguous.
     """
     require_c(c)
     require_c(v)

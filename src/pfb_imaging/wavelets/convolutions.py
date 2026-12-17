@@ -1,9 +1,20 @@
+"""Filter kernels that write individual rows or pairs of wavelet coefficient blocks."""
+
 import numba as nb
 from numba import prange
 
 
 @nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
 def downsampling_convolution(input, output, filter, step):
+    """Convolve a zero-extended row and keep every ``step``-th sample.
+
+    Args:
+        input: One-dimensional signal.
+        output: Buffer for ``(len(input) + len(filter) - 1) // step`` samples
+            starting at convolution index ``step - 1``.
+        filter: Analysis filter taps.
+        step: Positive sample stride, normally two.
+    """
     i = step - 1
     o = 0
     input_size = input.shape[0]
@@ -124,6 +135,13 @@ def downsampling_convolution(input, output, filter, step):
 
 @nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
 def upsampling_convolution_valid_sf(input, filter, output):
+    """Add one synthesis filter's contribution to the reconstructed row.
+
+    Args:
+        input: One row of approximation or detail coefficients.
+        filter: Even-length synthesis filter taps.
+        output: Even-length accumulator. Initialise it before the first addition.
+    """
     input_size = input.shape[0]
     filter_size = filter.shape[0]
     output_size = output.shape[0]
@@ -212,10 +230,12 @@ def upsampling_convolution_valid_sf(input, filter, output):
 
 @nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
 def upsampling_convolution_valid_sf_set(input, filter, output):
-    """Like upsampling_convolution_valid_sf but writes (=) instead of accumulating (+=).
+    """Write the first synthesis contribution before adding the second filter.
 
-    Used as the first filter call in idwt2d_level, eliminating the need to zero
-    the output buffer before the convolution pair.
+    Args:
+        input: One row of approximation or detail coefficients.
+        filter: Even-length synthesis filter taps.
+        output: Even-length reconstruction buffer. Its previous contents are discarded.
     """
     input_size = input.shape[0]
     filter_size = filter.shape[0]
@@ -329,16 +349,14 @@ def upsampling_convolution_valid_sf_set(input, filter, output):
 
 @nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
 def conv_downsample_axis0_polyphase_pair(x, dec_lo, dec_hi, y0, y1):
-    """
-    In-place analysis for a filter pair (lo+hi) in a single prange.
-    Both filters share the same gather indices — only the weights differ.
+    """Filter and decimate each column, writing both outputs in one pass.
 
-    Parameters
-    ----------
-    x       : (n, n_cols)     input array, C-contiguous
-    dec_lo, dec_hi  : (k,)       filter pair — must have same length
-    y0, y1  : (n_out, n_cols) pre-allocated outputs for dec_lo and dec_hi respectively
-              n_out = (n-1)//2 + k//2
+    Args:
+        x: Input array with ``n`` rows.
+        dec_lo: Low-pass analysis filter of even length ``k``.
+        dec_hi: High-pass analysis filter of the same length.
+        y0: Low-pass output with ``(n - 1) // 2 + k // 2`` rows and the same column count.
+        y1: High-pass output of the same shape as ``y0``.
     """
     n = x.shape[0]
     n_cols = x.shape[1]
@@ -475,16 +493,14 @@ def conv_downsample_axis0_polyphase_pair(x, dec_lo, dec_hi, y0, y1):
 
 @nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
 def conv_upsample_axis0_polyphase_pair(x0, x1, rec_lo, rec_hi, y):
-    """
-    In-place synthesis for a filter pair in a single prange.
-    y = upsample(x0, rec_lo) + upsample(x1, rec_hi)
-    Accumulates both contributions into y in one pass.
+    """Reconstruct each column from its low- and high-pass coefficients.
 
-    Parameters
-    ----------
-    x0, x1  : (n, n_cols)      lo and hi subband arrays
-    rec_lo, rec_hi  : (k,)        rec_lo and rec_hi — must have same length
-    y       : (out_size, n_cols)    pre-allocated output, will be overwritten
+    Args:
+        x0: Low-pass coefficient matrix.
+        x1: High-pass coefficients with the same shape.
+        rec_lo: Low-pass synthesis filter.
+        rec_hi: High-pass synthesis filter of the same length.
+        y: Output matrix overwritten with the sum of the two contributions.
     """
     n = x0.shape[0]
     n_cols = x0.shape[1]

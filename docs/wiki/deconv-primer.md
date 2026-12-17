@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-17T16:33:07Z
-last_verified_commit: 7689159
+timestamp: 2026-12-17T16:42:31Z
+last_verified_commit: 5cb5d46
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -77,9 +77,16 @@ issue #287 (D22).
 
 ## The SARA prior and the constants that matter
 
-`R(x) = ‖W Ψᵀ x‖_{2,1}` — the 2-norm runs over the **band** axis (bands couple only
-here), and Ψ is the concatenation of `nbasis` orthonormal bases (`self` + Daubechies,
-`bases` option). Because each basis is orthonormal, `Ψ Ψᵀ = nbasis · I`, so:
+The conventional mixed norm `‖W Ψᵀ x‖_{2,1}` uses a Euclidean norm over bands.
+The SARA preset's `L21` uses **the magnitude of the signed band sum** in
+`prox/prox_21m.py`. The dual update forms `u = v_prev + σ Ψᵀ x` and scales
+each band by the same factor when `|Σ_b u_b| > λw`. Opposite signs can
+cancel. For example, `[1, −1]` has zero band sum and the dual update leaves
+it unchanged. The corresponding primal shrinkage gives zero for that group
+(`tests/test_psi_operator.py`).
+
+Ψ concatenates `nbasis` orthonormal bases (`self` and Daubechies, selected
+by `bases`). Each basis is orthonormal, so `Ψ Ψᵀ = nbasis · I`.
 
 - **`nu = nbasis` — not 1.0.** `nu` is the squared frame bound `‖ΨΨᵀ‖ = ‖Ψ‖²`
   (measured 4.0 for `self,db1,db2,db3`). `PrimalDual`'s step sizes are

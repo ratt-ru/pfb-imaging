@@ -1,3 +1,5 @@
+"""Primal-dual splitting with a warm-started dual and optional image constraints."""
+
 from time import time
 
 import numpy as np
@@ -102,31 +104,39 @@ def primal_dual_numba(
     verbosity=1,
     maxreweight=20,
 ):
-    """Legacy numba-kernel PDHG with inner l1 reweighting (validation oracle).
+    """Run the legacy primal-dual iteration used for numerical comparisons.
 
-    Frozen legacy implementation kept as the test oracle for
-    ``opt.primal_dual.PrimalDual`` + ``prox.l21.L21`` (rdiff < 1e-10 in
-    tests/test_primal_dual.py); see docs/wiki/deconv-primer.md. Do not change
-    its behaviour.
-
-    Naming trap (INVERTED relative to what the names suggest!): here ``psih`` is the
-    SYNTHESIS operator and ``psi`` is the ANALYSIS operator — both in-place
-    two-argument callables (``psi(image, coeffs_out)``,
-    ``psih(coeffs, image_out)``, the ``Psi.dot``/``Psi.hdot`` convention).
-    Read the loop body, not the parameter names.
-
-    ``nu`` is the squared frame bound ||Psi Psi^T|| = nbasis for the SARA
-    concatenation of orthonormal bases, NOT the tight-frame 1.0. It sets the
-    step sizes ``sigma = hessnorm/(2*gamma)/nu`` and
-    ``tau = 0.98/(hessnorm/(2*gamma) + sigma*nu**2)``; an underestimated nu
-    violates the convergence condition (observed as multi-band divergence).
-    ``prox`` is accepted for signature compatibility; the dual update is the fused
-    ``dual_update_numba_fast`` with ``l1weight``. ``reweighter`` (or None)
-    fires on inner convergence, up to ``maxreweight`` consecutive times.
+    This implementation uses ``sigma * nu**2`` in the primal step denominator.
+    The current :class:`PrimalDual` uses ``sigma * nu``.
 
     Warning:
-        Contains ``pdb.set_trace()`` breakpoints on the zero-model and
-        NaN-eps paths — an unattended run hangs if those trigger.
+        A zero model or nonfinite relative change enters the interactive debugger.
+
+    Args:
+        x: Writable C-contiguous image cube in band, Y, X order.
+        v: Writable dual coefficients in band, basis, Y, X order.
+        lam: Regularisation strength.
+        psih: Synthesis callable writing coefficients into an output image.
+        psi: Analysis callable writing an image's coefficients into an output buffer.
+        hessnorm: Spectral norm of the Hessian.
+        prox: Unused compatibility argument. The dual update uses band sums.
+        l1weight: Coefficient weights shared across bands.
+        reweighter: Optional callable returning new weights from the current image at convergence.
+        grad: Gradient of the smooth term at the previous primal iterate.
+        nu: Squared frame bound, equal to the number of concatenated orthonormal bases.
+        sigma: Dual step size, defaulting to ``hessnorm / (2 * gamma * nu)``.
+        mask: Unused compatibility argument.
+        tol: Convergence tolerance on relative primal change.
+        maxit: Maximum iteration count, at least one.
+        positivity: Zero disables clipping, one clips individual pixels and two
+            clears all bands at pixels with a nonpositive value in any band.
+        report_freq: Positive interval between progress messages.
+        gamma: Factor scaling the smooth term's Lipschitz bound.
+        verbosity: Zero suppresses progress, one logs status, two adds timings.
+        maxreweight: Limit on consecutive reweighting steps.
+
+    Returns:
+        The original ``(x, v)`` buffers holding the final primal and dual iterates.
     """
     # initialise
     xp = x.copy()
@@ -298,7 +308,19 @@ class PrimalDual:
         self._held = False
 
     def setup(self, prox, hessnorm: float) -> None:
-        """Bind the regulariser, compute step sizes, allocate the dual."""
+        """Bind the regulariser, set both step sizes and zero the dual.
+
+        The primal step is ``0.98 / (hessnorm / (2 * gamma) + sigma * prox.nu)``.
+        Use the number of bases for ``prox.nu`` with concatenated orthonormal bases.
+
+        Args:
+            prox: Regulariser supplying the dictionary, its squared frame bound
+                and the coefficient proximal operator.
+            hessnorm: Positive spectral norm estimate for the cube Hessian.
+
+        Raises:
+            TypeError: If the regulariser or its dictionary fails the protocol check.
+        """
         require_protocol(prox, Regulariser, "prox")
         require_protocol(prox.psi, PsiOperator, "prox.psi")
         self._reg = prox
@@ -325,7 +347,12 @@ class PrimalDual:
             self._v = np.zeros((psi.nband, psi.nbasis, psi.nymax, psi.nxmax))
 
     def set_grad(self, grad) -> None:
-        """Set the gradient of the smooth data-fidelity term."""
+        """Set the gradient for this major cycle.
+
+        Args:
+            grad: Callable mapping an image cube to its smooth-term gradient.
+                The result may be a buffer reused on the next call.
+        """
         self._grad = grad
 
     def reset(self) -> None:
@@ -347,7 +374,22 @@ class PrimalDual:
             np.subtract(vtilde, self.sigma * v, out=v)
 
     def solve(self, x, lam: float):
-        """Run the primal-dual loop; returns the final primal iterate."""
+        """Update the image in place and retain the dual for the next solve.
+
+        Args:
+            x: Writable C-contiguous image cube in band, Y, X order.
+            lam: Regularisation strength.
+
+        Returns:
+            The input buffer containing the final primal iterate.
+            The loop stops at the iteration limit or when relative
+            primal change falls below the tolerance and the optional convergence
+            callback accepts the result. A zero iterate has relative change one.
+
+        Raises:
+            RuntimeError: If setup or the gradient is missing.
+            ValueError: If the destination array is not C-contiguous.
+        """
         if self._reg is None:
             raise RuntimeError("regulariser not bound; call setup() before solve()")
         if self._grad is None:

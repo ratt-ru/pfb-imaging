@@ -1,3 +1,12 @@
+"""Wavelet and identity dictionaries for image cubes.
+
+Use ``dot`` for analysis and ``hdot`` for synthesis. Both write to
+caller-owned buffers. For the cube operators allocate coefficients
+with shape ``(nband, nbasis, nymax, nxmax)`` using the dimensions on the
+operator. Synthesis adds the basis images without normalisation, so
+reconstructing a complete analysis yields ``nbasis`` times the input.
+"""
+
 from __future__ import annotations
 
 import concurrent.futures as cf
@@ -172,6 +181,20 @@ def _coefficient_groups(band: PsiBand | PsiBandNocopyt, *, transposed: bool = Fa
 
 
 def psi_band_maker(nxi, nyi, bases, nlevel):
+    """Build a single-band dictionary with coefficients in transposed axis order.
+
+    Args:
+        nxi: First image dimension.
+        nyi: Second image dimension.
+        bases: Ordered basis names, including ``self`` for the identity if desired.
+        nlevel: Number of levels per wavelet basis.
+
+    Returns:
+        A ``PsiBand`` with reusable scratch buffers.
+
+    Raises:
+        ValueError: A requested level exceeds the maximum for the image and wavelet.
+    """
     bk = _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel)
 
     cbuff = np.zeros((bk["nxmax"], bk["nymax"]))
@@ -245,6 +268,11 @@ spec["ny"] = numba.int64
 
 @jitclass(spec)
 class PsiBand(object):
+    """Single-band dictionary with coefficients in transposed axis order.
+
+    Use :func:`psi_band_maker` to allocate the filters and scratch buffers.
+    """
+
     def __init__(
         self,
         cbuff,
@@ -300,11 +328,14 @@ class PsiBand(object):
         self.ny = ny
 
     def dot(self, x, alphao):
-        """
-        signal to coeffs
+        """Analyse an image and clear unused coefficient slots.
 
-        x       - (nx, ny) input signal
-        alphao  - (nbasis, nymax, nxmax) per basis output coeffs
+        Args:
+            x: Input plane of shape ``(nx, ny)``.
+            alphao: Writable coefficient array of shape ``(nbasis, nymax, nxmax)``.
+
+        Returns:
+            The populated ``alphao`` array.
         """
 
         alphao[...] = 0.0
@@ -335,11 +366,14 @@ class PsiBand(object):
         return alphao
 
     def hdot(self, alpha, xo):
-        """
-        coeffs to signal
+        """Sum the basis reconstructions while preserving the input coefficients.
 
-        alpha   - (nbasis, nymax, nxmax) per basis output coeffs
-        xo      - (nx, ny) output signal
+        Args:
+            alpha: Packed coefficients of shape ``(nbasis, nymax, nxmax)``.
+            xo: Image buffer of shape ``(nx, ny)`` to overwrite.
+
+        Returns:
+            The reconstructed image in ``xo``.
         """
         xo[...] = 0.0  # accumulated
         for i in range(self.nbasis):
@@ -380,11 +414,9 @@ class PsiBand(object):
 def compile_band_dictionary():
     """Compile ``PsiBandNocopyt``'s constructor and methods on a small band.
 
-    A jitclass is never cached, so its first use compiles it, and numba's type
-    inference keeps the caller frames of that compile -- and every array they
-    hold -- alive for the life of the process. Calling this where the stack
-    holds no large arrays (the top of ``core.deconv.deconv``) means the later
-    first use compiles nothing (D58).
+    Call this before allocating large image cubes. Numba may retain the
+    caller frames of the first compilation, including any arrays they
+    reference, for the lifetime of the process.
     """
     band = psi_band_maker_nocopyt(64, 64, ("self", "db1"), 1)
     alpha = np.zeros((band.nbasis, band.nxmax, band.nymax))
@@ -395,10 +427,21 @@ def compile_band_dictionary():
 
 
 def psi_band_maker_nocopyt(nxi, nyi, bases, nlevel, synthesis_scratch=True):
-    """One band's ``PsiBandNocopyt``.
+    """Build a single-band dictionary with coefficients in image axis order.
 
-    ``synthesis_scratch=False`` skips the coefficient-sized working copy that
-    ``hdot`` needs, for callers that only synthesise with ``hdot_inplace``.
+    Args:
+        nxi: First image dimension.
+        nyi: Second image dimension.
+        bases: Ordered basis names, including ``self`` for the identity if desired.
+        nlevel: Number of levels per wavelet basis.
+        synthesis_scratch: Allocate the coefficient copy used by ``hdot``.
+            Disable for analysis alone or synthesis with ``hdot_inplace``.
+
+    Returns:
+        A ``PsiBandNocopyt`` with reusable scratch buffers.
+
+    Raises:
+        ValueError: A requested level exceeds the maximum for the image and wavelet.
     """
     bk = _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel)
 
@@ -464,6 +507,11 @@ spec_nocopyt["ny"] = numba.int64
 
 @jitclass(spec_nocopyt)
 class PsiBandNocopyt(object):
+    """Single-band dictionary with coefficients in image axis order.
+
+    Use :func:`psi_band_maker_nocopyt` to allocate the filters and scratch buffers.
+    """
+
     def __init__(
         self,
         cbuff,
@@ -515,11 +563,14 @@ class PsiBandNocopyt(object):
         self.ny = ny
 
     def dot(self, x, alphao):
-        """
-        signal to coeffs
+        """Analyse an image and clear unused coefficient slots.
 
-        x       - (nx, ny) input signal
-        alphao  - (nbasis, nxmax, nymax) per basis output coeffs (x-first layout)
+        Args:
+            x: Input plane of shape ``(nx, ny)``.
+            alphao: Writable coefficient array of shape ``(nbasis, nxmax, nymax)``.
+
+        Returns:
+            The populated ``alphao`` array.
         """
         alphao[...] = 0.0
 
@@ -547,11 +598,17 @@ class PsiBandNocopyt(object):
         return alphao
 
     def hdot(self, alpha, xo):
-        """
-        coeffs to signal
+        """Sum the basis reconstructions while preserving the input coefficients.
 
-        alpha   - (nbasis, nxmax, nymax) per basis coeffs (x-first layout)
-        xo      - (nx, ny) output signal
+        Args:
+            alpha: Packed coefficients of shape ``(nbasis, nxmax, nymax)``.
+            xo: Image buffer of shape ``(nx, ny)`` to overwrite.
+
+        Returns:
+            The reconstructed image in ``xo``.
+
+        Raises:
+            ValueError: The dictionary was built without synthesis scratch.
         """
         if self.alpha.shape[0] < self.nxmax:
             raise ValueError("made without synthesis scratch: use hdot_inplace")
@@ -586,7 +643,16 @@ class PsiBandNocopyt(object):
         return xo
 
     def hdot_inplace(self, alpha, xo):
-        """``hdot`` that consumes ``alpha`` (overwritten), needing no working copy."""
+        """Sum the basis reconstructions using the coefficients as scratch.
+
+        Args:
+            alpha: Writable coefficients of shape ``(nbasis, nxmax, nymax)``.
+                Synthesis may overwrite the approximation blocks.
+            xo: Image buffer of shape ``(nx, ny)`` to overwrite.
+
+        Returns:
+            The reconstructed image in ``xo``.
+        """
         xo[...] = 0.0
         for i in range(self.nbasis):
             if self.is_self[i]:
@@ -632,6 +698,17 @@ def _psi_hdot_band(alpha, xo, psib):
 
 
 class Psi(object):
+    """Threaded wavelet dictionary with transposed coefficient axes.
+
+    Args:
+        nband: Number of image bands.
+        nx: First dimension of each image plane.
+        ny: Second dimension of each image plane.
+        bases: Ordered basis names, optionally including ``self`` for the identity.
+        nlevel: Number of wavelet levels.
+        nthreads: Requested Numba thread count, capped by ``NUMBA_NUM_THREADS``.
+    """
+
     def __init__(self, nband, nx, ny, bases, nlevel, nthreads):
         self.psib = []
         for b in range(nband):
@@ -657,12 +734,20 @@ class Psi(object):
             self._executor = None
 
     def coefficient_groups(self) -> CoefficientGroups:
-        """Packed slices for coefficient rms estimation."""
+        """Locate coefficient groups for rms estimation, excluding padding.
+
+        Returns:
+            An iterator of ``(index, label)`` pairs. Each index selects one
+            group from a single band's packed coefficients.
+        """
         return _coefficient_groups(self.psib[0], transposed=True)
 
     def dot(self, x, alphao):
-        """
-        image to coeffs
+        """Analyse each band into the supplied coefficient buffer.
+
+        Args:
+            x: Input image cube of shape ``(nband, nx, ny)``.
+            alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
         """
         if self._executor is None:
             # nband=1: call directly, no pool overhead
@@ -678,8 +763,11 @@ class Psi(object):
             f.result()
 
     def hdot(self, alpha, xo):
-        """
-        coeffs to image
+        """Sum the basis reconstructions separately for each band.
+
+        Args:
+            alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
+            xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
         """
         if self._executor is None:
             self.psib[0].hdot(alpha[0], xo[0])
@@ -695,6 +783,17 @@ class Psi(object):
 
 
 class PsiNocopyt(object):
+    """Threaded wavelet dictionary preserving the image axis order.
+
+    Args:
+        nband: Number of image bands.
+        nx: First dimension of each image plane.
+        ny: Second dimension of each image plane.
+        bases: Ordered basis names, optionally including ``self`` for the identity.
+        nlevel: Number of wavelet levels.
+        nthreads: Requested Numba thread count, capped by ``NUMBA_NUM_THREADS``.
+    """
+
     def __init__(self, nband, nx, ny, bases, nlevel, nthreads):
         self.psib = []
         for b in range(nband):
@@ -720,12 +819,20 @@ class PsiNocopyt(object):
             self._executor = None
 
     def coefficient_groups(self) -> CoefficientGroups:
-        """Packed slices for coefficient rms estimation."""
+        """Locate coefficient groups for rms estimation, excluding padding.
+
+        Returns:
+            An iterator of ``(index, label)`` pairs. Each index selects one
+            group from a single band's packed coefficients.
+        """
         return _coefficient_groups(self.psib[0])
 
     def dot(self, x, alphao):
-        """
-        image to coeffs
+        """Analyse each band into the supplied coefficient buffer.
+
+        Args:
+            x: Input image cube of shape ``(nband, nx, ny)``.
+            alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
         """
         if self._executor is None:
             self.psib[0].dot(x[0], alphao[0])
@@ -740,8 +847,11 @@ class PsiNocopyt(object):
             f.result()
 
     def hdot(self, alpha, xo):
-        """
-        coeffs to image
+        """Sum the basis reconstructions separately for each band.
+
+        Args:
+            alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
+            xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
         """
         if self._executor is None:
             self.psib[0].hdot(alpha[0], xo[0])
@@ -762,16 +872,23 @@ class PsiNocopyt(object):
 
 
 class PsiNocopytRay:
-    """Ray-parallelized Psi operator over per-band band workers.
+    """Distribute analysis and synthesis over a band worker pool.
 
-    Satisfies the ``PsiOperator`` Protocol on ``(nband, ...)`` cubes. A thin
-    facade over a ``BandWorkerPool``: each worker holds a PsiBandNocopyt
-    jitclass created in-process (avoids pickling) with pre-allocated output
-    buffers. Pass ``workers`` to co-locate with the other per-band roles
-    (Hessian, exact residual) in the same worker processes; without it a
-    private pool is created.
+    The pool runs a single band in process. With multiple bands, the driver
+    can analyse the band sum locally while each actor updates its own dual.
 
-    For nband=1 the pool runs in-process (no Ray overhead).
+    Args:
+        nband: Number of image bands.
+        nx: Number of columns.
+        ny: Number of rows.
+        bases: Ordered basis names, optionally including ``self`` for the identity.
+        nlevel: Number of wavelet levels.
+        nthreads: Thread budget when creating a new pool.
+        workers: Existing ``BandWorkerPool`` to share with other operators.
+        dual_dtype: Storage dtype for each persistent dual. Updates use float64.
+
+    Raises:
+        ValueError: The shared pool has a different number of bands.
     """
 
     def __init__(self, nband, nx, ny, bases, nlevel, nthreads, workers=None, dual_dtype=np.float64):
@@ -800,19 +917,30 @@ class PsiNocopytRay:
         self.dual_dtype = np.dtype(dual_dtype)
 
     def coefficient_groups(self) -> CoefficientGroups:
-        """Packed slices for coefficient rms estimation."""
+        """Locate coefficient groups for rms estimation, excluding padding.
+
+        Returns:
+            An iterator of ``(index, label)`` pairs. Each index selects one
+            group from a single band's packed coefficients.
+        """
         self._init_sum()
         return _coefficient_groups(self._psib_sum)
 
     def dot(self, x, alphao):
-        """
-        image to coeffs
+        """Analyse each band into the supplied coefficient buffer.
+
+        Args:
+            x: Input image cube of shape ``(nband, ny, nx)``.
+            alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
         """
         self._pool.psi_dot(x, alphao)
 
     def hdot(self, alpha, xo):
-        """
-        coeffs to image
+        """Sum the basis reconstructions separately for each band.
+
+        Args:
+            alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
+            xo: Image cube of shape ``(nband, ny, nx)`` to overwrite.
         """
         self._pool.psi_hdot(alpha, xo)
 
@@ -830,10 +958,14 @@ class PsiNocopytRay:
             self._psib_sum.dot(np.zeros((self.ny, self.nx)), self._csum)  # JIT warm-up
 
     def dot_sum(self, x):
-        """``sum_b Psi^T x_b`` as one analysis of ``sum_b x_b`` (linearity).
+        """Analyse the sum of the image bands in one transform.
 
-        Returns a driver buffer that the next ``dot_sum`` or ``dual_begin``
-        overwrites.
+        Args:
+            x: Image cube of shape ``(nband, ny, nx)``.
+
+        Returns:
+            Driver scratch of shape ``(nbasis, nymax, nxmax)``. Copy the result
+            before the next ``dot_sum`` or multiband ``dual_begin`` call.
         """
         self._init_sum()
         self._psib_sum.dot(np.sum(x, axis=0, out=self._xsum), self._csum)
@@ -846,16 +978,25 @@ class PsiNocopytRay:
             self._init_sum()
 
     def dual_sum(self, out):
-        """``out = sum_b v_b``, the band sum of the worker-held duals."""
+        """Sum the persistent duals across bands after ``init_dual``.
+
+        Args:
+            out: Array of shape ``(nbasis, nymax, nxmax)`` to overwrite.
+        """
         self._pool.dual_sum(out)
 
     def dual_begin(self, x, sigma):
-        """Start the dual update ``vt_b = v_b + sigma Psi^T x_b`` in every worker.
+        """Start the per-band update ``v + sigma * Psi^T x`` after ``init_dual``.
 
-        Returns ``Psi^T(sum_b x_b)``, computed on the driver while the workers
-        run (the band coupling of the l21 dual needs only that and the
-        band-summed dual; see ``prox_21m.l21_dual_scale``). The caller turns it
-        into the shrink factor in place and passes it to ``dual_finish``.
+        Call ``dual_finish`` before reusing the band's coefficient buffers.
+
+        Args:
+            x: Current image cube of shape ``(nband, ny, nx)``.
+            sigma: Dual step size.
+
+        Returns:
+            Analysis of the band-summed image. The caller can replace these
+            coefficients with the shrink factors for ``dual_finish``.
         """
         pending = self._pool.dual_begin(x, sigma)
         if self._pool.actors is None:
@@ -867,17 +1008,23 @@ class PsiNocopytRay:
         return self._csum
 
     def dual_finish(self, scale, xo):
-        """Shrink every band's dual by ``scale`` and synthesise ``xo[b] = Psi(2 v_new_b - v_b)``."""
+        """Shrink the pending update and synthesise ``Psi(2 * v_new - v)``.
+
+        Args:
+            scale: Shrink factors of shape ``(nbasis, nymax, nxmax)`` shared across bands.
+            xo: Output image cube of shape ``(nband, ny, nx)``.
+        """
         pending, self._pending = self._pending, None
         self._pool.dual_finish(pending, scale, xo)
 
 
 class IdentityPsi:
-    """Trivial PsiOperator for image-domain regularisers (l1/ISTA, positivity).
+    """Identity dictionary for image-domain regularisation.
 
-    Coefficient buffers have shape ``(nband, 1, nx, ny)``: the trailing
-    ``(nymax, nxmax)`` axes hold ``(nx, ny)`` directly (names follow the
-    existing buffer convention).
+    Args:
+        nband: Number of image bands.
+        nx: First dimension of each image plane.
+        ny: Second dimension of each image plane.
     """
 
     def __init__(self, nband, nx, ny):
@@ -893,7 +1040,19 @@ class IdentityPsi:
         yield (0, slice(None), slice(None)), "image"
 
     def dot(self, x, alphao):
+        """Copy each band into its sole coefficient plane.
+
+        Args:
+            x: Input image cube of shape ``(nband, nx, ny)``.
+            alphao: Output array of shape ``(nband, 1, nx, ny)``.
+        """
         alphao[:, 0, :, :] = x
 
     def hdot(self, alpha, xo):
+        """Copy each coefficient plane back into its image band.
+
+        Args:
+            alpha: Input coefficients of shape ``(nband, 1, nx, ny)``.
+            xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
+        """
         xo[...] = alpha[:, 0, :, :]
