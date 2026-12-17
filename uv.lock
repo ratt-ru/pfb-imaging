@@ -3192,14 +3192,14 @@ wheels = [
 
 [[package]]
 name = "meerkat-beams"
-version = "0.4.0rc2"
+version = "0.4.0rc3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "hip-cargo" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/dc/844e9ce5e043dccbab8b3a5ada1ffbff1c020d187eb4c1602bda275944a4/meerkat_beams-0.4.0rc2.tar.gz", hash = "sha256:16c97526767a64139524c43683c7a11ed5f3fa67835077a0331136dca358d520", size = 66752, upload-time = "2026-11-30T21:26:58.055Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/26/1e/c7c7e386983c2975687443b2cee52ee86a1019528f382dbd64a92313ee58/meerkat_beams-0.4.0rc3.tar.gz", hash = "sha256:fc09d813e98b4c7739a3d14382ba05194e36266191bbcdb23bf61efc6775ecc0", size = 69930, upload-time = "2026-12-15T18:48:41.148Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/f9/86f0b09987850a89abc21959a6677f9562101e95dfc0f5520f33de821efb/meerkat_beams-0.4.0rc2-py3-none-any.whl", hash = "sha256:eb4d76e2ebf6d58249cf3d076387849b1c49b3eb492d804fea8297f7e6c4752f", size = 73940, upload-time = "2026-11-30T21:26:56.674Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/09/babe75a50ded7deb9ed383ebbc8573b5078846d16930e4a87f95d65b1179/meerkat_beams-0.4.0rc3-py3-none-any.whl", hash = "sha256:ebc6a52e17a8698867061b504f786e244dd6016b451ab184a42af96b8a82052e", size = 77438, upload-time = "2026-12-15T18:48:39.614Z" },
 ]
 
 [package.optional-dependencies]
@@ -4542,7 +4542,7 @@ requires-dist = [
     { name = "hip-cargo", specifier = ">=0.5.0" },
     { name = "jax", extras = ["cpu"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.31" },
     { name = "katbeam", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.1" },
-    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.0rc2" },
+    { name = "meerkat-beams", extras = ["full"], marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.4.0rc3" },
     { name = "msv4-utils", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=0.0.3" },
     { name = "numba", marker = "python_full_version >= '3.11' and extra == 'full'" },
     { name = "numexpr", marker = "python_full_version >= '3.11' and extra == 'full'", specifier = ">=2.10.1" },

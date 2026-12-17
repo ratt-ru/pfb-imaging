@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T13:56:41Z
-last_verified_commit: b76325e
+timestamp: 2026-12-15T15:18:02Z
+last_verified_commit: 71ad0a9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -615,6 +615,25 @@ update it (and this page's `last_verified_commit`) in the same session.
   `beam_gain_for_source`); `tests/test_hci_common.py::test_hci_beam_band_*`,
   `tests/test_hci.py::test_hci_refusals_before_ray`;
   image-and-beam-orientation.md §5, §7.
+
+- **Per-window beam selection (#359).** `--beam-model auto` resolves each selected node's
+  full spectral window on MeerKAT and MeerKAT+. This precedes frequency cuts because a cut
+  can put a UHF or L observation wholly inside their overlap. The passbands (U, L, S0–S4)
+  and the matching rules belong to meerkat-beams: `meerkat_beams.bands.identify_band`
+  (landmanbester/meerkat-beams#75, its D23). An earlier draft kept them here and refused
+  S1–S3 as tunings without a beam; meerkat-beams then published those beams. pfb-imaging
+  only reads what the function needs from the MSv4 node: the window's frequency extent, the
+  receiver labels in the SPW and frequency-group names, and the absolute widths of its two
+  edge channels. Those come from MSv4 `CHANNEL_WIDTH` for irregular channels or frequency
+  metadata for regular ones. Consistent labels disambiguate overlaps. A narrow unlabelled
+  2.5 GHz SPW fits S0, S1, S2 and S3 and requires a receiver label or an explicit beam.
+  A full-width S-band SPW identifies its tuning by frequency alone. Nominal edges take
+  priority; a channel centre that overshoots its edge gets up to its own width of tolerance.
+  Ambiguous, contradictory or non-MeerKAT metadata raises before imaging or MS
+  column creation. A mixed-band job builds one recipe per detected band and baseline group.
+  The actual frequencies checked are those used on the selected channels (D28, D59).
+  `MEERKAT_BEAM_BANDS` in `utils/hci_common.py` is meerkat-beams' `cache.SUPPORTED_BANDS`.
+  Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py`.
 
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
 
@@ -2518,7 +2537,13 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `--rebuild-scratch`. The package version is recorded but not compared, so a release does not discard
   every cache (a reuse across versions warns); `SCRATCH_SCHEMA` is bumped when what pass 1
   writes changes. A beam model
-  passed as an object (tests) cannot be compared and never matches. Under
+  passed as an object (tests) cannot be compared and never matches. Automatic beam selection
+  has a distinct, case-normalised pass-1 key (#359). Explicit measured bands and
+  `auto` also record `BeamWizard.flip_y` as `beam_flip_y` (#449). An older record
+  without that field cannot establish the orientation of its rendered `BEAM_SMALL`.
+  A per-input check preserves existing scratch for `katbeam` and no-beam runs.
+  As with any input edited in place,
+  changing the MS receiver metadata requires `--rebuild-scratch`. Under
   `--weight-on-image-grid` (the default, D66) the counts follow the image, so a change of cell
   or field of view rebuilds, while robustness, `--filter-counts-level`, `--npix-super`,
   `--weight-grouping`, `--concat-row`, `--transfer-model-from` and product selection reuse.

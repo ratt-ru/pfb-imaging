@@ -295,6 +295,25 @@ def test_hci_overwrite_keeps_the_cube_when_validation_fails(ms_name, tmp_path):
     assert (out / "keep").read_text() == "previous cube"
 
 
+def test_hci_explicit_beam_is_checked_before_the_old_cube_goes(ms_name, tmp_path, monkeypatch):
+    """A beam that cannot cover the selected channels refuses before --overwrite deletes anything."""
+    checked = []
+
+    class Wizard:
+        def check_freqs(self, freq):
+            checked.append(np.asarray(freq))
+            raise ValueError("outside the S0 beam range")
+
+    monkeypatch.setattr(hci_module, "hci_beam_wizard", lambda band: Wizard())
+    out = tmp_path / "x.zarr"
+    out.mkdir()
+    (out / "keep").write_text("previous cube")
+    with pytest.raises(ValueError, match="beam S0: outside the S0 beam range"):
+        hci_core([ms_name], str(out), **(COMMON | {"beam_model": "S0"}))
+    assert len(checked) == 1
+    assert (out / "keep").read_text() == "previous cube"
+
+
 def test_hci_single_channel_xradio_frequency_measure(writable_ms, tmp_path, monkeypatch):
     # Force xarray-ms to publish CHANNEL_WIDTH(frequency), with NaN in its scalar measure.
     with arcae.table(f"{writable_ms}::SPECTRAL_WINDOW", readonly=False) as spw:

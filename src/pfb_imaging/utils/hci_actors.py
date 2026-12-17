@@ -319,7 +319,7 @@ class HciWorkerImpl:
         ny_psf: PSF size in y.
         data_group: MSv4 data group.
         gain_specs: One gain term (or None) per MS.
-        beam_model: A BeamWizard or None.
+        beam_model: A BeamWizard, a receiver-keyed map of Multiton recipes for automatic selection, or None.
     """
 
     def __init__(
@@ -391,7 +391,8 @@ class HciWorkerImpl:
             if next_item is not None:
                 self._pending = (_key(next_item), self._executor.submit(self._read, next_item))
             sections = SectionClock(IMAGE_SECTIONS)
-            result = image_item(inp, self._cfg, self._beam_model, self._nx_psf, self._ny_psf, clock=sections)
+            beam = self._beam_model if item.beam_band is None else self._beam_model[item.beam_band].instance
+            result = image_item(inp, self._cfg, beam, self._nx_psf, self._ny_psf, clock=sections)
             result["time_index"] = item.time_index
             result["band_index"] = item.band_index
             del inp

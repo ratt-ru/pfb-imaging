@@ -1962,12 +1962,28 @@ def test_degrid_refuses_a_beam_on_an_apparent_model(degrid_ms, simple_mds, tmp_p
         degrid_mod.degrid([degrid_ms], str(tmp_path / "out"), mds=apparent, product="I", beam_model="L")
 
 
-def test_degrid_group_beams_refuse_a_non_meerkat_array(degrid_ms, simple_mds, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("band", "groups"), [("L", True), ("auto", False), ("auto", True)])
+def test_degrid_group_beams_refuse_a_non_meerkat_array(degrid_ms, simple_mds, tmp_path, monkeypatch, band, groups):
+    import arcae
+
+    with arcae.table(degrid_ms) as tab:
+        columns = tab.columns()
+        old_model = tab.getcol("MODEL_DATA") if "MODEL_DATA" in columns else None
     degrid_mod = _no_ray(monkeypatch)
     with pytest.raises(ValueError, match="MeerKAT"):
         degrid_mod.degrid(
-            [degrid_ms], str(tmp_path / "out"), mds=simple_mds[0], product="I", beam_model="L", baseline_groups=True
+            [degrid_ms],
+            str(tmp_path / "out"),
+            mds=simple_mds[0],
+            product="I",
+            beam_model=band,
+            baseline_groups=groups,
+            model_column="AUTO_TEST_MODEL",
         )
+    with arcae.table(degrid_ms) as tab:
+        assert tab.columns() == columns
+        if old_model is not None:
+            np.testing.assert_array_equal(tab.getcol("MODEL_DATA"), old_model)
 
 
 def test_degrid_refuses_antenna_groups_without_baseline_groups(degrid_ms, simple_mds, tmp_path, monkeypatch):

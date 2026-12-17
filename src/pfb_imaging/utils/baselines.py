@@ -245,7 +245,7 @@ def preflight_baseline_groups(beam_model, antenna_groups):
         except ValueError as e:
             log.error_and_raise(str(e), ValueError)
 
-    if beam_model is None:
+    if beam_model is None or str(beam_model).lower() == "auto":
         return override
 
     if str(beam_model).lower() == "katbeam":
