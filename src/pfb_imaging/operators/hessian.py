@@ -12,7 +12,6 @@ from pfb_imaging.operators.gauss import eta_freq_mul
 from pfb_imaging.opt.pcg import cg_inplace, log_cg_summary
 from pfb_imaging.opt.pcg import pcg_numba as pcg
 from pfb_imaging.utils import inplace
-from pfb_imaging.utils.misc import taperf
 
 
 def hessian_slice(
@@ -184,7 +183,39 @@ def hess_direct_slice(
     return xout
 
 
+def _edge_taper(shape: tuple[int, int], taper_width: int) -> np.ndarray:
+    """Return the separable cosine taper used by the direct inverse."""
+    tapers1d = ()
+    for npix in shape:
+        taper = np.ones(npix)
+        taper[:taper_width] = 0.5 * (1 + np.cos(np.linspace(1.1 * np.pi, 2 * np.pi, taper_width)))
+        taper[-taper_width:] = 0.5 * (1 + np.cos(np.linspace(0, 0.9 * np.pi, taper_width)))
+        tapers1d += (taper,)
+    return np.outer(*tapers1d)
+
+
 class HessPSF(object):
+    """Apply a PSF-convolution Hessian or its approximate inverse per band.
+
+    The direct inverse tapers each image before and after Fourier division.
+    This also affects the default initial estimate for conjugate gradients.
+
+    Args:
+        nx: Image size along X in pixels.
+        ny: Image size along Y in pixels.
+        abspsf: Magnitudes of the PSF transforms, one real FFT grid per band.
+        beam: Optional beam cube of shape ``(nband, nx, ny)``.
+        eta: Scalar or per-band diagonal regularisation.
+        nthreads: FFT thread count.
+        cgtol: Conjugate gradient convergence tolerance.
+        cgmaxit: Maximum conjugate gradient iterations.
+        cgverbose: Logging level for conjugate gradients.
+        cgrf: Iterations between progress reports.
+        taper_width: Cosine taper width in pixels at each image edge.
+            Use a positive width no larger than the shorter image axis.
+        min_beam: Minimum beam value for correcting positive direct estimates.
+    """
+
     def __init__(
         self,
         nx,
@@ -237,7 +268,7 @@ class HessPSF(object):
         self.cgrf = cgrf
 
         # taper for direct mode
-        self.taperxy = taperf((nx, ny), taper_width)
+        self.taperxy = _edge_taper((nx, ny), taper_width)
 
         # for beam application in direct mode
         self.min_beam = min_beam

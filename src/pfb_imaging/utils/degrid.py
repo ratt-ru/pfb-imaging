@@ -36,8 +36,8 @@ from pfb_model_spec.utils.spec import upgrade
 from regions import Regions
 
 from pfb_imaging.utils.beam import BEAM_PA_TOLERANCE_DEG
+from pfb_imaging.utils.coordinates import to_mjd_time
 from pfb_imaging.utils.fits import set_wcs
-from pfb_imaging.utils.misc import to_mjd_time
 
 # Canonical MSv4 ordering for a correlated-data variable.
 MODEL_DIMS = ("time", "baseline_id", "frequency", "polarization")

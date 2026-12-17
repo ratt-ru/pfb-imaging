@@ -56,6 +56,14 @@ class HciArray:
         self.arr[selection] = values.transpose(np.argsort(axes))
 
     def read(self, key: tuple) -> np.ndarray:
+        """Read an orthogonal selection in writer order.
+
+        Args:
+            key: Indices or slices in writer axis order.
+
+        Returns:
+            Selected values with integer-indexed axes removed.
+        """
         if not self.axes:
             return self.arr.oindex[key]
         selection, axes = self._selection(key)
@@ -74,6 +82,13 @@ def xradio_scaffold(ds: xr.Dataset, channel_width: float) -> xr.Dataset:
     Match breifast's conform(from_legacy) contract, including its MJD seconds
     and the first band's actual channel width. The worker continues to image
     in (Y, X), and the writer transposes views only at each storage boundary.
+
+    Args:
+        ds: HCI scaffold in the legacy layout, with its FITS header.
+        channel_width: First band width in Hz.
+
+    Returns:
+        Dataset with XRadio coordinates, dimensions and variable metadata.
     """
     hdr = fits.Header(dict(ds.attrs["fits_header"]))
     wcs = WCS(hdr).celestial.wcs

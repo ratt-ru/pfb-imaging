@@ -1499,7 +1499,7 @@ def test_pass2_returns_no_images_and_mfs_beam_matches_dt(ms_name, tmp_path, monk
     from astropy.io import fits as afits
 
     import pfb_imaging.core.imager as core_imager
-    from pfb_imaging.utils.misc import fitcleanbeam
+    from pfb_imaging.utils.gaussian import fitcleanbeam
 
     results = []
     real_get = ray.get
@@ -1814,7 +1814,7 @@ def test_imager_gain_table_and_model_column_match_a_precalibrated_ms(ms_name, tm
 
     import arcae
 
-    from pfb_imaging.utils.misc import to_unix_time
+    from pfb_imaging.utils.coordinates import to_unix_time
     from tests.test_gains import _write_term
 
     ms_a, ms_b = tmp_path / "A.MS", tmp_path / "B.MS"

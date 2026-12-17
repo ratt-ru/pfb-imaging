@@ -44,7 +44,7 @@ def load_injected(path):
     """Return (names, SkyCoord, peak_times) from the injection YAML.
 
     Positions are in degrees; ``peak_times`` are seconds from the start of the
-    observation (utils/transients subtracts times[0] before evaluating the
+    observation (hci/transients subtracts times[0] before evaluating the
     light curve), one per source (None when a source has no time block).
     """
     with open(path) as f:
@@ -56,7 +56,7 @@ def load_injected(path):
         decs.append(float(t["position"]["dec"]))
         tblock = t.get("time") or {}
         peak_times.append(float(tblock["peak_time"]) if "peak_time" in tblock else None)
-    # pfb builds injection coords as FK5 (utils/stokes2im uses SkyCoord(..., frame="fk5"))
+    # pfb builds injection coords as FK5 (hci/stokes2im uses SkyCoord(..., frame="fk5"))
     return names, SkyCoord(ras * u.deg, decs * u.deg, frame="fk5"), peak_times
 
 

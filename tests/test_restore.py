@@ -12,6 +12,7 @@ import pytest
 import xarray as xr
 from astropy.io import fits as afits
 
+from pfb_imaging.utils.gaussian import convolve2gaussres, fitcleanbeam, gaussian2d
 from tests.conftest import copy_tree
 
 
@@ -65,7 +66,6 @@ def test_restore_products_preserves_position_angle(pa_deg):
     (y, x) raster. Dropping convolve2gaussres(yx_order=True) mirrors the PA
     and this fails (wiki D19/D20).
     """
-    from pfb_imaging.utils.misc import fitcleanbeam
     from pfb_imaging.utils.restoration import restore_products
 
     nx = ny = 128
@@ -116,7 +116,6 @@ def test_clean_beam_is_weighted_and_not_the_mean_of_per_band_fits():
     almost no weight barely moves it. The mean of the per-band fitted
     Gaussians -- the legacy MFS beam -- is weight-blind and lands far away.
     """
-    from pfb_imaging.utils.misc import gaussian2d
     from pfb_imaging.utils.restoration import clean_beam
 
     n = 128
@@ -176,7 +175,6 @@ def test_lowest_resolution_dominates_every_input(rows, label):
     indefinite and the "convolution" is a deconvolution along some direction.
     Only one of these six cases passed under that heuristic (issue #312, D31).
     """
-    from pfb_imaging.utils.misc import convolve2gaussres
     from pfb_imaging.utils.restoration import lowest_resolution, resolution_deficit
 
     gausspars = np.array(rows)[:, None, :]  # (n, ncorr=1, 3)
@@ -259,7 +257,6 @@ def _write_restore_dt(
     detectable. Note deconv currently refuses multi-correlation trees, so this
     path is reachable only by pointing restore at an existing variable.
     """
-    from pfb_imaging.utils.misc import gaussian2d
 
     nx_psf, ny_psf = 2 * nx, 2 * ny
     xp = -(nx_psf // 2) + np.arange(nx_psf)
@@ -407,7 +404,6 @@ def test_restore_cresidual_completes_the_restored_image(tmp_path):
     residual is otherwise unrecoverable from the tree, so nothing records what
     it did (issue #312).
     """
-    from pfb_imaging.utils.misc import convolve2gaussres
 
     store = str(tmp_path / "rt_I.dt")
     _write_restore_dt(store)
@@ -436,7 +432,6 @@ def test_restore_cresidual_is_apparent_and_not_the_raw_residual(tmp_path):
     already on the node; not RESIDUAL because the whole point is the resolution
     change. RESIDUAL itself must survive unmodified.
     """
-    from pfb_imaging.utils.misc import convolve2gaussres
 
     store = str(tmp_path / "rt_I.dt")
     _write_restore_dt(store)
@@ -831,7 +826,6 @@ def test_restore_consumes_the_mopped_products(tmp_path):
     that silently read MODEL/RESIDUAL. The factors are distinct and known, so
     the restored image is predictable from them.
     """
-    from pfb_imaging.utils.misc import convolve2gaussres
 
     mscale, rscale = 3.0, 5.0
     store = str(tmp_path / "rt_I.dt")

@@ -7,7 +7,6 @@ import numpy as np
 from pfb_imaging.operators import CoefficientIndex, GroupedCoefficients, PsiOperator, require_protocol
 from pfb_imaging.prox.prox_21m import dual_update_numba_fast, l21_dual_scale, prox_21m_numba
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.misc import l1reweight_func
 
 log = pfb_logging.get_logger("L21")
 
@@ -51,13 +50,22 @@ def _coefficient_rms(values: np.ndarray, robust: bool, label: str) -> float:
     return 1.0
 
 
+def _l1_weights(csum: np.ndarray, rmsfactor: float, rms_comps: float | np.ndarray, alpha: float) -> np.ndarray:
+    """Scale a coefficient group by its rms or a full dictionary by one rms per basis."""
+    if np.ndim(rms_comps) == 1:
+        rms_comps = rms_comps[:, None, None]
+    # Divide before exponentiation so even a tiny scale gives unit SNR at |c| = rms.
+    with np.errstate(over="ignore"):
+        return (1 + rmsfactor) / (1 + (np.abs(csum) / rms_comps) ** alpha)
+
+
 def _group_weights(
     csum: np.ndarray, scales: list[tuple[CoefficientIndex, float]], rmsfactor: float, alpha: float
 ) -> np.ndarray:
     """Apply each scalar scale to its slice. Padding has zero model coefficient."""
     weights = np.full(csum.shape, 1.0 + rmsfactor)
     for index, scale in scales:
-        weights[index] = l1reweight_func(csum[index], rmsfactor, scale, alpha)
+        weights[index] = _l1_weights(csum[index], rmsfactor, scale, alpha)
     return weights
 
 
@@ -194,9 +202,17 @@ class L21:
             scale = _coefficient_rms(np.sum(update, axis=0), self.robust_rms, "the band-summed update")
             log.info(f"rms_comps for every base is {scale:.3e} ({how} of the band-summed update)")
             self._reweighter = partial(
-                l1reweight_func, rmsfactor=self.rmsfactor, rms_comps=np.full(self.psi.nbasis, scale), alpha=self.alpha
+                _l1_weights, rmsfactor=self.rmsfactor, rms_comps=np.full(self.psi.nbasis, scale), alpha=self.alpha
             )
 
     def update_weights(self, x):
-        """Recompute l1 weights from the current model/iterate."""
+        """Update the L1 weights using the scales from ``init_reweighting``.
+
+        A band-summed coefficient of magnitude ``c`` receives weight
+        ``(1 + rmsfactor) / (1 + (c / rms)**alpha)``. A ratio large enough
+        to overflow the power gives zero weight.
+
+        Args:
+            x: Current model or iterate with one image per band.
+        """
         self.l1weight = self._reweighter(self._coeff_sum(x))

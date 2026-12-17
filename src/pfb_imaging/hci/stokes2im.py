@@ -18,12 +18,14 @@ from jax.scipy.sparse.linalg import cg
 from numba import set_num_threads
 from scipy.constants import c as lightspeed
 
+from pfb_imaging.hci.beam import beam_for_band, beam_gain_for_source
+from pfb_imaging.hci.weights import padded_axis_size, weight_grid_factors, weight_grid_signs
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import hessian_slice_jax
+from pfb_imaging.utils.coordinates import parse_sky_coords, radec_to_lm, resolve_target_radec, to_mjd_time
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
-from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size, weight_grid_signs
+from pfb_imaging.utils.gaussian import fitcleanbeam
 from pfb_imaging.utils.memprof import SectionClock
-from pfb_imaging.utils.misc import fitcleanbeam, parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     imaging_basis,
@@ -32,15 +34,14 @@ from pfb_imaging.utils.msv4 import (
     sample_flags,
     sample_weights,
 )
+from pfb_imaging.utils.stokes import weight_data
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import (
     UVSelection,
     _compute_counts,
-    as_contiguous_readonly_view,
     box_sum_counts,
     counts_to_weights,
     filter_extreme_counts,
-    weight_data,
 )
 
 
@@ -240,27 +241,6 @@ def read_item(
 IMAGE_SECTIONS = ("prep", "beam", "dirty", "psf", "post")
 
 
-def weight_grid_factors(divisor: np.ndarray, sampled: np.ndarray) -> np.ndarray:
-    """Applied Briggs factors on the occupied half of the padded grid.
-
-    Args:
-        divisor: ``(plane, u, v)`` Briggs divisor from ``counts_to_weights``.
-        sampled: ``(plane, u, v)`` cells that held a weighted sample.
-
-    Returns:
-        ``(plane, v, u)`` float32 factors on the ``v >= 0`` half
-        (``hci_common.weight_grid_axes``). Sampled cells get ``1 / divisor`` when
-        the divisor is positive, or 1 when the kernel retains the natural weight.
-        Unsampled cells get 0.
-    """
-    half = divisor.shape[-1] // 2
-    divisor = divisor[..., half:].swapaxes(-2, -1)
-    sampled = sampled[..., half:].swapaxes(-2, -1)
-    factors = sampled.astype(np.float32, order="C")
-    np.divide(1.0, divisor, out=factors, where=sampled & (divisor > 0))
-    return factors
-
-
 def image_item(
     inp: ItemData,
     cfg: HciConfig,
@@ -383,9 +363,6 @@ def image_item(
 
     # compute lm coordinates of target if requested
     if cfg.target is not None:
-        # deferred: pyrap (python-casacore); only --target runs pay the import
-        from pfb_imaging.utils.astrometry import resolve_target_radec
-
         # same resolver the driver uses to place the scaffold's coords (D36)
         tra, tdec, _ = resolve_target_radec(cfg.target, time_out)
         lm0 = radec_to_lm((tra, tdec), radec_new)
@@ -398,26 +375,24 @@ def image_item(
 
     taper = cfg.uv_selection.flag_samples(uvw, freq, flag)
     stokes_args = (
-        as_contiguous_readonly_view(weight.reshape(ntime_i, nbl, nchan, ncorr)),
-        as_contiguous_readonly_view(flag.reshape(ntime_i, nbl, nchan, ncorr)),
-        as_contiguous_readonly_view(jones),
-        as_contiguous_readonly_view(inp.ant1),
-        as_contiguous_readonly_view(inp.ant2),
+        weight.reshape(ntime_i, nbl, nchan, ncorr),
+        flag.reshape(ntime_i, nbl, nchan, ncorr),
+        jones,
+        inp.ant1,
+        inp.ant2,
         inp.poltype,
         product,
         str(ncorr),
         cfg.wgt_mode,
     )
-    vis4, wgt4 = weight_data(as_contiguous_readonly_view(data.reshape(inp.data.shape)), *stokes_args)
+    vis4, wgt4 = weight_data(data.reshape(inp.data.shape), *stokes_args)
     ns = vis4.shape[0]
     data = vis4.reshape(ns, nrow, nchan)  # (stokes, row, chan): free view
     weight = wgt4.reshape(ns, nrow, nchan)
     del vis4, wgt4
     dirty_vis = None
     if dirty_input is not None:
-        dirty_stokes, dirty_weights = weight_data(
-            as_contiguous_readonly_view(dirty_input.reshape(inp.data.shape)), *stokes_args
-        )
+        dirty_stokes, dirty_weights = weight_data(dirty_input.reshape(inp.data.shape), *stokes_args)
         dirty_vis = dirty_stokes.reshape(ns, nrow, nchan)
         del dirty_stokes, dirty_weights, dirty_input
     del stokes_args

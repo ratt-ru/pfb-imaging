@@ -51,7 +51,7 @@ def test_field_beam_axis_reaches_the_requested_distance_unless_the_cube_caps_it(
 def test_pointing_reach_adds_the_farthest_field_to_the_radius():
     """A mosaic field off the tangent point needs its beam out to R plus its own offset."""
     from pfb_imaging.core.imager import pointing_reach
-    from pfb_imaging.utils.misc import radec_to_lm
+    from pfb_imaging.utils.coordinates import radec_to_lm
 
     tangent = np.array([1.0, -0.5])
     near = tangent + np.array([0.0, np.deg2rad(0.2)])
@@ -80,7 +80,7 @@ def test_check_image_extent_refuses_an_image_past_the_max_field_of_view():
 def test_check_beam_reach_measures_from_each_pointing_and_refuses_past_the_axis():
     """The image corner farthest from any pointing, --target offsets included, must lie on the axis."""
     from pfb_imaging.core.imager import check_beam_reach, field_beam_axis
-    from pfb_imaging.utils.misc import radec_to_lm
+    from pfb_imaging.utils.coordinates import radec_to_lm
 
     cell = np.deg2rad(1.0 / 3600)
     nx = ny = 1024
@@ -251,8 +251,8 @@ def test_hci_mixed_spw_plans_and_workers_route_the_selected_channels(mixed_beam_
     from types import SimpleNamespace
 
     from pfb_imaging.core.hci import plan_ms
-    from pfb_imaging.utils import hci_actors
-    from pfb_imaging.utils.hci_actors import HciWorkerImpl
+    from pfb_imaging.hci import actors as hci_actors
+    from pfb_imaging.hci.actors import HciWorkerImpl
     from tests.test_hci_worker import _cfg
 
     p = plan_ms(
@@ -298,7 +298,7 @@ def test_auto_beam_uses_full_spw_for_chronological_quacked_views(mixed_beam_ms):
     import xarray as xr
 
     from pfb_imaging.core.hci import plan_images
-    from pfb_imaging.utils.misc import to_mjd_time
+    from pfb_imaging.utils.coordinates import to_mjd_time
     from pfb_imaging.utils.msv4 import get_engine
 
     with xr.open_datatree(mixed_beam_ms, **get_engine(mixed_beam_ms)) as root:

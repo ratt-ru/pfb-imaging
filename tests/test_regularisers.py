@@ -88,21 +88,18 @@ def test_l21_dual_update_matches_kernel():
 
 
 def test_l21_reweighting_lifecycle():
-    reg, psi = _l21_reg()
+    """Broadcast the image scale across both bases, including a very bright coefficient."""
+    reg, _ = _l21_reg(nx=1, ny=4, npad=0)
     assert not reg.reweight_active
-    w0 = reg.l1weight.copy()
 
-    rng = np.random.default_rng(4)
-    update = rng.standard_normal((psi.nband, psi.nx, psi.ny))
-    model = np.abs(rng.standard_normal((psi.nband, psi.nx, psi.ny)))
-
+    # The band sum has two nonzero entries, 1 and 5, giving an rms of 2.
+    update = np.array([[[1.0, 2.0, 0.0, 0.0]], [[0.0, 3.0, 0.0, 0.0]]])
     reg.init_reweighting(update)
     assert reg.reweight_active
-    reg.update_weights(model)
-    assert reg.l1weight.shape == w0.shape
-    assert not np.array_equal(reg.l1weight, w0)
-    # high-SNR coefficients get weights near (1+rmsfactor)/large, i.e. weights in (0, 1+rmsfactor]
-    assert (reg.l1weight > 0).all() and (reg.l1weight <= 1.0 + reg.rmsfactor).all()
+    model = np.array([[[0.0, 1.0, -4.0, 1e200]], [[0.0, 1.0, 0.0, 0.0]]])
+    with np.errstate(over="raise"):
+        reg.update_weights(model)
+    assert_allclose(reg.l1weight, np.tile([2.0, 1.0, 0.4, 0.0], (2, 1, 1)))
 
 
 def test_l21_reweighting_survives_zero_update():

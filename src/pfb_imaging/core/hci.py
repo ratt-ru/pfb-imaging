@@ -22,23 +22,20 @@ from ducc0.misc import resize_thread_pool
 from rarg_python_patterns.multiton import Multiton
 
 from pfb_imaging import init_ray, set_envs, setup_ray_worker
+from pfb_imaging.hci.actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
+from pfb_imaging.hci.beam import hci_beam_band, hci_beam_wizard
+from pfb_imaging.hci.cube import build_scaffold, default_phase_dir, image_centre_deg
+from pfb_imaging.hci.stokes2im import IMAGE_SECTIONS, HciConfig
+from pfb_imaging.hci.transients import write_transient_spectra
+from pfb_imaging.hci.weights import padded_axis_size
+from pfb_imaging.hci.xradio import xradio_scaffold
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.beam import beam_frequency_ranges, detect_beam_band
+from pfb_imaging.utils.coordinates import parse_sky_coords, to_mjd_time
 from pfb_imaging.utils.fits import stokes_axis_warning, write_fits_vars
 from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
-from pfb_imaging.utils.hci_actors import IMAGE_VARS, CubeWriterImpl, HciWorkerImpl
-from pfb_imaging.utils.hci_common import (
-    build_scaffold,
-    default_phase_dir,
-    hci_beam_band,
-    hci_beam_wizard,
-    image_centre_deg,
-    padded_axis_size,
-    write_transient_spectra,
-)
-from pfb_imaging.utils.hci_xradio import xradio_scaffold
+from pfb_imaging.utils.grid import check_gridder_epsilon, set_image_size
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
-from pfb_imaging.utils.misc import check_gridder_epsilon, parse_sky_coords, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     get_engine,
@@ -49,7 +46,6 @@ from pfb_imaging.utils.msv4 import (
     select_vis_nodes,
 )
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
-from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
 from pfb_imaging.utils.uvw import (
     UVWPlan,
     UVWProbe,
@@ -738,7 +734,7 @@ def hci(
             "set --psf-relative-size 2",
             ValueError,
         )
-    # Target resolution imports the optional astrometry runtime.
+    # Keep the CLI and native HCI target requirements aligned.
     if target is not None and importlib.util.find_spec("pyrap") is None:
         log.error_and_raise(
             "--target needs python-casacore: install pfb-imaging[casacore]",

@@ -15,10 +15,10 @@ import zarr
 from numba import njit
 from rarg_python_patterns.multiton import Multiton
 
-from pfb_imaging.utils.hci_xradio import HciArray
+from pfb_imaging.hci.stokes2im import IMAGE_SECTIONS, image_item, read_item
+from pfb_imaging.hci.xradio import HciArray
 from pfb_imaging.utils.memprof import ActorCapture, SectionClock, cpu_seconds, task_memory
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings
-from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
 from pfb_imaging.utils.uvw import UVWPlan
 
 # module scope so the Ray workers, which import this module to build the actors, filter too
@@ -120,7 +120,7 @@ class CubeWriterImpl:
         gc.freeze()
 
     def open_blocks(self) -> int:
-        """Number of slabs currently held in memory."""
+        """Return the number of slabs currently held in memory."""
         return len(self._slabs)
 
     def stats(self) -> dict:

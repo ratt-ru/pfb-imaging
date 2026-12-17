@@ -3,8 +3,8 @@ from ducc0.fft import r2c
 from ducc0.misc import resize_thread_pool
 from ducc0.wgridder.experimental import dirty2vis, vis2dirty
 
+from pfb_imaging.utils.gaussian import fitcleanbeam
 from pfb_imaging.utils.l2reweight import apply_l2
-from pfb_imaging.utils.misc import fitcleanbeam
 from pfb_imaging.utils.weighting import counts_to_weights
 
 ifftshift = np.fft.ifftshift

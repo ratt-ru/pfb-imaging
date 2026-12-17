@@ -20,7 +20,7 @@ from ducc0.misc import resize_thread_pool
 from pfb_imaging import set_envs
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.fits import beams_table, dt2fits, write_fits
-from pfb_imaging.utils.misc import gaussian2d
+from pfb_imaging.utils.gaussian import gaussian2d
 from pfb_imaging.utils.naming import set_output_names
 from pfb_imaging.utils.restoration import (
     PRODUCT_VARS,

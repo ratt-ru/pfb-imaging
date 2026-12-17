@@ -35,9 +35,12 @@ from pfb_imaging.utils.beam import (
     beam_wizard_options,
     detect_beam_band,
 )
+from pfb_imaging.utils.coordinates import parse_sky_coords, radec_barycentre, radec_to_lm, target_offset
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs, stokes_axis_warning
 from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
+from pfb_imaging.utils.gaussian import fitcleanbeam
+from pfb_imaging.utils.grid import check_gridder_epsilon, set_image_size
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -49,15 +52,6 @@ from pfb_imaging.utils.memplan import (
     plan_pass,
 )
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env, profile_task, task_memory
-from pfb_imaging.utils.misc import (
-    check_gridder_epsilon,
-    fitcleanbeam,
-    parse_sky_coords,
-    radec_barycentre,
-    radec_to_lm,
-    set_image_size,
-    to_mjd_time,
-)
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     baseline_dimension,
@@ -1764,7 +1758,7 @@ def imager(
     grid_radec = radec_new if radec_new is not None else field_centres[0]
 
     # A cached pass 1 needs no UVW synthesis. Target coordinates are resolved even on reuse.
-    named_target = target is not None and len(target.split(",")) != 2
+    named_target = target is not None and "," not in target
     rephase = not reuse and radec_new is not None and not all(same_phase_centre(radec_new, fc) for fc in field_centres)
     if named_target and importlib.util.find_spec("pyrap") is None:
         log.error_and_raise(
@@ -1782,21 +1776,6 @@ def imager(
                     log.error_and_raise(f"{ms[ims]}: {e}", type(e))
         log_uvw_plans(log, ms, uvw_plans)
 
-    def target_offset(time_out):
-        """(l0, m0) of --target w.r.t. the tangent point, at time_out (unix s)."""
-        if target is None:
-            return 0.0, 0.0
-        tmp = target.split(",")
-        if len(tmp) == 2:
-            tradec = parse_sky_coords(target)
-        else:
-            # named body known to astropy; get_coordinates expects MJD seconds
-            from pfb_imaging.utils.astrometry import get_coordinates
-
-            tradec = np.array(get_coordinates(to_mjd_time(time_out), target=target))
-        ell, emm = radec_to_lm(tradec, grid_radec)
-        return float(ell), float(emm)
-
     # shared imaging geometry, and the grid pass 1 grids the counts on
     geom = image_geometry(max_blength, max_uvw, max_freq, **geom_kw)
     nx, ny, nx_psf, ny_psf = geom["nx"], geom["ny"], geom["nx_psf"], geom["ny_psf"]
@@ -1812,7 +1791,7 @@ def imager(
         )
 
     # a --target is resolved at the ends and middle of the track: a named body moves
-    offsets = {target_offset(t) for t in derived["times"]}
+    offsets = {target_offset(target, grid_radec, t) for t in derived["times"]}
     # before anything is computed: a scratch serves every image within --max-field-of-view
     try:
         image_reach_deg = check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad)
@@ -2326,7 +2305,7 @@ def imager(
             # ra/dec: the common tangent point (all nodes agree after phase-centre
             # resolution above); time_out is the mean of the collapsed nodes' times
             time_out = float(np.mean([info["time_out"] for info in infos]))
-            l0, m0 = target_offset(time_out)
+            l0, m0 = target_offset(target, grid_radec, time_out)
             work.append(
                 (
                     out_name,
@@ -2345,7 +2324,7 @@ def imager(
             )
     else:
         for name, info in node_info.items():
-            l0, m0 = target_offset(info["time_out"])
+            l0, m0 = target_offset(target, grid_radec, info["time_out"])
             meta = {k: info[k] for k in ("bandid", "timeid", "time_out")}
             meta.update(ra=float(grid_radec[0]), dec=float(grid_radec[1]), l0=l0, m0=m0)
             meta.update(_sampling_bounds([info], *band_extent[info["bandid"]]))

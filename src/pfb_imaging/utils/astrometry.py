@@ -6,11 +6,13 @@ This module requires the casacore extra. Times are measured in MJD seconds.
 from functools import lru_cache
 
 import numpy as np
-from astropy import units
-from astropy.coordinates import EarthLocation, SkyCoord, get_body, solar_system_ephemeris
+from astropy.coordinates import EarthLocation, get_body, solar_system_ephemeris
 from astropy.time import Time
 from pyrap.measures import measures
 from pyrap.quanta import quantity
+
+# Preserve the historical import path for callers using the casacore extra.
+from pfb_imaging.utils.coordinates import resolve_target_radec as resolve_target_radec
 
 
 @lru_cache(maxsize=64)
@@ -114,32 +116,6 @@ def synthesize_uvw(
 
 # Pillaged from
 # https://github.com/ratt-ru/solarkat/blob/main/solarkat-pipeline/find_sun_stimela.py
-def resolve_target_radec(target, obs_time):
-    """Resolve a fixed image centre or track a Solar System body from MeerKAT.
-
-    Args:
-        target: Fixed FK5 position in ``HH:MM:SS,DD:MM:SS`` format or a body
-            name such as ``Moon``.
-        obs_time: Observation time in MJD seconds, used only for named bodies.
-
-    Returns:
-        A triple of right ascension in radians, declination in radians and
-        a boolean indicating whether the position is time-dependent.
-
-    Raises:
-        ValueError: If Astropy cannot parse the coordinates.
-        KeyError: If the built-in ephemeris does not recognize the body.
-    """
-    parts = target.split(",")
-    if len(parts) == 1:
-        ra, dec = get_coordinates(obs_time, target=target)
-        return ra, dec, True
-    coord = SkyCoord(parts[0], parts[1], frame="fk5", unit=(units.hourangle, units.deg))
-    # deg -> rad here and rad -> deg on the way out, so every consumer of this
-    # reference goes through the same arithmetic (wiki design-decisions D36)
-    return np.deg2rad(coord.ra.value), np.deg2rad(coord.dec.value), False
-
-
 def get_coordinates(obs_time, obs_lat=-30.71323598930457, obs_lon=21.443001467965008, target="Sun"):
     """Find the apparent direction of a Solar System body at the observing site.
 

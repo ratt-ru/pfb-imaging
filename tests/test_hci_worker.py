@@ -6,10 +6,10 @@ import xarray as xr
 from numpy.testing import assert_array_equal
 
 from pfb_imaging.core.hci import plan_images
-from pfb_imaging.utils import hci_actors
-from pfb_imaging.utils.hci_actors import HciWorkerImpl
+from pfb_imaging.hci import actors as hci_actors
+from pfb_imaging.hci.actors import HciWorkerImpl
+from pfb_imaging.hci.stokes2im import HciConfig, image_item, read_item
 from pfb_imaging.utils.msv4 import get_engine
-from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item
 
 
 def _cfg():
@@ -78,7 +78,7 @@ def test_driver_and_worker_reopen_a_rewritten_gain_term(ms_name, sky_truth, item
 
     from pfb_imaging.core import hci
     from pfb_imaging.utils import gains
-    from pfb_imaging.utils.misc import to_mjd_time
+    from pfb_imaging.utils.coordinates import to_mjd_time
     from tests.test_hci import COMMON, _gain_term
 
     work, tree = items

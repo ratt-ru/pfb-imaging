@@ -5,7 +5,7 @@ from astropy.modeling.functional_models import Gaussian2D
 from astropy.stats import gaussian_fwhm_to_sigma
 from numpy.testing import assert_allclose
 
-from pfb_imaging.utils.misc import convolve2gaussres, fitcleanbeam, gaussian2d
+from pfb_imaging.utils.gaussian import convolve2gaussres, fitcleanbeam, gaussian2d
 
 pmp = pytest.mark.parametrize
 
@@ -304,13 +304,13 @@ def test_convolve2gaussres_rejects_xy_ordered_grids():
 
 
 def test_convolve2gaussres_allows_an_unchanged_resolution():
-    """gaussparf == gausspari must survive the positive semi-definite check."""
-    npix = 64
-    xx, yy = _grid(npix, npix)
-    image = np.zeros((1, npix, npix))
-    image[0, npix // 2 + 3, npix // 2 - 2] = 1.0
+    """Equal resolutions preserve the image even when neither FFT axis needs padding."""
+    xx, yy = _grid(32, 48)
+    image = np.zeros((1, *xx.shape))
+    image[0, 19, 22] = 1.0
     gausspar = np.array([6.0, 4.0, 0.7])
 
-    out = convolve2gaussres(image, xx, yy, gausspar, nthreads=1, gausspari=gausspar)
+    out = convolve2gaussres(image, xx, yy, gausspar, nthreads=1, gausspari=gausspar, pfrac=0.0)
 
+    assert out.shape == image.shape
     assert_allclose(out, image, rtol=0, atol=1e-10)

@@ -1,4 +1,4 @@
-"""hci_common: FITS headers, beams, scaffold layout, and an import path free of dask-ms and pyrap."""
+"""HCI FITS headers, beams, scaffold layout, and an import path free of dask-ms and pyrap."""
 
 import logging
 import subprocess
@@ -18,6 +18,9 @@ from meerkat_beams.cache import bds_path, input_zarr_path
 from meerkat_beams.utils import BeamWizard
 from numpy.testing import assert_allclose
 
+from pfb_imaging.hci.beam import beam_for_band, beam_gain_for_source, hci_beam_band, hci_beam_wizard
+from pfb_imaging.hci.cube import build_scaffold, default_phase_dir
+from pfb_imaging.utils.coordinates import radec_barycentre
 from pfb_imaging.utils.fits import (
     FITS_AXIS_KEYWORDS,
     STOKES_FITS_INDEX,
@@ -25,15 +28,7 @@ from pfb_imaging.utils.fits import (
     stokes_axis_warning,
     write_fits_vars,
 )
-from pfb_imaging.utils.hci_common import (
-    beam_for_band,
-    beam_gain_for_source,
-    build_scaffold,
-    default_phase_dir,
-    hci_beam_band,
-    hci_beam_wizard,
-)
-from pfb_imaging.utils.misc import fitcleanbeam, radec_barycentre
+from pfb_imaging.utils.gaussian import fitcleanbeam
 
 
 @pytest.mark.slow  # a fresh interpreter importing the scientific stack: ~14-18 s (D45)
@@ -310,7 +305,7 @@ def test_make_fits_header_does_not_mutate_input():
 
 
 def _mock_beam_wizard(**attrs):
-    """A BeamWizard stand-in that passes the isinstance checks in hci_common."""
+    """A BeamWizard stand-in that passes the isinstance checks in hci.beam."""
     mock = MagicMock(spec=BeamWizard)
     for name, value in attrs.items():
         setattr(mock, name, value)

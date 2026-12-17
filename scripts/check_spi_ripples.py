@@ -73,7 +73,7 @@ import xarray as xr
 from ducc0.misc import resize_thread_pool
 from scipy.ndimage import map_coordinates
 
-from pfb_imaging.utils.misc import convolve2gaussres, gaussian2d
+from pfb_imaging.utils.gaussian import convolve2gaussres, gauss_cov, gaussian2d
 
 FWHM = 2 * np.sqrt(2 * np.log(2))
 
@@ -389,8 +389,6 @@ def uv_diagnostics(resids, psfs, psfparsn, gcommon, freqs, cell_rad, say):
     wherever ``E_b`` differs *between bands* that mis-scaling is frequency
     dependent -- which is precisely a spurious spectral index.
     """
-    from pfb_imaging.utils.misc import gauss_cov
-
     nband, ny, nx = resids.shape
     win = np.hanning(ny)[:, None] * np.hanning(nx)[None, :]
     rhat = np.stack([np.abs(np.fft.fftshift(np.fft.fft2(r * win))) for r in resids])

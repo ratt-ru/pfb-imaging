@@ -1,19 +1,14 @@
-"""Read QuartiCal gain terms onto an MSv4 node's (time, frequency) grid.
+"""Match direction-independent QuartiCal gains to MSv4 visibility samples.
 
-A QuartiCal gain term is a directory of zarr groups, one per (field, spw[, scan])
-partition -- ``gains.qc/NET/NET_0``, ``NET_1``... -- each holding ``gains``
-``(gain_time, gain_freq, antenna, direction, correlation)`` and ``gain_flags``
-without the last axis, written by dask-ms with MSv2 ids and names (``FIELD_ID``,
-``FIELD_NAME``, ``DATA_DESC_ID``, optionally ``SCAN_NUMBER``) as attributes. MSv4
-nodes carry names, not ids, so partitions are matched on every wanted channel being
-a gain channel (so a channel subset of the term's grid matches), on
-``FIELD_NAME == field_name`` and ``SCAN_NUMBER == int(scan_name)`` when the term
-records them, and on time overlap.
+Use :func:`resolve_gain_terms` to pair local gain terms with Measurement Sets
+in input order. Check each node with :func:`node_gain_grid` before reading
+the required region with :func:`read_jones`.
 
-Gains apply on-grid only: each wanted time and channel is a gain solution point, in
-either axis order, or the gain axis has length one. Only the wanted region is read
-from the store, so nothing of a term outlives the call that reads it.
-Ported from surfvis (serve-ui); temporary until QuartiCal writes plain xarray.
+A term such as ``gains.qc/NET`` contains numbered Zarr groups such as
+``NET_0``. Channel coverage, field and scan metadata and time overlap
+identify one group. Solutions must match the requested grid within one
+millisecond in time and a relative tolerance of one part per million in
+frequency. Single solutions broadcast along their axis.
 """
 
 import hashlib
@@ -26,7 +21,7 @@ import numpy as np
 import xarray as xr
 from rarg_python_patterns.multiton import Multiton
 
-from pfb_imaging.utils.misc import to_mjd_time
+from pfb_imaging.utils.coordinates import to_mjd_time
 from pfb_imaging.utils.naming import glob_uris
 
 # seconds; QuartiCal times are MJD seconds read from TIME
@@ -36,13 +31,15 @@ FREQ_RTOL = 1e-6
 
 @dataclass(frozen=True)
 class NodeGains:
-    """Gains for one node, on its (time, frequency) grid.
+    """Gain solutions and flags in the requested antenna order.
 
     Attributes:
-        jones: QuartiCal's native order, as ``weighting.weight_data`` takes it:
-            ``(gtime, gchan, nant, 1, ncorr)`` with ``ncorr`` 1 (scalar) or 2 (diagonal), or
-            ``(gtime, gchan, nant, 1, 2, 2)`` full Jones; length-1 ``gtime``/``gchan`` broadcast.
-        flags: ``(gtime, gchan, nant)`` bool.
+        jones: Complex gains with shape ``(time, frequency, antenna, 1, n)``
+            for scalar or diagonal gains (n = 1 or 2), or
+            ``(time, frequency, antenna, 1, 2, 2)`` for full Jones matrices.
+            A singleton time or frequency axis broadcasts.
+        flags: Boolean array with shape ``(time, frequency, antenna)``.
+            True marks a flagged, non-finite or missing solution.
     """
 
     jones: np.ndarray
@@ -50,7 +47,19 @@ class NodeGains:
 
 
 def gain_terms(specs: Sequence[str | Path], nms: int) -> list[str]:
-    """Expand each QuartiCal term pattern in MS order and check the one-to-one pairing."""
+    """Expand local QuartiCal gain specifications in input order.
+
+    Args:
+        specs: Term paths or glob patterns, using either spelling accepted by :func:`term_path`.
+        nms: Number of Measurement Sets to match.
+
+    Returns:
+        One absolute path per Measurement Set. Unmatched patterns pass
+        through as paths so the caller can report missing terms.
+
+    Raises:
+        ValueError: If the expanded count differs from ``nms``.
+    """
     terms = []
     for spec in specs:
         name = term_path(str(spec))
@@ -61,7 +70,18 @@ def gain_terms(specs: Sequence[str | Path], nms: int) -> list[str]:
 
 
 def gain_revision(term: str) -> str:
-    """Identify in-place Zarr updates from chunk/metadata paths, sizes and nanosecond timestamps."""
+    """Fingerprint a local gain term for cache invalidation.
+
+    Args:
+        term: Path to the gain term directory.
+
+    Returns:
+        Hexadecimal SHA-256 digest of relative file names, sizes, modification
+        times and status change times. File contents are never read.
+
+    Raises:
+        FileNotFoundError: If the directory is missing.
+    """
     if not os.path.isdir(term):
         raise FileNotFoundError(f"No gain term at {term}")
     digest = hashlib.sha256()
@@ -76,7 +96,20 @@ def gain_revision(term: str) -> str:
 
 
 def resolve_gain_terms(specs: Sequence[str | Path], nms: int) -> tuple[list[str], list[str]]:
-    """Pair terms with MSs and fingerprint each distinct term once, in the driver."""
+    """Pair gain terms with Measurement Sets and fingerprint each distinct directory once.
+
+    Args:
+        specs: Local term paths or patterns in Measurement Set order.
+        nms: Number of Measurement Sets.
+
+    Returns:
+        Two parallel lists of absolute paths and revisions. Paths resolving
+        to the same directory share a revision.
+
+    Raises:
+        ValueError: If the expanded term count differs from ``nms``.
+        FileNotFoundError: If a term directory is missing.
+    """
     terms = gain_terms(specs, nms)
     paths = [os.path.realpath(term) for term in terms]
     revisions = {path: gain_revision(path) for path in dict.fromkeys(paths)}
@@ -84,7 +117,16 @@ def resolve_gain_terms(specs: Sequence[str | Path], nms: int) -> tuple[list[str]
 
 
 def gain_arithmetic_warning(left: str, right: str, operator: str) -> str:
-    """Explain observed-frame column arithmetic when a DI gain correction follows."""
+    """Explain the order of visibility arithmetic and gain correction.
+
+    Args:
+        left: Primary visibility column.
+        right: Second observed-frame column.
+        operator: Addition (``+``) or subtraction (``-``).
+
+    Returns:
+        Warning text explaining that arithmetic precedes gain correction.
+    """
     if operator == "+":
         return f"--data-column {left}+{right} adds {right} in the observed frame before gain correction."
     return (
@@ -106,7 +148,34 @@ def read_jones(
     complex_type: type,
     revision: str | None = None,
 ) -> np.ndarray:
-    """Read DI Jones matrices and OR invalid gains into the writable sample flags."""
+    """Read antenna gains and mark affected visibility samples in place.
+
+    If either antenna has a missing, flagged or invalid solution, all
+    correlations on that baseline are flagged. Invalid solutions are
+    replaced with the identity before downstream inversion at imaging precision.
+
+    Args:
+        flags: Writable flags in time, baseline, channel, correlation order.
+            Existing flags are preserved.
+        gain_spec: Local gain term or ``None`` for unit gains.
+        scan_name: Scan name of the visibility node.
+        times: Selected timestamps in Unix seconds.
+        freq: Selected channel frequencies in Hz.
+        antenna_names: Antenna names in the order used by the baseline indices.
+        ant1: First antenna index per baseline.
+        ant2: Second antenna index per baseline.
+        field_name: Field name of the visibility node.
+        complex_type: Complex dtype for the returned gains and singularity check.
+        revision: Optional :func:`gain_revision` for the process-local metadata cache.
+
+    Returns:
+        Jones array in :class:`NodeGains` order. Without a term the result
+        has two unit diagonal entries and singleton time and frequency axes.
+
+    Raises:
+        FileNotFoundError: If the term directory is missing.
+        ValueError: If the gain term is incompatible with the node.
+    """
     if gain_spec is None:
         return np.ones((1, 1, len(antenna_names), 1, 2), dtype=complex_type)
 
@@ -134,11 +203,27 @@ def read_jones(
 def subtract_gained_model(
     data: np.ndarray, model: np.ndarray, flags: np.ndarray, jones: np.ndarray, ant1: np.ndarray, ant2: np.ndarray
 ) -> np.ndarray:
-    """Subtract J_p M J_q^H in the observed correlations, skipping flagged samples.
+    """Apply antenna gains to a sky model and subtract it from observed correlations.
 
-    Data, model and flags use MSv4 (time, baseline, channel, correlation) order.
-    Gains use QuartiCal order and may broadcast in time or frequency. Africanus
-    expects rows, an explicit model direction and the antenna before the channel axis.
+    For antennas p and q the prediction is ``J_p M J_q^H``. Discard flagged
+    samples in the result. The unit-gain shortcut subtracts every sample,
+    while the calibration kernel returns zeros for all correlations at a
+    given row and channel if any correlation there is flagged.
+
+    Args:
+        data: Observed visibilities in time, baseline, channel, correlation order.
+        model: Sky model in the same shape and correlation order as the data.
+        flags: Sample flags with the data shape.
+        jones: Gains from :func:`read_jones`, broadcastable over time and frequency.
+        ant1: First antenna index per baseline.
+        ant2: Second antenna index per baseline.
+
+    Returns:
+        Residual visibilities with the shape and dtype of the data.
+
+    Raises:
+        ValueError: If model and data shapes differ or full Jones matrices
+            are supplied for only two correlations.
     """
     if model.shape != data.shape:
         raise ValueError(f"Model column has shape {model.shape}; expected data shape {data.shape}")
@@ -169,7 +254,14 @@ def subtract_gained_model(
 
 
 def term_path(spec: str) -> str:
-    """Accept ``gains.qc/NET`` or pfb's ``gains.qc::NET`` spelling."""
+    """Normalize a QuartiCal term specification.
+
+    Args:
+        spec: A term path such as ``gains.qc/NET`` or ``gains.qc::NET``.
+
+    Returns:
+        The slash-separated path with trailing slashes removed.
+    """
     spec = str(spec).rstrip("/")
     if "::" in spec:
         root, term = spec.rsplit("::", 1)
@@ -178,7 +270,21 @@ def term_path(spec: str) -> str:
 
 
 def open_term(path: str, revision: str | None = None) -> tuple[xr.Dataset, ...]:
-    """Open the term groups lazily. The optional revision keys the process-local Multiton."""
+    """Open the numbered Zarr groups of a local QuartiCal gain term.
+
+    Args:
+        path: Local term directory such as ``gains.qc/NET``.
+        revision: Optional cache key used when this function is called
+            through a Multiton. Direct calls always open the groups.
+
+    Returns:
+        Lazily opened datasets ordered by numeric group suffix.
+
+    Raises:
+        FileNotFoundError: If the term directory is missing.
+        ValueError: If the directory contains no numbered term groups or
+            their Zarr metadata is incompatible with xarray.
+    """
     if not os.path.isdir(path):
         raise FileNotFoundError(f"No gain term at {path}")
     term = os.path.basename(path)
@@ -214,24 +320,26 @@ def load_node_gains(
     field_name: str | None = None,
     revision: str | None = None,
 ) -> NodeGains:
-    """Gains for one MSv4 node on its grid, antennas in ``antenna_names`` order.
+    """Read gain solutions for the selected times, frequencies and antennas.
 
     Args:
-        spec: Gain term, ``gains.qc/NET`` or ``gains.qc::NET``.
-        scan_name: The node's scan name (``str(SCAN_NUMBER)`` for MSv2-backed trees).
-        times_unix: The times to load (unix seconds), all or part of the node's ``time`` coordinate.
-        freqs: The channel frequencies to load in Hz, all or a subset of the node's channels.
-        antenna_names: Antenna names, indexed the way the caller's ant1/ant2 are.
-        field_name: The node's field name; selects on the term's ``FIELD_NAME`` when it has one.
-        revision: Optional revision for the process-local metadata cache.
+        spec: Local gain term, ``gains.qc/NET`` or ``gains.qc::NET``.
+        scan_name: Scan name, the scan number as a string on MSv2-backed trees.
+        times_unix: Requested times in Unix seconds.
+        freqs: Requested channel frequencies in Hz.
+        antenna_names: Antenna names in the order used by the baseline indices.
+        field_name: Optional field name to match against stored field metadata.
+        revision: Optional :func:`gain_revision` for the process-local metadata cache.
 
     Returns:
-        :class:`NodeGains`. Antennas absent from the term get identity gains and are flagged.
+        Gains and flags in the requested order. Missing antennas receive
+        flagged identity gains. Use :func:`read_jones` to check singularity
+        and propagate flags to baselines.
 
     Raises:
-        ValueError: if zero or several partitions match, the grids disagree, no antenna
-            name is in the term, or the term has several directions or an unsupported
-            correlation count.
+        FileNotFoundError: If the term directory is missing.
+        ValueError: If the term is incompatible, a unique partition cannot
+            be selected, the grids disagree or no antenna name matches.
     """
     ds, tsel, fsel = _resolve(spec, scan_name, field_name, times_unix, freqs, revision)
     position = _antenna_positions(spec, ds, antenna_names)
@@ -263,7 +371,14 @@ def load_node_gains(
 
 @dataclass(frozen=True)
 class GainGrid:
-    """Solution grid for sizing each piece and flagging absent data antennas."""
+    """Dimensions of a gain partition for memory planning.
+
+    Attributes:
+        ntime: Number of solution times in the entire partition.
+        nfreq: Number of solution frequencies in the entire partition.
+        nant: Larger of the partition and requested antenna counts.
+        missing: Requested antenna names absent from the partition, in input order.
+    """
 
     ntime: int
     nfreq: int
@@ -283,24 +398,29 @@ def node_gain_grid(
     ncorr: int | None = None,
     revision: str | None = None,
 ) -> GainGrid:
-    """Check, on coordinates only, that a gain term applies to a node's (time, frequency) grid.
+    """Check a gain term against a visibility node without reading solution values.
 
-    Runs exactly the partition selection and alignment :func:`load_node_gains` runs, so a
-    driver can refuse a mismatched term before any worker starts.
+    This uses the same selection and alignment as :func:`load_node_gains`.
+    Full Jones gains require four data correlations and the ``l2`` Stokes weight mode.
 
     Args:
-        spec: Gain term, ``gains.qc/NET`` or ``gains.qc::NET``.
-        scan_name: The node's scan name.
-        times_unix: The node's ``time`` coordinate (unix seconds).
-        freqs: Every channel frequency the node will be imaged at, in Hz.
-        field_name: The node's field name.
-        antenna_names: The node's antenna names; None skips the antenna check.
+        spec: Local gain term, ``gains.qc/NET`` or ``gains.qc::NET``.
+        scan_name: Scan name of the visibility node.
+        times_unix: Selected times in Unix seconds.
+        freqs: Selected channel frequencies in Hz.
+        field_name: Optional field name for partition selection.
+        antenna_names: Requested antenna names. Omit to skip antenna matching.
+        wgt_mode: Imaging weight mode to check against full Jones gains.
+        ncorr: Number of data correlations to check against full Jones gains.
+        revision: Optional :func:`gain_revision` for the process-local metadata cache.
 
     Returns:
-        Gain-grid dimensions and the antenna names absent from the term (their data will be flagged).
+        Dimensions for sizing gain arrays and the names of absent antennas.
 
     Raises:
-        ValueError: as :func:`load_node_gains`.
+        FileNotFoundError: If the term directory is missing.
+        ValueError: If partition selection, grid alignment, antenna matching
+            or compatibility checks fail.
     """
     ds, _, _ = _resolve(spec, scan_name, field_name, times_unix, freqs, revision)
     ngcorr = ds.sizes["correlation"]
@@ -325,7 +445,24 @@ def check_node_grid(
     field_name: str | None = None,
     antenna_names: Sequence[str] | None = None,
 ) -> list[str]:
-    """Validate a gain grid and return missing data antennas."""
+    """Check gain coverage and identify antennas whose data will be flagged.
+
+    Args:
+        spec: Local gain term as accepted by :func:`term_path`.
+        scan_name: Scan name of the visibility node.
+        times_unix: Selected times in Unix seconds.
+        freqs: Selected channel frequencies in Hz.
+        field_name: Optional field name for partition selection.
+        antenna_names: Requested antenna names. Omit to skip antenna matching.
+
+    Returns:
+        Missing antenna names in input order, or an empty list if none are
+        missing or antenna matching was skipped.
+
+    Raises:
+        FileNotFoundError: If the term directory is missing.
+        ValueError: If :func:`node_gain_grid` cannot match the node and term.
+    """
     return list(node_gain_grid(spec, scan_name, times_unix, freqs, field_name, antenna_names).missing)
 
 
