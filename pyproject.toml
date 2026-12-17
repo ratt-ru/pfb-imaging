@@ -181,6 +181,14 @@ pfb = "pfb_imaging.cli:app"
 requires = ["uv_build>=0.8.3,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+# Keep ignored local experiments out of the installed API and generated docs.
+source-exclude = [
+    "src/pfb_imaging/wavelets/convolutions_jax.py",
+    "src/pfb_imaging/deconv/fskclean.py",
+    "src/pfb_imaging/cabs/pfb.yml",
+]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"
