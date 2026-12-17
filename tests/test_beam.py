@@ -118,13 +118,15 @@ def test_check_beam_reach_measures_from_each_pointing_and_refuses_past_the_axis(
         ([950, 1000], "L", "L"),
         ([950, 1000], "", "cannot identify"),
         ([1600, 2700], "", "cannot identify"),
-        ([1400], "U", "outside its beam range"),
+        ([1400], "U", "names U, whose band"),
         ([2500], "", "cannot identify"),
         ([2900], "", "cannot identify"),
         ([2500], "S0", "S0"),
         ([2900], "S4", "S4"),
-        ([2000, 2800], "", "no measured beam"),
-        ([2900], "S3", "no measured beam"),
+        # S1-S3 have beams since landmanbester/meerkat-beams#75
+        ([2000, 2800], "", "S1"),
+        ([2900], "S3-band", "S3"),
+        ([2500], "spw0", "cannot identify"),
         ([np.nan], "L", "finite"),
     ],
 )
@@ -141,11 +143,27 @@ def test_detect_beam_band_from_full_spw(freqs, spw, want):
             "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "MeerKAT+"}),
         }
     )
-    if want not in ("U", "L", "S0", "S4"):
-        with pytest.raises(ValueError, match=want):
+    if want not in ("U", "L", "S0", "S1", "S3", "S4"):
+        with pytest.raises(ValueError, match=want) as err:
             detect_beam_band(node)
+        assert node.path in str(err.value)
     else:
         assert detect_beam_band(node) == want
+
+
+def test_detect_beam_band_refuses_other_telescopes():
+    import xarray as xr
+
+    from pfb_imaging.utils.beam import detect_beam_band
+
+    node = xr.DataTree.from_dict(
+        {
+            "/": xr.Dataset(coords={"frequency": ("frequency", [1.4e9])}),
+            "antenna_xds": xr.Dataset(attrs={"overall_telescope_name": "VLA"}),
+        }
+    )
+    with pytest.raises(ValueError, match="needs a MeerKAT telescope"):
+        detect_beam_band(node)
 
 
 @pytest.mark.parametrize(
@@ -362,6 +380,8 @@ def test_imager_mixed_spw_preflight_and_pass_one_route_the_matching_beam(mixed_b
     checked = {}
 
     class Wizard(_CubeOnly):
+        flip_y = imager_mod.BeamWizard.flip_y
+
         def __init__(self, band, group=None, **kwargs):
             super().__init__(6)
             self.band = (band, group)

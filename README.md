@@ -238,8 +238,9 @@ In `pfb hci`, the sun can be imaged by setting `--target sun --suffix sun`;
 
 Use `--beam-model auto` with `pfb imager`, `pfb degrid` or `pfb hci` to select a measured
 beam for each spectral window of a MeerKAT or MeerKAT+ observation. Supported bands are U,
-L, S0 and S4. Detection uses the full window, including channels outside your frequency
-selection. A receiver label can distinguish UHF and L in their overlapping range.
+L and S0 to S4; meerkat-beams owns the passbands and the matching rules (`meerkat_beams.bands`).
+Detection uses the full window, including channels outside your frequency selection.
+A receiver label can distinguish bands in their overlapping ranges, such as UHF and L.
 If the metadata leaves the choice ambiguous, supply the receiver explicitly.
 
 ## Parallelism settings

@@ -185,6 +185,12 @@ For a paired HCI dirty image the worker also calibrates the unsubtracted column.
 column is the observed input, it supplies both products from one MS read. Both products
 use the final selected samples, including gain flags and per-channel uv cuts.
 
+For an explicit measured band or `--beam-model auto`, the record includes
+`beam_flip_y`, the value of `BeamWizard.flip_y` used to orient `BEAM_SMALL`.
+A missing or changed value requires one `--rebuild-scratch`. This check reads
+the class attribute without opening a beam cube. Runs with `katbeam` or no
+beam keep their previous reuse rules.
+
 For `--beam-model auto`, a fresh pass 1 resolves the receiver on each node’s full
 spectral window. The wizard for a receiver validates the selected frequency extent
 of its own windows. Each piece carries the recipe for its receiver and baseline

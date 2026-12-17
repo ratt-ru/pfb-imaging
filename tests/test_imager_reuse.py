@@ -124,10 +124,29 @@ def test_quack_trims_imager_reads_and_track_geometry(ms_name):
 
 def test_pass1_inputs_are_json_canonical_and_a_beam_object_never_matches():
     a = pass1_inputs(ms=(Path("/x.ms"),), nband=np.int64(3), beam_model="L")
-    assert a == {"ms": ["/x.ms"], "nband": 3, "beam_model": "L"}
+    assert a == {"ms": ["/x.ms"], "nband": 3, "beam_model": "L", "beam_flip_y": imager_mod.BeamWizard.flip_y}
     assert json.loads(json.dumps(a)) == a
     obj = object()
     assert pass1_inputs(beam_model=obj) != pass1_inputs(beam_model=object())
+
+
+@pytest.mark.parametrize("band", ["L", "auto"])
+def test_measured_beam_scratch_requires_matching_orientation(band: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(imager_mod.BeamWizard, "flip_y", False)
+    inputs = pass1_inputs(beam_model=band)
+    legacy = _record({"beam_model": band})
+    assert record_diffs(legacy, inputs) == ["beam_flip_y: None -> False"]
+    record = _record(inputs)
+    assert record_diffs(record, pass1_inputs(beam_model=band)) == []
+
+    monkeypatch.setattr(imager_mod.BeamWizard, "flip_y", True)
+    assert record_diffs(record, pass1_inputs(beam_model=band)) == ["beam_flip_y: False -> True"]
+
+
+@pytest.mark.parametrize("model", [None, "katbeam", "KATBEAM"])
+def test_scratch_without_measured_beam_ignores_orientation(model: str | None) -> None:
+    legacy = _record({"beam_model": model})
+    assert record_diffs(legacy, pass1_inputs(beam_model=model)) == []
 
 
 def test_counts_grid_follows_the_image_only_under_weight_on_image_grid():

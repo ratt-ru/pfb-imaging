@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-11T15:45:54Z
-last_verified_commit: 5be8893
+timestamp: 2026-12-15T15:18:02Z
+last_verified_commit: 71ad0a9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -618,20 +618,22 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 - **Per-window beam selection (#359).** `--beam-model auto` resolves each selected node's
   full spectral window on MeerKAT and MeerKAT+. This precedes frequency cuts because a cut
-  can put a UHF or L observation wholly inside their overlap. Consistent receiver labels
-  in the SPW or frequency-group name can disambiguate it. The measured products are U, L,
-  S0 and S4. Detection also considers the physical S1, S2 and S3 tunings. A narrow
-  unlabelled 2.5 GHz SPW fits S0, S1, S2 and S3 and requires a receiver label or an
-  explicit beam. A full-width S0 or S4 SPW identifies its tuning by frequency alone.
-  Nominal edges take priority. If a channel centre overshoots its nominal edge, its own
-  absolute channel width supplies up to one channel of tolerance. The two edge widths come
-  from MSv4 `CHANNEL_WIDTH` for irregular channels or frequency metadata for regular channels.
-  Ambiguous, contradictory or unsupported metadata raises before imaging or MS
+  can put a UHF or L observation wholly inside their overlap. The passbands (U, L, S0–S4)
+  and the matching rules belong to meerkat-beams: `meerkat_beams.bands.identify_band`
+  (landmanbester/meerkat-beams#75, its D23). An earlier draft kept them here and refused
+  S1–S3 as tunings without a beam; meerkat-beams then published those beams. pfb-imaging
+  only reads what the function needs from the MSv4 node: the window's frequency extent, the
+  receiver labels in the SPW and frequency-group names, and the absolute widths of its two
+  edge channels. Those come from MSv4 `CHANNEL_WIDTH` for irregular channels or frequency
+  metadata for regular ones. Consistent labels disambiguate overlaps. A narrow unlabelled
+  2.5 GHz SPW fits S0, S1, S2 and S3 and requires a receiver label or an explicit beam.
+  A full-width S-band SPW identifies its tuning by frequency alone. Nominal edges take
+  priority; a channel centre that overshoots its edge gets up to its own width of tolerance.
+  Ambiguous, contradictory or non-MeerKAT metadata raises before imaging or MS
   column creation. A mixed-band job builds one recipe per detected band and baseline group.
   The actual frequencies checked are those used on the selected channels (D28, D59).
-  Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py` and the nominal passbands
-  published in [SARAO's MeerKAT instrument table](https://www.sarao.ac.za/wp-content/uploads/2024/04/SARAO_Anniversary_Report20_Resized.pdf#page=43)
-  and [Table A1, "Frequency range of the MeerKAT S sub-bands"](https://academic.oup.com/view-large/500078162).
+  `MEERKAT_BEAM_BANDS` in `utils/hci_common.py` is meerkat-beams' `cache.SUPPORTED_BANDS`.
+  Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py`.
 
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
 
@@ -2537,7 +2539,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   every cache (a reuse across versions warns); `SCRATCH_SCHEMA` is bumped when what pass 1
   writes changes. A beam model
   passed as an object (tests) cannot be compared and never matches. Automatic beam selection
-  has a distinct, case-normalised pass-1 key (#359). As with any input edited in place,
+  has a distinct, case-normalised pass-1 key (#359). Explicit measured bands and
+  `auto` also record `BeamWizard.flip_y` as `beam_flip_y` (#449). An older record
+  without that field cannot establish the orientation of its rendered `BEAM_SMALL`.
+  A per-input check preserves existing scratch for `katbeam` and no-beam runs.
+  As with any input edited in place,
   changing the MS receiver metadata requires `--rebuild-scratch`. Under
   `--weight-on-image-grid` (the default, D66) the counts follow the image, so a change of cell
   or field of view rebuilds, while robustness, `--filter-counts-level`, `--npix-super`,

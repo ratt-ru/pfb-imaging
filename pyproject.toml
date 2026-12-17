@@ -60,7 +60,11 @@ full = [
     # imported directly across src/ and by meerkat-beams' beam_on_grid; it
     # used to arrive only transitively
     "numba ; python_version >= '3.11'",
-    "ray[default,serve]>=2.55.0 ; python_version >= '3.11'",
+    # >=2.60.1: Serve replicas are async actors on 256 KiB fiber stacks, and older Ray
+    # calls into CPython 3.14 there before re-anchoring its stack check, which kills the
+    # degrid replica with "Unrecoverable stack overflow" (ray-project/ray#66399, fixed by
+    # ray-project/ray#67132 in 2.59.2, 2.60.1 and 2.61.0; 2.60.0 lacks it).
+    "ray[default,serve]>=2.60.1 ; python_version >= '3.11'",
     "radiomesh>=0.1.2 ; python_version >= '3.11'",
     "rarg-numba-patterns>=0.0.1 ; python_version >= '3.11'",
     "rarg-python-patterns>=0.0.4 ; python_version >= '3.11'",
@@ -100,7 +104,10 @@ full = [
     # injection needs, flipped like the patterns (landmanbester/meerkat-beams#64).
     # >=0.4.0rc2: the first release without a <3.14 cap; pip refuses every earlier
     # one on Python 3.14 (uv ignores the cap, so only pip installs saw it).
-    "meerkat-beams[full]>=0.4.0rc2 ; python_version >= '3.11'",
+    # >=0.4.0rc3: meerkat_beams.bands, which names the receiver for --beam-model
+    # auto, the S1-S3 beams, and S0/S4 with the channels around 2625 MHz repaired
+    # (landmanbester/meerkat-beams#75).
+    "meerkat-beams[full]>=0.4.0rc3 ; python_version >= '3.11'",
     "xarray ; python_version >= '3.11'",
     # zarr-python 3 (python>=3.11), still writing the v2 format: see
     # pfb_imaging.ZARR_ENV and D62. It allows numcodecs >= 0.16, the first
