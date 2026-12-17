@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-17T09:15:34Z
-last_verified_commit: 718cbd1
+timestamp: 2026-12-17T10:49:35Z
+last_verified_commit: c1b06c9
 ---
 
 # MSv4 DataTree imager pipeline
@@ -157,9 +157,18 @@ once to establish that identity.
 
 Visibility inputs use time, the shared dimension of the two baseline antenna coordinates,
 frequency and polarization, in that order. The calibrated Stokes kernels require
-XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands. A weight column
-or an imager sigma column can omit frequency, polarization, or both. The workers
-broadcast along those axes after converting sigmas to inverse noise power.
+XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands. Both front ends accept
+weight and sigma columns that omit frequency, polarization, or both. Workers convert
+sigma to inverse variance before broadcasting over any missing axes. A supplied
+`--sigma-column` takes precedence over `--weight-column`.
+
+For raw MSv2 `DATA` with `--gain-table`, use `--sigma-column SIGMA_SPECTRUM` when
+`WEIGHT_SPECTRUM` already contains corrected weights. The xarray-ms reader exposes the
+stored spectrum or, if absent, row `SIGMA` broadcast over frequency under this same name.
+The resulting per-hand weights describe the observed data before Jones correction.
+`tests/test_stokes2im.py::test_msv2_sigma_in_both_imagers` checks both sources with and
+without calibration (#458).
+
 The pass-1 memory estimate allows for the contiguous weight spectrum used by the kernel.
 The planners check the dimension names and correlation labels before loading visibilities
 or replacing an output. The same checks guard direct worker calls.

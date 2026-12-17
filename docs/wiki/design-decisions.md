@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-15T15:18:02Z
-last_verified_commit: 71ad0a9
+timestamp: 2026-12-17T10:49:35Z
+last_verified_commit: c1b06c9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -2180,11 +2180,13 @@ update it (and this page's `last_verified_commit`) in the same session.
     are flagged, with a driver warning. The driver runs the same selection and alignment on
     coordinates only (`gains.check_node_grid`) for every node before Ray starts, so a bad term
     fails in seconds rather than in a worker hours in. Gain flags are honoured.
-  - **Refused before Ray**, as is every planning or column error, all before `--overwrite`
-    deletes an existing cube: originally `--weight-grid-out` (now supported with robustness, #360), `--transfer-model-from`, `--sigma-column`
-    (xarray-ms does not expose SIGMA, `docs/msv4_issues.md` issue 8), `nworkers < 1`, `--natural-grad` without a PSF twice the image size
-    (its Hessian assumes it), rephasing or `--target` without python-casacore, and correlations
-    in a non-canonical order.
+  - **Input noise** (#374, #458). HCI now accepts `--sigma-column SIGMA_SPECTRUM` with
+    or without a gain table. The pinned xarray-ms exposes either a stored spectrum or
+    broadcast row sigmas under that name (see `docs/msv4_issues.md` issue 8).
+  - **Refused before Ray** and before `--overwrite` deletes an existing cube are missing
+    columns, `--transfer-model-from`, `nworkers < 1`, `--weight-grid-out` without robustness,
+    `--natural-grad` without a PSF twice the image size (its Hessian assumes it), rephasing
+    or `--target` without python-casacore, and correlations in a non-canonical order.
   - **Behaviour that differs from `hci`, and will show in the side-by-side runs:**
     - Two partitions mapping to one output image raise.
     - `FLAG_ROW` is ignored: xarray-ms reads it only when `FLAG` is absent, so a row flagged only
@@ -2239,7 +2241,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   `utils/stokes2vis_msv4.py` -> `utils/stokes2vis.py`, and their tests.
 - **Current option contract** of `pfb hci` (all from `hci-msv4`): selection by
   `--field-names`/`--spw-names`/`--scan-names`; `--temp-dir` and `--check-ants` gone;
-  `--sigma-column` and `--transfer-model-from` refused; gain flags honoured;
+  `--sigma-column` supported since #458, `--transfer-model-from` refused, gain flags honoured,
   `FLAG_ROW` not (D60's list of differences is the full one).
 - **Storage order** (#412). The default legacy layout keeps existing consumers' axis names
   and order. `--output-format xradio` writes the breifast-compatible 0.0.2 scaffold directly
