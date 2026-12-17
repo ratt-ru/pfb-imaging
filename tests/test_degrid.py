@@ -2007,19 +2007,16 @@ def test_degrid_refuses_malformed_antenna_groups_without_a_beam(degrid_ms, simpl
         )
 
 
-def _spectral_mds(ms_name, path, method, bounds=None):
+def _spectral_model(method="tent", bounds=None, radec=(0.0, 0.0)):
     """`simple_mds`'s component and grid, histopolated over two bands spanning the test MS.
 
     Bands [0.95, 1.35) and [1.35, 1.75) GHz hold the MS's channels 1.0-1.3 and
     1.4-1.7 GHz; the anchors sit off the band centres, as the imager's weighted
     `freq_out` does (D28).
     """
-    import arcae
     from pfb_model_spec.utils.io import build_mds_dataset
     from pfb_model_spec.utils.modelspec import fit_image_cube
 
-    with arcae.table(f"{ms_name}::FIELD") as tab:
-        radec = np.asarray(tab.getcol("PHASE_DIR")).squeeze()
     nx, ny = 64, 32
     image = np.zeros((1, 2, 1, ny, nx))
     image[0, 0, 0, 9, 40] = 1.0
@@ -2028,7 +2025,7 @@ def _spectral_mds(ms_name, path, method, bounds=None):
     freqs = np.array([1.12e9, 1.53e9])
     bounds = np.array([[0.95e9, 1.35e9], [1.35e9, 1.75e9]]) if bounds is None else bounds
     fit = fit_image_cube(times, freqs, image, wgt=np.ones((1, 2, 1)), method=method, freq_bounds=bounds)
-    ds = build_mds_dataset(
+    return build_mds_dataset(
         *fit,
         times,
         freqs,
@@ -2045,6 +2042,15 @@ def _spectral_mds(ms_name, path, method, bounds=None):
         "test",
         freq_bounds=bounds,
     )
+
+
+def _spectral_mds(ms_name, path, method, bounds=None):
+    """Write the model at the Measurement Set's phase centre for visibility tests."""
+    import arcae
+
+    with arcae.table(f"{ms_name}::FIELD") as tab:
+        radec = np.asarray(tab.getcol("PHASE_DIR")).squeeze()
+    ds = _spectral_model(method, bounds, radec)
     ds.to_zarr(str(path), mode="w")
     return str(path), ds
 
@@ -2326,21 +2332,21 @@ def test_degrid_region_flat_holds_the_band_frequency(degrid_ms, tmp_path):
         (slice(6, 8), 1.65e9),  # centred beyond every band: the chunk's own mean
     ],
 )
-def test_flat_freq(degrid_ms, tmp_path, chan, expected):
+def test_flat_freq(chan, expected):
     from pfb_imaging.utils.degrid import flat_freq
 
     bounds = np.array([[0.95e9, 1.35e9], [1.35e9, 1.55e9]])
-    _, mds_ds = _spectral_mds(degrid_ms, tmp_path / "tent.mds", "tent", bounds=bounds)
+    mds_ds = _spectral_model(bounds=bounds)
     freq = 1.0e9 + 1.0e8 * np.arange(8)
     assert flat_freq(mds_ds, freq[chan]) == pytest.approx(expected)
     assert flat_freq(mds_ds, freq[chan][::-1]) == pytest.approx(expected)
 
 
-def test_flat_freq_without_band_bounds(simple_mds):
+def test_flat_freq_without_band_bounds():
     """A model that records no band edges falls back to the chunk's unweighted mean (D39)."""
     from pfb_imaging.utils.degrid import flat_freq
 
-    ds = simple_mds[1].drop_vars("freq_bounds")
+    ds = _spectral_model().drop_vars("freq_bounds")
     assert flat_freq(ds, np.array([1.0e9, 1.1e9])) == pytest.approx(1.05e9)
 
 
@@ -2352,10 +2358,10 @@ def test_flat_freq_without_band_bounds(simple_mds):
         ("linear", slice(3, 4), [1.3e9]),  # one channel has nothing to interpolate
     ],
 )
-def test_chunk_eval_freqs(degrid_ms, tmp_path, spectral, chan, expected):
+def test_chunk_eval_freqs(spectral, chan, expected):
     from pfb_imaging.utils.degrid import chunk_eval_freqs
 
-    _, mds_ds = _spectral_mds(degrid_ms, tmp_path / "tent.mds", "tent")
+    mds_ds = _spectral_model()
     freq = 1.0e9 + 1.0e8 * np.arange(8)
     np.testing.assert_allclose(chunk_eval_freqs(mds_ds, freq[chan], spectral), expected)
     np.testing.assert_allclose(chunk_eval_freqs(mds_ds, freq[chan][::-1], spectral), expected)
@@ -2428,7 +2434,11 @@ def test_degrid_linear_runs_through_the_driver(degrid_ms, tmp_path, pctable):
         log_directory=str(tmp_path / "logs"),
     )
     with pctable(degrid_ms, ack=False) as tab:
-        assert np.any(np.asarray(tab.getcol("MODEL_DATA")) != 0)
+        # The first band's parallel hands fall by about 20% across its four
+        # channels. Dropping spectral="linear" still writes nonzero data.
+        amplitudes = np.abs(tab.getcol("MODEL_DATA")[:, :4, (0, 3)])
+    assert np.all(amplitudes > 0)
+    assert np.all(amplitudes[:, 0] - amplitudes[:, -1] > 0.1 * amplitudes[:, 0])
 
 
 @pytest.fixture(scope="module")
@@ -2600,13 +2610,10 @@ def test_work_items_follow_the_model_bands_and_shift_by_chan0():
     assert regions == [slice(2, 3), slice(3, 8)]
 
 
-def test_degrid_chunks_follow_the_model_bands(degrid_ms, tmp_path, pctable, monkeypatch):
+def test_degrid_chunks_follow_the_model_bands(degrid_ms, tmp_path, monkeypatch):
     """The driver hands the model's band edges to the chunking, so no chunk straddles two bands."""
-    import pfb_imaging.core.degrid as degrid_mod
-
+    degrid_mod = _no_ray(monkeypatch)
     mds_path, _ = _spectral_mds(degrid_ms, tmp_path / "tent.mds", "tent", bounds=_UNEVEN)
-    with pctable(degrid_ms, readonly=False, ack=False) as tab:
-        tab.putcol("MODEL_DATA", np.zeros((21060, 8, 4), np.complex64))
     recorded = []
     chunks = degrid_mod.frequency_chunks
 
@@ -2616,15 +2623,13 @@ def test_degrid_chunks_follow_the_model_bands(degrid_ms, tmp_path, pctable, monk
         return out
 
     monkeypatch.setattr(degrid_mod, "frequency_chunks", spy)
-    degrid_mod.degrid(
-        [degrid_ms],
-        str(tmp_path / "out"),
-        channels_per_chunk=4,
-        mds=mds_path,
-        product="I",
-        nworkers=1,
-        nthreads=1,
-        progressbar=False,
-        log_directory=str(tmp_path / "logs"),
-    )
+    with pytest.raises(AssertionError, match="init_ray was called"):
+        degrid_mod.degrid(
+            [degrid_ms],
+            str(tmp_path / "out"),
+            channels_per_chunk=4,
+            mds=mds_path,
+            product="I",
+            log_directory=str(tmp_path / "logs"),
+        )
     assert recorded and all(r == [slice(0, 3), slice(3, 6), slice(6, 8)] for r in recorded)
