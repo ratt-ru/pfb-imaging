@@ -48,8 +48,7 @@ What skips now is only what genuinely needs the extra, and each declares it for 
 |---|---|---|
 | the `pctable` fixture | python-casacore | casacore's *write* API — `addrows`, `putcell` on subtables, `removecols` — which arcae does not expose |
 | `drop_column`, `make_multi_spw_ms` | python-casacore | same |
-| `test_stokes_vis_beam_on_image_grid` | pyrap | rephasing calls africanus' `synthesize_uvw` |
-| the `needs_rephasing` fixture (`--phase-dir`, `--target` tests in `test_imager.py`, `test_hci.py`) | pyrap | `utils/astrometry` wraps pyrap measures |
+| the `needs_measures` fixture | pyrap | explicit CASA measures checks, HCI target resolution and named imager targets. Ordinary rephasing runs with katpoint. |
 | the `l_band_wizard` fixture (`test_hci_common.py`) | gdown, unless the L cube is already staged | the cube downloads through gdown, which `[full]` brings in through `meerkat-beams[full]`; it skips only in an environment built by hand |
 
 No test needs dask-ms any more: `ms_meta`, `sky_truth` and every test that writes the MS go
@@ -115,10 +114,10 @@ wiki design-decisions D14).
 `pyproject.toml`'s `addopts` carries `-m "not slow"`, so the bare command is the loop:
 
 ```bash
-uv run pytest tests/          # 1462 tests, ~115 s -- run THIS
+uv run pytest tests/          # 1482 tests, ~115 s -- run THIS
 ```
 
-(Without the `[casacore]` extra 12 of those skip -- casacore's write API and rephasing; the rest pass. Counts here are *collected*
+(Without `[casacore]`, tests requiring its write API or measures skip. Counts here are *collected*
 counts, which `scripts/check_docs.py` measures and checks — pass/skip totals are not pinned
 because they depend on which extras are installed.)
 
@@ -158,7 +157,7 @@ since setup-uv prunes pre-built wheels before saving. The numba cache is not war
 because that means running the suite, so a PR's first run JIT-compiles cold and its later
 pushes restore their own cache.
 
-The slow set is 85 of the 1547 collected tests and ~80% of the suite's wall time, so running it
+The slow set is 85 of the 1567 collected tests and ~80% of the suite's wall time, so running it
 on every leg of every push was the bulk of the repo's CI bill. `ci.yml` still runs
 `pytest -m slow --collect-only` as a guard, so a broken marker or `-m` override cannot silently
 empty `acceptance.yml` (pytest exits 5 when a selection collects nothing) — that guard matters

@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-17T10:49:35Z
-last_verified_commit: c1b06c9
+timestamp: 2026-12-17T14:19:26Z
+last_verified_commit: ea980f9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -388,12 +388,37 @@ update it (and this page's `last_verified_commit`) in the same session.
   the abandoned `imager_rephase_and_interp_beam` branch onto the (Y, X) imager.
 - **Decision:** Pass 1 rephases data+UVW to a common phase centre (`--phase-dir`, defaulting to
   the field barycentre for multi-field selections) BEFORE weighting/averaging/COUNTS,
-  chgcentre-style (w-difference phase rotation). Both old and new UVW are synthesized through
-  the same casacore-measures call and only the DIFFERENCE is applied — to the phases and to the
-  stored coordinates (`uvw + (uvw_new - uvw_old)`) — so the measures-vs-MS earth-orientation
-  systematic (~1e-5 relative, scaling with baseline length) cancels instead of decorrelating
-  off-axis sources (#280 remains open for a katpoint-based synthesis). `--target` shifts the
-  image centre within the tangent plane via the existing `center_x/center_y` machinery; the
+  chgcentre-style (w-difference phase rotation). Both imagers preflight the selected UVW
+  engine per measurement set (#280, #451). Auto compares katpoint and available casacore
+  measures on the first rephased partition with usable cross baselines. An empty partition
+  leaves the choice open. Explicit engines report projection failures. Auto can use the
+  other engine if one fails.
+  - **Reference frame.** Resolve the telescope from `antenna_xds.overall_telescope_name`
+    and send the geodetic reference with the plan. Measures uses the CASA observatory.
+    Katpoint uses the katdal MeerKAT array reference (−30°42′39.8″, 21°26′38.0″, 1086.6 m)
+    or the CASA observatory for other known telescopes. Both can fall back to station zero.
+    The reference sets the frame. Station offsets can use any common origin and avoid
+    subtracting geocentric coordinates after projection. Keep the input Unix timestamps
+    for katpoint and convert to MJD seconds only at the measures boundary.
+  - **Direct synthesis.** Each rotating partition must agree to 10 nm plus 10⁻¹⁰ of
+    baseline length on up to twelve cross baselines at each of three spread times.
+    If all three are empty, search contiguous blocks for usable times. A mismatch or a
+    finite `TIME_CENTROID` over 1 µs from `TIME` selects differential rotation for that MS.
+    This preserves the recorded sampling when Earth orientation tables differ or the rows
+    were averaged at offset centroids (a 10 s offset gave a 0.65 m w error on the VLA fixture).
+    Probe and centroid blocks contain at most 65,536 rows or one complete integration.
+  - **Katpoint exceptions.** A rounded MSv2 timestamp can change katpoint's finite-difference
+    UV basis at an isolated time. Check one long cross baseline at each remaining integration.
+    Use differential rotation at the mismatches and direct synthesis elsewhere. Above 64
+    exceptional timestamps use differential mode throughout to bound the plan size. On
+    Sgr A scan 42, correcting two of 112 integrations brought the maximum UVW round-trip
+    error from 3.72 mm to 2.01 nm.
+  - **HCI mosaics.** The single-MS scan knows the selected fields and skips probing a native
+    centre. For an implicit centre spanning several MSs, retain compact samples and centroid
+    decisions from the initial scans. Resolve only off-centre samples in the same process
+    pool once the barycentre is known. No MS needs a second planning open.
+- **Target and beam.** `--target` shifts the image centre within the tangent plane via
+  the existing `center_x/center_y` machinery. The
   off-centre PSF ramp is predicted adjoint-by-construction (dirty2vis of a unit delta), and
   `set_wcs` carries the offset as a CRPIX shift (CRVAL stays the tangent point — facet
   convention). **Beams are computed in pass 1 and placed on the output image grid in pass 2**
@@ -426,7 +451,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   weighting).
 - **Source:** commit 502fe90 (port; original work 7dcc892/649c0ce/9bc16cc/ ef9ae6e on the
   abandoned branch); `tests/test_imager.py` (rephase round-trip + stokes_vis rephase unit),
-  `tests/test_coords.py`.
+  `tests/test_coords.py`, `tests/test_uvw.py`, `tests/test_uvw_partitions.py`, `tests/test_hci_plan.py`.
 
 
 ### D22 — The wgridder n-term is folded into the stored BEAM; divide_by_n stays False
@@ -532,12 +557,9 @@ update it (and this page's `last_verified_commit`) in the same session.
      displaced by a constant `-2·(field→tangent)` translation — a whole-image shift, not
      decorrelation. In a mosaic each field then shifts by 2× its offset from the common tangent,
      so the error grows with distance from centre: the #263 signature.
-  2. **Differential rephasing** (mirrors D21 / #280). Synthesize BOTH the old and new uvw through
-     the same `synthesize_uvw` call and apply only the difference — `w_diff = w_new − w_ref`,
-     `uvw = uvw + (uvw_new − uvw_ref)` — while the injection's `uvw_old` stays the **MS's own**
-     uvw. hci previously diffed the synthesized new-centre w against the MS's *recorded* w and
-     replaced uvw wholesale (`uvw = uvw_new`), leaking the measures-vs-MS earth-orientation
-     systematic (~1e-5 of baseline length, scaling with it) into both phase and sampling.
+  2. **Rephasing** follows the per-MS match in D21. The injection's `uvw_old` always uses
+     the original recorded coordinates. Its delay is the same `w_diff` used to rotate the
+     observed visibilities in either mode, direct or differential.
   3. **1/n.** The RIME point-source visibility is `I/n·fringe`; injection scales `dspec /= n0t`
      (`n0t = √(1−l²−m²)`, a per-source scalar; imaging is `divide_by_n=True`). Amplitude-only —
      small on-axis, growing towards the field edge and at low declination.
@@ -1422,8 +1444,8 @@ update it (and this page's `last_verified_commit`) in the same session.
   recipe fails at parse time rather than silently meaning something else.
 - **What fell out with it:** `distributed` left the dependency set entirely, `operators/gridder.py`
   became dask-free (the `comps2vis` stack had no other importer), and `core/degrid` joined the
-  casacore-free entry points. `[casacore]` still exists: rephasing and `--target`, in `imager`
-  and `hci`, need python-casacore's measures.
+  casacore-free entry points. D70 lists the remaining measures and target options that
+  need the `[casacore]` extra.
 - **Current option contract** (names not integer ids; `_per_chunk`; `--ray-address`):
   `.agents/rules/architecture.md` §6.
 - **Source:** issues #278, #330.
@@ -2185,8 +2207,8 @@ update it (and this page's `last_verified_commit`) in the same session.
     broadcast row sigmas under that name (see `docs/msv4_issues.md` issue 8).
   - **Refused before Ray** and before `--overwrite` deletes an existing cube are missing
     columns, `--transfer-model-from`, `nworkers < 1`, `--weight-grid-out` without robustness,
-    `--natural-grad` without a PSF twice the image size (its Hessian assumes it), rephasing
-    or `--target` without python-casacore, and correlations in a non-canonical order.
+    `--natural-grad` without a PSF twice the image size (its Hessian assumes it), explicit
+    measures rephasing or `--target` without python-casacore, and correlations in a non-canonical order.
   - **Behaviour that differs from `hci`, and will show in the side-by-side runs:**
     - Two partitions mapping to one output image raise.
     - `FLAG_ROW` is ignored: xarray-ms reads it only when `FLAG` is absent, so a row flagged only
@@ -2730,9 +2752,8 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   cap, and every requirement in either extra carries `python_version >= '3.11'`.
 - **Rationale:**
   - `x86` added nothing the marker did not already do.
-  - `casacore` has to stay optional: python-casacore has no aarch64 release, and only two
-    options need it (rephasing and `--target`). Porting them off it is #280, and the extra
-    stays optional after that.
+  - `casacore` has to stay optional: python-casacore has no aarch64 release, and only explicit measures rephasing and the target options below need it. Auto can use
+    katpoint without casacore (#280).
   - Packaging has no per-extra `requires-python`: PEP 508 markers apply to single
     requirements. So the marker goes on every line. A single-marker inner extra
     (`full = ["pfb-imaging[full-deps] ; ..."]`) was rejected: it shows users a third extra,
@@ -2752,14 +2773,14 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - On 3.10, `pip install "pfb-imaging[full,casacore]"` installs exactly the lightweight set.
   - The options that need casacore declare it in their cab metadata
     (`StimelaMeta(metadata={"requires_extra": "casacore"})`, landmanbester/hip-cargo#132):
-    `hci`'s `--phase-dir` and `--target`, and `imager`'s `--phase-dir`. hip-cargo's
+    `hci`'s `--target`. hip-cargo's
     pre-flight checks the extra before any work when such an option is set, so
     `--backend auto` falls back to the container and `--backend native` stops with a message
     naming the extra. `imager`'s `--target` declares nothing, because a coordinate target is an
     offset and needs no casacore.
   - What the metadata cannot see is still checked inside the core call, before Ray starts,
-    and raises an `ImportError` naming the extra: a named `imager --target`, and rephasing
-    implied by selecting several fields. Being inside the core call, it is an error, not a
+    and raises an `ImportError` naming the extra: a named `imager --target`, and explicit
+    measures rephasing. Being inside the core call, it is an error, not a
     container fallback.
   - Requirements added to an extra must carry the marker.
 - **Source:** `pyproject.toml` (`[project.optional-dependencies]`),

@@ -621,16 +621,9 @@ def degrid_ms(ms_name, tmp_path):
 
 
 @pytest.fixture
-def needs_rephasing():
-    """Skip unless rephasing can run.
-
-    `--phase-dir`, any multi-field selection and `--target` all go through
-    `utils/astrometry.synthesize_uvw` / `get_coordinates`, which wrap pyrap
-    measures -- the one part of the *imaging* path that still needs
-    python-casacore (#330). Everything else in `imager` reaches the MS through
-    arcae.
-    """
-    pytest.importorskip("pyrap.measures", reason="rephasing needs the [casacore] extra")
+def needs_measures() -> None:
+    """Skip only checks requiring CASA measures or target resolution."""
+    pytest.importorskip("pyrap.measures", reason="CASA measures needs the [casacore] extra")
     # pyrap goes through the same libcasa_python3 converters as casacore.tables
     require_casacore()
 

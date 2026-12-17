@@ -78,8 +78,13 @@ def test_quack_shared_scan_partitions(dts):
     assert (middle_only.time0, middle_only.ntime) == q["/middle"]
 
 
-def test_whole_scan_is_one_image(dts):
-    plan = plan_images(dts, integrations_per_image=-1, channels_per_image=-1, images_per_chunk=128)
+def test_whole_scan_is_one_image(dts, monkeypatch):
+    monkeypatch.setattr("pfb_imaging.core.hci.choose_uvw_plan", lambda *args: pytest.fail("same-centre UVW probe"))
+    direction = np.asarray(next(iter(select_vis_nodes(dts[0]))).field_radec) + [2 * np.pi, 0]
+    plan = plan_images(
+        dts, integrations_per_image=-1, channels_per_image=-1, images_per_chunk=128, uvw_probe=("auto", direction)
+    )
+    assert not plan.uvw_plans
     assert len(plan.items) == 1 and plan.out_times.size == 1
 
 
@@ -216,3 +221,45 @@ def test_plan_ms_in_processes_matches_one_process(ms_name, tmp_path, pctable):
         t.putcol("TIME_CENTROID", t.getcol("TIME_CENTROID") + 1.0e5)
     ms = [ms_name, second]
     _same_plan(plan_ms(ms, nprocs=2, images_per_chunk=2, **_KW), plan_ms(ms, nprocs=1, images_per_chunk=2, **_KW))
+
+
+def test_implicit_mosaic_opens_each_ms_once(ms_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two pointings need a barycentre but each planning tree must close before the next opens."""
+    events = []
+    original_open = xr.open_datatree
+    original_close = xr.DataTree.close
+
+    def open_field(name: str, **kwargs) -> xr.DataTree:
+        assert not events or events[-1] == "close"
+        events.append("open")
+        tree = original_open(name, **kwargs)
+        node = _node([tree])
+        if len(events) > 1:
+            node.ds = node.ds.assign_coords(time=node.time + 1e5)
+            node["TIME_CENTROID"] = node.TIME_CENTROID + 1e5
+            group = node.attrs["data_groups"]["base"]
+            field = node[group["field_and_source"].rsplit("/", 1)[-1]]
+            field["FIELD_PHASE_CENTER_DIRECTION"] = field.FIELD_PHASE_CENTER_DIRECTION + [0.01, 0.0]
+        return tree
+
+    def close(tree: xr.DataTree) -> None:
+        events.append("close")
+        original_close(tree)
+
+    monkeypatch.setattr(xr, "open_datatree", open_field)
+    monkeypatch.setattr(xr.DataTree, "close", close)
+    plan = plan_ms([ms_name, ms_name], uvw_probe=("katpoint", None), images_per_chunk=2, **_KW)
+    assert events == ["open", "close", "open", "close"]
+    assert plan.implicit_centre is not None
+    assert set(plan.uvw_plans) == {0, 1}
+    assert all(p.sampled and p.engine == "katpoint" for p in plan.uvw_plans.values())
+
+
+def test_native_single_ms_skips_uvw_samples(ms_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args, **kwargs) -> None:
+        pytest.fail("native centre should skip UVW preflight")
+
+    monkeypatch.setattr("pfb_imaging.core.hci.uvw_probe_sample", unexpected)
+    monkeypatch.setattr("pfb_imaging.core.hci.choose_uvw_plan", unexpected)
+    plan = plan_ms([ms_name], uvw_probe=("auto", None), images_per_chunk=2, **_KW)
+    assert plan.implicit_centre is None and not plan.uvw_plans

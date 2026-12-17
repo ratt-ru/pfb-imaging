@@ -111,7 +111,7 @@ def test_scratch_retained_by_default(ms_name, tmp_path):
 
 
 def test_rephasing_without_casacore_names_the_extra_before_ray(ms_name, tmp_path, monkeypatch):
-    """Without pyrap, a rephasing run fails on the driver naming [casacore] (#404).
+    """Without pyrap, an explicit measures rephasing run fails on the driver naming [casacore] (#404).
 
     It used to start Ray, submit pass 1 and die inside the task with a bare
     ModuleNotFoundError. The test MS has one field, so only an off-centre
@@ -126,6 +126,7 @@ def test_rephasing_without_casacore_names_the_extra_before_ray(ms_name, tmp_path
             product="I",
             field_of_view=1.0,
             phase_dir="00:00:00,-80:00:00",
+            uvw_engine="measures",
             overwrite=True,
             keep_ray_alive=True,
         )
@@ -452,7 +453,7 @@ def test_stokes_vis_resolves_a_multiton_beam(ms_name, tmp_path):
     assert recipe.attrs["beam_model"] == "katbeam"
 
 
-def test_stokes_vis_rephases_to_new_centre(sky_truth, ms_name, tmp_path, needs_rephasing):
+def test_stokes_vis_rephases_to_new_centre(sky_truth, ms_name, tmp_path):
     """Rephasing changes phases and UVW only; attrs record both centres.
 
     sky_truth guarantees non-zero DATA (the phases-differ assertion is
@@ -479,7 +480,7 @@ def test_stokes_vis_rephases_to_new_centre(sky_truth, ms_name, tmp_path, needs_r
 
 
 @pytest.mark.slow
-def test_imager_rephase_roundtrip(sky_truth, ms_name, tmp_path, needs_rephasing):
+def test_imager_rephase_roundtrip(sky_truth, ms_name, tmp_path):
     """Rephasing to an offset phase_dir with target back at the original field
     centre reproduces the unrephased image -- compared projection-aware.
 
@@ -592,7 +593,7 @@ def _placed(ds, cell, radec_grid=None):
     return partition_beam(ds, grid, cell, 64, 64)
 
 
-def test_stokes_vis_beam_on_image_grid(ms_name, tmp_path, needs_rephasing):
+def test_stokes_vis_beam_on_image_grid(ms_name, tmp_path):
     """The pass-1 piece carries the field-centred beam, and pass 2's placement
     keeps its peak at the FIELD pointing (where the antennas point) under
     rephasing, not at the tangent point.

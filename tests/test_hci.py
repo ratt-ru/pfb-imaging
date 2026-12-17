@@ -369,7 +369,7 @@ def test_hci_refuses_rephasing_without_casacore_before_ray(ms_name, tmp_path, mo
     )
     monkeypatch.setattr(hci_module, "init_ray", lambda *a, **k: pytest.fail("Ray was started"))
     with pytest.raises(ImportError, match="python-casacore"):
-        hci_core([ms_name], str(tmp_path / "x.zarr"), phase_dir="00:20:00,-30:00:00", **COMMON)
+        hci_core([ms_name], str(tmp_path / "x.zarr"), phase_dir="00:20:00,-30:00:00", uvw_engine="measures", **COMMON)
 
 
 # ---- ported from the retired dask hci's tests ----
@@ -583,7 +583,7 @@ def _as_parsed_phase_dir(ra, dec):
 
 
 @pytest.mark.slow
-def test_hci_injected_sources_land_on_their_pixels_when_rephased(writable_ms, ms_meta, tmp_path, needs_rephasing):
+def test_hci_injected_sources_land_on_their_pixels_when_rephased(writable_ms, ms_meta, tmp_path):
     """A chgcentre w-difference sign error displaced every source by -2*(field -> tangent) (breifast#263).
 
     Sources are injected about the rephasing centre, on which the image is centred.
@@ -619,7 +619,7 @@ def test_hci_injected_sources_land_on_their_pixels_when_rephased(writable_ms, ms
 
 
 @pytest.mark.slow
-def test_hci_target_recentres_the_grid(writable_ms, ms_meta, tmp_path, needs_rephasing):
+def test_hci_target_recentres_the_grid(writable_ms, ms_meta, tmp_path, needs_measures):
     """``--target`` centres the image, and labels its coords, on the target rather than the phase centre."""
     _clear_flags(writable_ms)
     nx, ny, _, _, _, cell_rad, _ = set_image_size(ms_meta.max_blength, ms_meta.max_freq, 0.5, 2.0)
@@ -653,14 +653,14 @@ def test_hci_target_recentres_the_grid(writable_ms, ms_meta, tmp_path, needs_rep
     assert_allclose(ds.Y.values[ny // 2], tc.dec.deg, atol=1e-9)
 
 
-def test_hci_rejects_a_moving_target_across_several_images(ms_name, tmp_path, needs_rephasing):
+def test_hci_rejects_a_moving_target_across_several_images(ms_name, tmp_path, needs_measures):
     """``--target Sun`` moves between images, so one shared X/Y axis cannot label them all."""
     with pytest.raises(ValueError, match="solar-system body"):
         hci_core([ms_name], str(tmp_path / "x.zarr"), **FOV_RUN, target="Sun", integrations_per_image=20)
 
 
 @pytest.mark.slow
-def test_hci_accepts_a_moving_target_in_a_single_image(ms_name, ms_meta, tmp_path, needs_rephasing):
+def test_hci_accepts_a_moving_target_in_a_single_image(ms_name, ms_meta, tmp_path, needs_measures):
     """One image has one target position: coords and FITS CRVAL are the body's at that time."""
     from pfb_imaging.utils.astrometry import resolve_target_radec  # deferred: pyrap ([casacore]) at module scope
 

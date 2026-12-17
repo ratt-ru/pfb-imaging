@@ -55,9 +55,9 @@ Before any work, the generated wrapper's pre-flight checks the `full` extra from
 metadata, and also the extra named by any option set away from its default that declares
 `StimelaMeta(metadata={"requires_extra": "<extra>"})`. A missing extra falls back to the
 container under `--backend auto`. **An option that needs `casacore` declares it**: today
-`hci --phase-dir/--target` and `imager --phase-dir`
+`hci --target`
 (`tests/test_optional_extras.py::test_options_declare_the_casacore_extra`). A need that
-depends on the option's value, such as a named `imager --target`, cannot be declared; check it
+depends on the option's value, such as `--uvw-engine measures` or a named `imager --target`, cannot be declared; check it
 in `core/` before Ray starts instead (D70).
 
 ## 5. Mathematical Operators

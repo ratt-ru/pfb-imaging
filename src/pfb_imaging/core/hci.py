@@ -7,9 +7,10 @@ import multiprocessing
 import os
 import time
 from collections import Counter, deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from itertools import repeat
 from pathlib import Path
 
 import fsspec
@@ -37,7 +38,7 @@ from pfb_imaging.utils.hci_common import (
 )
 from pfb_imaging.utils.hci_xradio import xradio_scaffold
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env
-from pfb_imaging.utils.misc import check_gridder_epsilon, set_image_size, to_mjd_time
+from pfb_imaging.utils.misc import check_gridder_epsilon, parse_sky_coords, set_image_size, to_mjd_time
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     get_engine,
@@ -49,6 +50,15 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, uri_and_fs
 from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, HciConfig
+from pfb_imaging.utils.uvw import (
+    UVWPlan,
+    UVWProbe,
+    choose_uvw_plan,
+    log_uvw_plans,
+    same_phase_centre,
+    uvw_probe_sample,
+    validate_uvw_engine,
+)
 from pfb_imaging.utils.weighting import UVSelection
 
 # module scope so the spawned planning processes, which re-import this module, filter too
@@ -109,6 +119,8 @@ class HciPlan:
     max_freq: float
     all_times: np.ndarray  # unique MJD integration times over the selection (transients)
     all_freqs: np.ndarray  # unique channel frequencies of the selected nodes' full spws (transients)
+    uvw_plans: dict[int, UVWPlan] = field(default_factory=dict)
+    implicit_centre: str | None = None
     nodes: dict[tuple[int, str], PlannedNode] = field(default_factory=dict)  # (ms_index, path) -> node
     # (nband,) Hz, the summed CHAN_WIDTH of each band's channels: the XRadio channel_width
     bandwidth: np.ndarray | None = None
@@ -124,6 +136,9 @@ class _MsScan:
     all_times: list = field(default_factory=list)
     all_freqs: list = field(default_factory=list)
     nodes: dict = field(default_factory=dict)
+    uvw_plans: dict[int, UVWPlan] = field(default_factory=dict)
+    implicit_centre: str | None = None
+    probes: dict[int, list[tuple[np.ndarray, UVWProbe | None]]] = field(default_factory=dict)
     max_blength: float = 0.0
     max_freq: float = 0.0
 
@@ -156,12 +171,14 @@ def _scan_tree(
     auto_beam: bool = False,
     quack: int = 0,
     visibility_columns: VisibilityColumns | None = None,
+    uvw_probe: tuple[str, np.ndarray | None] | None = None,
+    defer_uvw: bool = False,
 ) -> _MsScan:
     """Plan one opened MS: its selected nodes and their image regions."""
     scan = _MsScan()
     raw, radecs, all_times, all_freqs, nodes = scan.raw, scan.radecs, scan.all_times, scan.all_freqs, scan.nodes
     max_blength, max_freq = 0.0, 0.0
-    for sel in select_vis_nodes(
+    selected = select_vis_nodes(
         dt,
         data_group=data_group,
         field_names=field_names,
@@ -171,17 +188,32 @@ def _scan_tree(
         freq_max=freq_max,
         quack=quack,
         chronological=True,
-    ):
+    )
+    if selected and uvw_probe and uvw_probe[1] is None and not defer_uvw:
+        # With just one MS we know the mosaic centre before reading any samples.
+        fields = np.array([sel.field_radec for sel in selected])
+        scan.implicit_centre = default_phase_dir(fields[:, 0] % (2 * np.pi), fields[:, 1])
+        uvw_probe = (uvw_probe[0], parse_sky_coords(scan.implicit_centre)) if scan.implicit_centre else None
+    for sel in selected:
         node = dt[sel.path]
         group = node.ds.attrs["data_groups"][data_group]
         imaging_basis(sel.corr_types)
         if visibility_columns is not None:
             visibility_columns.validate(node.ds, group)
-        ds = node.ds.isel(time=sel.time_index()) if quack or sel.time_order is not None else node.ds
+        if quack or sel.time_order is not None:
+            node = node.isel(time=sel.time_index())
+        ds = node.ds
         tmjd = to_mjd_time(ds.time.values)
         freqs = sel.freq
         widths = np.abs(sel.chan_widths)
-        uvw = ds.UVW.values  # coordinates only; never a blanket node load
+        uvw = ds.UVW.values  # share the extent read without caching it on the node
+        if defer_uvw:
+            sample = uvw_probe_sample(node, ds.UVW.copy(deep=False, data=uvw), defer=True)
+            scan.probes.setdefault(ims, []).append((sel.field_radec, sample))
+        elif uvw_probe and not same_phase_centre(sel.field_radec, uvw_probe[1]):
+            scan.uvw_plans[ims] = choose_uvw_plan(
+                node, sel.field_radec, uvw_probe[0], scan.uvw_plans.get(ims), uvw=ds.UVW.copy(deep=False, data=uvw)
+            )
         uvw = uvw[~np.isnan(uvw).any(axis=-1)]
         if uvw.size:
             max_blength = max(max_blength, float(np.hypot(uvw[:, 0], uvw[:, 1]).max()))
@@ -231,12 +263,32 @@ def _scan_ms(ims: int, ms_name: str, kw: dict) -> _MsScan:
         dt.close()
 
 
-def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
+def _mosaic_uvw_plan(
+    probes: list[tuple[np.ndarray, UVWProbe | None]], centre: np.ndarray, engine: str
+) -> UVWPlan | None:
+    """Resolve one MS after the global mosaic centre is known, without reopening its tree."""
+    plan = None
+    for field_dir, sample in probes:
+        if not same_phase_centre(centre, field_dir):
+            plan = choose_uvw_plan(sample, field_dir, engine, plan)
+            if plan.sampled and not plan.direct:
+                break
+    return plan
+
+
+def _assemble_plan(
+    scans: Iterable[_MsScan], images_per_chunk: int, engine: str = "auto", pool: ProcessPoolExecutor | None = None
+) -> HciPlan:
     """Merge per-MS scans, in MS order, into the plan."""
     raw, radecs, all_times, all_freqs, nodes = [], [], [], [], {}
     max_blength, max_freq = 0.0, 0.0
+    uvw_plans, probes = {}, {}
+    implicit_centre = None
     bands = {}
     for sc in scans:
+        uvw_plans.update(sc.uvw_plans)
+        probes.update(sc.probes)
+        implicit_centre = sc.implicit_centre
         for centre, spread, bandwidth in sc.bands:
             if centre in bands and bands[centre][1] != bandwidth:
                 bandwidth = np.nan  # one frequency coordinate must describe every snapshot of this band
@@ -267,18 +319,30 @@ def _assemble_plan(scans: Iterable[_MsScan], images_per_chunk: int) -> HciPlan:
         items.append(WorkItem(ims, path, ts, fs, ti, bi, ti // images_per_chunk, nodes[(ims, path)].beam_band))
     items.sort(key=lambda it: (it.block, it.band_index, it.time_index))
     expected = Counter((it.band_index, it.block) for it in items)
+    fields = np.asarray(radecs)
+    if probes:
+        implicit_centre = default_phase_dir(fields[:, 0], fields[:, 1])
+        if implicit_centre:
+            centre = parse_sky_coords(implicit_centre)
+            if pool is None:
+                plans = (_mosaic_uvw_plan(parts, centre, engine) for parts in probes.values())
+            else:
+                plans = pool.map(_mosaic_uvw_plan, probes.values(), repeat(centre), repeat(engine), chunksize=16)
+            uvw_plans.update((ims, plan) for ims, plan in zip(probes, plans, strict=True) if plan is not None)
     return HciPlan(
         items=items,
         out_times=out_times,
         out_freqs=out_freqs,
         expected=dict(expected),
         channel_width=channel_width,
-        field_radecs=np.asarray(radecs),
+        field_radecs=fields,
+        implicit_centre=implicit_centre,
         max_blength=max_blength,
         max_freq=max_freq,
         all_times=np.unique(np.concatenate(all_times)),
         all_freqs=np.unique(np.concatenate(all_freqs)),
         nodes=nodes,
+        uvw_plans=uvw_plans,
         bandwidth=bandwidth,
     )
 
@@ -298,6 +362,7 @@ def plan_images(
     auto_beam: bool = False,
     quack: int = 0,
     visibility_columns: VisibilityColumns | None = None,
+    uvw_probe: tuple[str, np.ndarray] | None = None,
 ) -> HciPlan:
     """One WorkItem per output image, with hci's time and band semantics.
 
@@ -316,6 +381,7 @@ def plan_images(
         auto_beam: Identify the receiver on each full spectral window and attach it to every work item.
         quack: Timestamps to discard at each scan edge before forming image regions.
         visibility_columns: Input columns whose visibility dimensions must match the Stokes kernels.
+        uvw_probe: Requested synthesis engine and explicit target phase centre for preflight.
 
     Returns:
         The HciPlan.
@@ -339,6 +405,7 @@ def plan_images(
         quack=quack,
         visibility_columns=visibility_columns,
     )
+    kw["uvw_probe"] = uvw_probe
     return _assemble_plan((_scan_tree(ims, dt, **kw) for ims, dt in enumerate(dts)), images_per_chunk)
 
 
@@ -367,24 +434,23 @@ def plan_ms(ms: list[str], *, nprocs: int = 1, log=None, **kw) -> HciPlan:
     images_per_chunk = kw.pop("images_per_chunk")
     _check_plan_args(kw["integrations_per_image"], kw["channels_per_image"], images_per_chunk)
     nprocs = max(1, min(nprocs, len(ms)))
+    probe = kw.get("uvw_probe")
+    engine = probe[0] if probe else "auto"
+    kw["defer_uvw"] = len(ms) > 1 and probe is not None and probe[1] is None
     if nprocs == 1:
-        trees = _each_tree(ms)
-        try:
-            return plan_images(trees, images_per_chunk=images_per_chunk, **kw)
-        finally:
-            trees.close()
+        return _assemble_plan((_scan_ms(ims, name, kw) for ims, name in enumerate(ms)), images_per_chunk, engine)
 
-    def scans():
-        # spawn: the driver may already hold threads (numba, arcae) that fork would copy mid-state
-        ctx = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=nprocs, mp_context=ctx) as ex:
-            chunk = max(1, min(64, len(ms) // (4 * nprocs)))
-            for n, sc in enumerate(ex.map(_scan_ms, range(len(ms)), ms, [kw] * len(ms), chunksize=chunk), 1):
-                if log is not None and (n % 500 == 0 or n == len(ms)):
-                    log.info(f"Planned {n} / {len(ms)} measurement sets")
-                yield sc
+    def scans(ex: ProcessPoolExecutor) -> Iterable[_MsScan]:
+        chunk = max(1, min(64, len(ms) // (4 * nprocs)))
+        for n, sc in enumerate(ex.map(_scan_ms, range(len(ms)), ms, repeat(kw), chunksize=chunk), 1):
+            if log is not None and (n % 500 == 0 or n == len(ms)):
+                log.info(f"Planned {n} / {len(ms)} measurement sets")
+            yield sc
 
-    return _assemble_plan(scans(), images_per_chunk)
+    # Reuse the planning processes for the numeric probes when the centre emerges late.
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=nprocs, mp_context=ctx) as ex:
+        return _assemble_plan(scans(ex), images_per_chunk, engine, ex)
 
 
 @pfb_logging.log_exceptions
@@ -452,6 +518,7 @@ def hci(
     uv_min: float | None = None,
     uv_max: float | None = None,
     uv_taper: float | None = None,
+    uvw_engine: str = "auto",
 ):
     """Produce high cadence residual images from MSv4 data.
 
@@ -502,6 +569,7 @@ def hci(
     logname = f"{str(log_directory)}/hci_{timestamp}.log"
     pfb_logging.log_to_file(logname)
     uv_selection = UVSelection(uv_min, uv_max, uv_taper)
+    validate_uvw_engine(uvw_engine)
     phases = PhaseClock(log)
 
     if nthreads is None:
@@ -582,10 +650,12 @@ def hci(
     visibility_columns = VisibilityColumns(dc1, dc2, operator, model_column, uncertainty=sigma_column or weight_column)
     log.info("Planning images")
     # one MS open at a time (#241); the plan keeps what the checks below need
+    nplan = min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0)))
     try:
         plan = plan_ms(
             ms,
-            nprocs=min(nworkers, _PLAN_PROCS, len(os.sched_getaffinity(0))),
+            nprocs=nplan,
+            uvw_probe=(uvw_engine, parse_sky_coords(phase_dir) if phase_dir else None),
             log=log,
             integrations_per_image=integrations_per_image,
             channels_per_image=channels_per_image,
@@ -650,7 +720,7 @@ def hci(
 
     # image size and centre
     if phase_dir is None:
-        phase_dir = default_phase_dir(plan.field_radecs[:, 0], plan.field_radecs[:, 1])
+        phase_dir = plan.implicit_centre
     nx, ny, nx_psf, ny_psf, cell_n, cell_rad, cell_deg = set_image_size(
         plan.max_blength,
         plan.max_freq,
@@ -668,13 +738,14 @@ def hci(
             "set --psf-relative-size 2",
             ValueError,
         )
-    # rephasing and --target resolve coordinates with pyrap in the workers: fail now, not after Ray starts
-    if (phase_dir is not None or target is not None) and importlib.util.find_spec("pyrap") is None:
+    # Target resolution imports the optional astrometry runtime.
+    if target is not None and importlib.util.find_spec("pyrap") is None:
         log.error_and_raise(
-            "Rephasing (--phase-dir, or several pointings) and --target need python-casacore: "
-            "install pfb-imaging[casacore]",
+            "--target needs python-casacore: install pfb-imaging[casacore]",
             ImportError,
         )
+    if phase_dir is not None:
+        log_uvw_plans(log, ms, plan.uvw_plans)
     out_ra_deg, out_dec_deg = image_centre_deg(
         plan.field_radecs[:, 0], plan.field_radecs[:, 1], phase_dir, target, plan.out_times
     )
@@ -846,7 +917,15 @@ def hci(
         actors.append(writer)
         workers = [
             ray.remote(num_cpus=1e-2)(HciWorkerImpl).remote(
-                ms, cfg, nx_psf, ny_psf, data_group, gain_table, beam_ref, gain_revisions=gain_revisions
+                ms,
+                cfg,
+                nx_psf,
+                ny_psf,
+                data_group,
+                gain_table,
+                beam_ref,
+                plan.uvw_plans,
+                gain_revisions=gain_revisions,
             )
             for _ in range(nworkers)
         ]
@@ -877,16 +956,6 @@ def hci(
 
     phases.summary()
     log.info(f"All done after {time.time() - time_start}s")
-
-
-def _each_tree(ms: list[str]) -> Iterator[xr.DataTree]:
-    """Open each MS's DataTree in turn, closing it once the consumer moves on."""
-    for m in ms:
-        dt = xr.open_datatree(m, **get_engine(m))
-        try:
-            yield dt
-        finally:
-            dt.close()
 
 
 _WORKER_TIMES = ("wall_s", "cpu_s", "read_s", "wait_s") + tuple(f"{k}_s" for k in IMAGE_SECTIONS)

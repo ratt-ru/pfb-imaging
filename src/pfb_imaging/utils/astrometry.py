@@ -1,9 +1,23 @@
+from functools import lru_cache
+
 import numpy as np
 from astropy import units
 from astropy.coordinates import EarthLocation, SkyCoord, get_body, solar_system_ephemeris
 from astropy.time import Time
 from pyrap.measures import measures
 from pyrap.quanta import quantity
+
+
+@lru_cache(maxsize=64)
+def observatory_position(name: str) -> tuple[float, float, float] | None:
+    """Return geodetic latitude, longitude (radians) and height (m) for a CASA observatory."""
+    dm = measures()
+    try:
+        position = dm.observatory(name)
+    except RuntimeError:  # Unknown observatory in this installation's table.
+        return None
+    geo = dm.measure(position, "WGS84")
+    return geo["m1"]["value"], geo["m0"]["value"], geo["m2"]["value"]
 
 
 # Based on
@@ -20,6 +34,7 @@ def synthesize_uvw(
     time_unit="s",
     posframe="ITRF",
     posunits=["m", "m", "m"],
+    reference: tuple[float, float, float] | None = None,
 ):
     """
     Synthesizes new UVW coordinates based on time according to
@@ -33,6 +48,7 @@ def synthesize_uvw(
         ant1: ANTENNA_1 index
         ant2: ANTENNA_2 index
         phase_ref: phase reference centre in radians
+        reference: WGS84 (latitude, longitude, height) in radians and metres, or use station zero.
 
     returns uvw coordinates w.r.t. phase_ref
     """
@@ -40,13 +56,6 @@ def synthesize_uvw(
     assert ant1.size == ant2.size
     unique_time = np.unique(time)
 
-    # ant to index mapping
-    uants, iants = np.unique(np.concatenate((ant1, ant2)), return_index=True)
-    # np.unique sorts the outputs, we need to unsort them
-    # for the ant to index mapping to remain consistent
-    isort = np.argsort(iants)
-    uants = uants[isort]
-    ants_dct = {uant: i for i, uant in enumerate(uants)}
     nrow = ant1.size
     uvw_new = np.zeros((nrow, 3))
 
@@ -55,14 +64,16 @@ def synthesize_uvw(
     refdir = dm.direction(
         stopctr_epoch, quantity(phase_ref[0], stopctr_units[0]), quantity(phase_ref[1], stopctr_units[1])
     )
-    obs = dm.position(
-        posframe,
-        quantity(station_ecef[0, 0], posunits[0]),
-        quantity(station_ecef[0, 1], posunits[1]),
-        quantity(station_ecef[0, 2], posunits[2]),
-    )
+    if reference is None:
+        obs = dm.position(posframe, *(quantity(x, unit) for x, unit in zip(station_ecef[0], posunits, strict=True)))
+    else:
+        lat, lon, height = reference
+        obs = dm.position("WGS84", quantity(lon, "rad"), quantity(lat, "rad"), quantity(height, "m"))
 
-    # setup local horizon coordinate frame with antenna 0 as reference position
+    # The frame is at the observatory. Any common origin cancels from the
+    # baselines, so project short station offsets instead of geocentric vectors.
+    offsets = (station_ecef - station_ecef[0]).T
+    baselines = dm.baseline(posframe, *(quantity(x, unit) for x, unit in zip(offsets, posunits, strict=True)))
     dm.do_frame(obs)
     dm.do_frame(refdir)
     dm.do_frame(epoch)
@@ -70,26 +81,11 @@ def synthesize_uvw(
         epoch = dm.epoch(time_tz, quantity(t, "s"))
         dm.do_frame(epoch)
 
-        station_uv = np.zeros_like(station_ecef)
-        for iapos, apos in enumerate(station_ecef):
-            compuvw = dm.to_uvw(
-                dm.baseline(
-                    posframe,
-                    quantity([apos[0], station_ecef[0, 0]], posunits[0]),
-                    quantity([apos[1], station_ecef[0, 1]], posunits[1]),
-                    quantity([apos[2], station_ecef[0, 2]], posunits[2]),
-                )
-            )
-            station_uv[iapos] = compuvw["xyz"].get_value()[0:3]
-
+        station_uv = np.asarray(dm.to_uvw(baselines)["xyz"].get_value("m")).reshape(-1, 3)
         rows = np.where(time == t)[0]
 
-        for row in rows:
-            a1 = ant1[row]
-            a2 = ant2[row]
-            bla1 = ants_dct[a1]
-            bla2 = ants_dct[a2]
-            uvw_new[row] = station_uv[bla1] - station_uv[bla2]
+        # MSv4 baseline indices already address station_ecef, including after baseline selection.
+        uvw_new[rows] = station_uv[ant1[rows]] - station_uv[ant2[rows]]
 
     return uvw_new
 

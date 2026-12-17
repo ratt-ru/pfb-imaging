@@ -14,8 +14,6 @@ import jax.numpy as jnp
 import numexpr as ne
 import numpy as np
 import xarray as xr
-from astropy import units
-from astropy.coordinates import SkyCoord
 from jax.scipy.sparse.linalg import cg
 from numba import set_num_threads
 from scipy.constants import c as lightspeed
@@ -25,7 +23,7 @@ from pfb_imaging.operators.hessian import hessian_slice_jax
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size, weight_grid_signs
 from pfb_imaging.utils.memprof import SectionClock
-from pfb_imaging.utils.misc import fitcleanbeam, radec_to_lm, to_mjd_time
+from pfb_imaging.utils.misc import fitcleanbeam, parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     imaging_basis,
@@ -34,6 +32,7 @@ from pfb_imaging.utils.msv4 import (
     sample_flags,
     sample_weights,
 )
+from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
 from pfb_imaging.utils.weighting import (
     UVSelection,
     _compute_counts,
@@ -94,7 +93,7 @@ class ItemData:
     weight: np.ndarray  # (time, baseline, chan, corr) real
     flag: np.ndarray  # (time, baseline, chan, corr) bool, includes non-finite inputs and gain flags
     uvw: np.ndarray  # (time, baseline, 3) float64, NaN -> 0
-    time_mjd: np.ndarray  # (time,) MJD seconds
+    time_unix: np.ndarray  # preserve the original epoch precision for katpoint
     freq: np.ndarray  # (chan,) Hz
     ant1: np.ndarray  # (baseline,) int32 into antenna_xds order
     ant2: np.ndarray
@@ -193,10 +192,7 @@ def read_item(
     spw_name = str(ds.frequency.attrs["spectral_window_name"])
     # MSv2-style antenna indices into antenna_xds order (searchsorted, as stokes_vis does)
     ant_names = node["antenna_xds"].antenna_name.values
-    order = np.argsort(ant_names)
-    sorted_n = ant_names[order]
-    ant1 = order[np.searchsorted(sorted_n, ds.baseline_antenna1_name.values)].astype(np.int32)
-    ant2 = order[np.searchsorted(sorted_n, ds.baseline_antenna2_name.values)].astype(np.int32)
+    ant1, ant2 = baseline_antennas(node, ant_names)
     antpos = node["antenna_xds"].ANTENNA_POSITION.values
 
     # phase centre from the data group's field_and_source subtable, by field name
@@ -227,7 +223,7 @@ def read_item(
         weight=weight,
         flag=flag,
         uvw=uvw,
-        time_mjd=to_mjd_time(times_unix),
+        time_unix=times_unix,
         freq=freq,
         ant1=ant1,
         ant2=ant2,
@@ -266,7 +262,13 @@ def weight_grid_factors(divisor: np.ndarray, sampled: np.ndarray) -> np.ndarray:
 
 
 def image_item(
-    inp: ItemData, cfg: HciConfig, beam_model, nx_psf: int, ny_psf: int, clock: SectionClock | None = None
+    inp: ItemData,
+    cfg: HciConfig,
+    beam_model,
+    nx_psf: int,
+    ny_psf: int,
+    clock: SectionClock | None = None,
+    uvw_plan: UVWPlan | None = None,
 ) -> dict:
     """Image one :class:`ItemData`: weights, optional rephasing and transient injection, dirty and PSF.
 
@@ -322,13 +324,13 @@ def image_item(
     data = inp.data.reshape(nrow, nchan, ncorr)
     weight = inp.weight.reshape(nrow, nchan, ncorr)
     uvw = inp.uvw.reshape(nrow, 3)
-    time = np.repeat(inp.time_mjd, nbl)
+    utime = to_mjd_time(inp.time_unix)
+    time = np.repeat(utime, nbl)
     ant1 = np.tile(inp.ant1, ntime_i)
     ant2 = np.tile(inp.ant2, ntime_i)
     # MS may contain auto-correlations
     flag = inp.flag.reshape(nrow, nchan, ncorr) | (ant1 == ant2)[:, None, None]
     freq = inp.freq
-    utime = inp.time_mjd
     radec = inp.radec.copy()
     antpos = inp.antpos
 
@@ -366,36 +368,18 @@ def image_item(
     signy = -1.0 if flip_v else 1.0
     freqfactor = -2j * np.pi * freq[None, :] / lightspeed
 
-    # rephase if asked
-    if phase_dir is not None:
-        # deferred: pyrap (python-casacore); only rephasing runs pay the import
-        from pfb_imaging.utils.astrometry import synthesize_uvw
-
-        new_ra, new_dec = phase_dir.split(",")
-        c = SkyCoord(new_ra, new_dec, frame="fk5", unit=(units.hourangle, units.deg))
-        new_ra_rad = np.deg2rad(c.ra.value)
-        new_dec_rad = np.deg2rad(c.dec.value)
-        radec_new = np.array((new_ra_rad, new_dec_rad))
-        uvw_new = synthesize_uvw(antpos, time, ant1, ant2, radec_new)
-        # Recompute the OLD uvw via the same measures call so the systematic
-        # between pyrap's earth orientation and the MS UVW cancels in w_diff
-        # (pfb-imaging#280; the same differential scheme as D21 on the imager path).
-        uvw_ref = synthesize_uvw(antpos, time, ant1, ant2, radec)
-
-        # chgcentre style wdiff rephasing (differential w)
-        w_diff = uvw_new[:, 2:] - uvw_ref[:, 2:]
+    uvw_old = uvw
+    radec_new = parse_sky_coords(phase_dir) if phase_dir is not None else radec
+    rephase = phase_dir is not None and not same_phase_centre(radec_new, radec)
+    if rephase:
+        uvw, w_diff = (uvw_plan or UVWPlan()).rephase(
+            uvw, antpos, np.repeat(inp.time_unix, nbl), ant1, ant2, radec, radec_new
+        )
         phase = np.exp(freqfactor * w_diff)[:, :, None]
         data = data * phase
         if dirty_input is not None:
             dirty_input = dirty_input * phase
         del phase
-
-        # sampling stays anchored to the MS's own UVW plus the differential rotation
-        uvw_old = uvw
-        uvw = uvw + (uvw_new - uvw_ref)
-    else:
-        uvw_old = uvw
-        radec_new = radec
 
     # compute lm coordinates of target if requested
     if cfg.target is not None:
@@ -481,7 +465,7 @@ def image_item(
             if beam_model_given:
                 dspec *= beam_gain_for_source(beam_model, ra, dec, product, utime, time, freq, radec)
 
-            if phase_dir is not None:
+            if rephase:
                 phase = -w_diff
             else:
                 phase = np.zeros((nrow, 1), dtype=real_type)
