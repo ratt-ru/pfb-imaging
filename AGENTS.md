@@ -134,10 +134,11 @@ src/pfb_imaging/
 ├── cli/                  # lightweight Typer wrappers; lazy-import core
 ├── core/                 # command implementations (imager, deconv, restore, degrid, hci)
 ├── deconv/               # composable deconvolution (PFBSolver + presets registry)
+├── hci/                  # image kernel, primary beam, cube layouts, writer and transients
 ├── operators/            # gridding, PSF/Hessian, Psi, band workers
 ├── opt/                  # PCG and primal-dual
 ├── prox/                 # proximal operators
-├── utils/                # FITS I/O, naming, weighting, MSv4 seams
+├── utils/                # coordinates, grid sizes, Gaussian PSFs, MSv4, Stokes, weights and FITS
 └── wavelets/             # wavelet transforms
 ```
 

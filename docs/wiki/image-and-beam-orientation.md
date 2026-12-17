@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: Image and beam orientation conventions (hci)
 description: The measured axis conventions of the wgridder image, the hci cube/FITS header, BeamWizard beam maps and reproject_interp; the post-mortem of the transpose+flip beam hack; the corrected reprojection construction, since retired; and the one beam placement hci and the imager now share.
 tags: [hci, beam, orientation, wcs, reproject, wgridder, conventions]
-timestamp: 2026-12-15T18:50:10Z
-last_verified_commit: 972abec
+timestamp: 2026-12-17T16:33:07Z
+last_verified_commit: 7689159
 ---
 
 # Image and beam orientation conventions (hci)
@@ -58,7 +58,7 @@ reports (#412).
 The optional `weight_grid` is in Fourier space (#360). Its axes `(V, U)` are
 cell centres in wavelengths, spaced `1 / (ny_pad * cell_rad)` and
 `1 / (nx_pad * cell_rad)`. The Briggs kernels bin `usign * u` and `vsign * v`
-(`hci_common.weight_grid_signs`, from the wgridder conventions: `usign = -1`,
+(`hci.weights.weight_grid_signs`, from the wgridder conventions: `usign = -1`,
 `vsign = +1`) after folding each sample onto `vsign * v >= 0`. The kernel's u
 axis therefore runs against u, just as the image's X axis runs against l. The
 coordinates undo the signs: a sample at `(u, v)` lands in the cell labelled
@@ -278,9 +278,9 @@ and centred hci injections came out 0.986-1.036 of the expected flux per
 channel. With `flip_y=True` on both paths the original check gave 0.7472
 for each and a recovered flux ratio of 1.0015–1.0038 (D69).
 
-Sources: `src/pfb_imaging/utils/hci_common.py` (`beam_for_band`,
-`beam_gain_for_source`, `build_scaffold`), `utils/fits.py` (`hci_fits_header` for the scaffold),
-`src/pfb_imaging/utils/stokes2im.py` (`image_item`), `src/pfb_imaging/utils/beam.py`,
+Sources: `src/pfb_imaging/hci/beam.py` (`beam_for_band`, `beam_gain_for_source`),
+`src/pfb_imaging/hci/cube.py` (`build_scaffold`), `utils/fits.py` (`hci_fits_header` for the scaffold),
+`src/pfb_imaging/hci/stokes2im.py` (`image_item`),
 `src/pfb_imaging/utils/beam.py` (`beam_on_image_grid`), meerkat-beams
 `utils.beam_on_grid`,
 `utils/fits.py` (`save_fits`/`set_wcs`), commits `547458f`, `330bc5d`,

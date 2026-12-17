@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-09T08:17:34Z
-last_verified_commit: e2f4b35
+timestamp: 2026-12-17T16:33:07Z
+last_verified_commit: 7689159
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -154,7 +154,7 @@ iterates as the driver-held path to rounding
 ## Reweighting
 
 `L21` owns all reweighting state. `PFBSolver.last()` — once `_iter ≥ l1_reweight_from`
-— calls `init_reweighting(update)` then `update_weights(model)` (`l1reweight_func`,
+— calls `init_reweighting(update)` then `update_weights(model)` (`prox/l21._l1_weights`,
 `w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). `init_reweighting` re-estimates the
 coefficient rms (`rms_comps`) **every major iteration**, matching legacy sara. The default `--coefficient-rms-per basis` uses **one
 value for every basis**: the std of the band-summed update's nonzero pixels, or
