@@ -4,7 +4,7 @@ cabs:
     command: pfb_imaging.core.imager.imager
     name: imager
     info:
-      Initialise Stokes data products.
+      Grid visibilities into a Stokes image tree for deconvolution.
     image: ghcr.io/ratt-ru/pfb-imaging:latest
     inputs:
       ms:
@@ -152,16 +152,16 @@ cabs:
           rich_help_panel: Input
       integrations-per-image:
         info:
-          Number of time integrations per image.
-          Default (-1, 0, None) -> dataset per scan.
+          Time integrations per image.
+          Use -1 or 0 to combine all integrations in each selected node.
         dtype: int
         default: -1
         metadata:
           rich_help_panel: Imaging
       channels-per-image:
         info:
-          Number of channels per image for degridding resolution.
-          Any of (-1, 0, None) implies single dataset per spw.
+          Channels per image band.
+          Use -1 or 0 to set the band count from the number of distinct spectral grids.
         dtype: int
         default: -1
         metadata:
@@ -270,8 +270,8 @@ cabs:
           rich_help_panel: Reporting
       product:
         info:
-          String specifying which Stokes products to produce.
-          Outputs are always alphabetically ordered.
+          Stokes parameters to image, for example I or IQUV.
+          Output planes are in alphabetical order.
         default: I
         metadata:
           rich_help_panel: Data Selection

@@ -95,6 +95,7 @@ def set_image_size(
         max_blength: Maximum baseline length in metres.
         max_freq: Highest observing frequency in Hz.
         field_of_view: Requested image diameter in degrees for automatic sizing.
+            Allow at least one pixel. Smaller diameters round down to a zero-sized grid.
         super_resolution_factor: Divide the Nyquist interval by this factor
             when the caller supplies no pixel size.
         cell_size: Explicit pixel width in arcseconds.

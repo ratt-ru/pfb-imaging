@@ -1,3 +1,5 @@
+"""Select visibility data, build reusable scratch data and grid weighted images."""
+
 import gc
 import importlib.util
 import json
@@ -162,8 +164,11 @@ def _write_partition(ds, store, group, slab_bytes=256 * 2**20):
 def effective_robustness(robustness: float | None) -> float | None:
     """Map the CLI's robustness onto the imager's: ``> 2`` is natural (``None``).
 
-    The documented contract, and not a no-op: Briggs at R > 2 is close to
-    natural but not equal to it, and only ``None`` skips the uv counts.
+    Args:
+        robustness: Requested Briggs parameter, or ``None`` for natural weights.
+
+    Returns:
+        The Briggs parameter to use, or ``None`` to skip computing uv counts.
     """
     if robustness is not None and robustness > 2:
         return None
@@ -848,6 +853,25 @@ def scan_ms(
     This is the expensive part of set-up (it loads every selected node's UVW),
     and what a reused scratch skips: ``derived`` is stored in its record.
 
+    Args:
+        ms: Measurement set paths or URLs, in dispatch order.
+        partition_columns: Columns used to partition each measurement set.
+        data_group: Visibility data group within each node.
+        field_names: Field selection, or ``None`` for all fields.
+        spw_names: Spectral window selection, or ``None`` for all windows.
+        scan_names: Scan selection, or ``None`` for all scans.
+        freq_min: Inclusive lower channel frequency in Hz.
+        freq_max: Inclusive upper channel frequency in Hz.
+        check_telescope: Check that the telescope supports baseline grouping.
+        quack: Distinct timestamps to discard from each end of a scan.
+        phase_dir: Explicit mosaic tangent point. Multiple field centres
+            otherwise use their barycentre.
+        channels_per_image: Channels per output band. Zero, -1 or ``None``
+            uses the number of distinct frequency grids as the band count.
+        columns: Additional columns required in every selected node.
+        visibility_columns: Optional visibility expression and uncertainty
+            columns to validate against the selected data group.
+
     Returns:
         ``(derived, selected, all_freqs, vis_col, wgt_col)``: ``derived`` is
         JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
@@ -1048,10 +1072,13 @@ TIME_PLAN_VERSION = 1  # time IDs distinguish scans by their chronological integ
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
-    """The validity record pass 1 left in a scratch's root attrs, or None.
+    """Read the validity record written when pass 1 finishes.
 
-    None means the scratch was written by a pfb-imaging without records, or
-    pass 1 did not finish: the record is written last.
+    Args:
+        scratch_url: Root of the scratch Zarr store.
+
+    Returns:
+        Decoded record, or ``None`` for a missing, incomplete or unreadable record.
     """
     try:
         raw = zarr.open_group(scratch_url, mode="r").attrs.get("pass1")
@@ -1104,6 +1131,14 @@ def scratch_time_plan_diff(record: dict, scratch_url: str, concat_row: bool) -> 
     In an old whole-node scratch a time parent could contain independent nodes
     that reused a scan name. Splitting such a parent can change the mean time
     of a collapsed band. Baseline-group pieces from the same node stay together.
+
+    Args:
+        record: Decoded pass 1 validity record.
+        scratch_url: Scratch store to inspect for legacy time groups.
+        concat_row: Whether to collapse time blocks into one image per band.
+
+    Returns:
+        Reason to rebuild, or ``None`` if the time plan is compatible.
     """
     version = record.get("time_plan_version")
     if version == TIME_PLAN_VERSION:
@@ -1137,6 +1172,12 @@ def pass1_inputs(**kwargs) -> dict:
     Sequences become lists and MS paths are absolute. A beam model given as an
     object (tests pass BeamWizards) cannot be compared: it gets a fresh uuid, so
     it never matches (an ``id`` can be reused after garbage collection).
+
+    Args:
+        **kwargs: Inputs affecting the selection, calibration and scratch layout.
+
+    Returns:
+        Normalised values to store and compare when deciding whether to reuse pass 1.
     """
     out = {}
     for k, v in kwargs.items():
@@ -1172,7 +1213,21 @@ def image_geometry(
     weight_on_image_grid,
     max_fov_rad,
 ):
-    """The image grid and the counts grid, from the data's extent and the CLI.
+    """Plan image, PSF and density grids from the selected visibility extent.
+
+    Args:
+        max_blength: Longest projected baseline in metres.
+        max_uvw: Longest three-dimensional baseline in metres.
+        max_freq: Highest selected frequency in Hz.
+        field_of_view: Requested image diameter in degrees.
+        super_resolution_factor: Oversampling relative to Nyquist.
+        cell_size: Explicit pixel size in arcseconds, overriding the oversampling.
+        nx: Requested first image dimension in pixels.
+        ny: Requested second image dimension in pixels.
+        psf_oversize: PSF size relative to the image.
+        min_padding: Minimum grid padding factor.
+        weight_on_image_grid: Accumulate densities on the padded image grid.
+        max_fov_rad: Field radius in radians for a reusable density grid.
 
     Returns:
         dict: ``nx``, ``ny``, ``nx_psf``, ``ny_psf``, ``cell_n``, ``cell_rad``,
@@ -1312,6 +1367,11 @@ def chronological_time_ids(
 
     Different observations can reuse scan numbers. Blocks share an ID only when
     the scan and its selected integration times coincide, including across SPWs.
+
+    Args:
+        scan_times: Scan name and ordered integration timestamps per node.
+        integrations_per_image: Block length. Zero, -1 and ``None`` group
+            all integrations of a node into one block.
     """
     node_blocks = []
     for scan_name, times in scan_times:
@@ -1397,8 +1457,16 @@ def imager(
     model_column: str | None = None,
     uvw_engine: str = "auto",
 ):
-    """
-    Initialise Stokes data products for imaging
+    """Grid selected visibilities into a Stokes image tree for deconvolution.
+
+    Pass 1 writes calibrated data to scratch. Pass 2 applies imaging weights
+    and produces the requested images. See ``pfb imager --help`` for the
+    selection, weighting and output options.
+
+    Args:
+        ms: Input measurement sets.
+        output_filename: Base name for the image tree and derived products.
+        keep_ray_alive: Leave Ray running for subsequent Python calls.
     """
     # for logging options
     opts_dict = locals().copy()

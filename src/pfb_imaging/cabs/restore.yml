@@ -4,7 +4,7 @@ cabs:
     command: pfb_imaging.core.restore.restore
     name: restore
     info:
-      Restore model images and.or convolved images to common resolution.
+      Restore model images and convolve selected products to a common resolution.
     image: ghcr.io/ratt-ru/pfb-imaging:latest
     inputs:
       output-filename:
@@ -72,16 +72,14 @@ cabs:
           rich_help_panel: Restoration
       nthreads:
         info:
-          Number of threads used to scale vertically (for FFTs and gridding).
-          Each dask thread can in principle spawn this many threads.
-          Will attempt to use half the available threads by default.
+          FFT threads for image restoration.
+          Defaults to half the logical CPU count.
         dtype: Optional[int]
         metadata:
           rich_help_panel: Performance
       product:
         info:
-          String specifying which Stokes products to produce.
-          Outputs are always be alphabetically ordered.
+          Stokes selection used by the imager to name the input tree, for example I or IQUV.
         default: I
         metadata:
           rich_help_panel: Data Selection

@@ -82,7 +82,7 @@ def deconv(
     product: Annotated[
         str,
         typer.Option(
-            help="String specifying which Stokes products to produce. Outputs are always be alphabetically ordered.",
+            help="Single Stokes parameter of the input image tree. Joint polarisation deconvolution is unsupported.",
             rich_help_panel="Data Selection",
         ),
     ] = "I",
@@ -343,7 +343,7 @@ def deconv(
     nthreads: Annotated[
         int,
         typer.Option(
-            help="Total number of threads to use. Defaults to half the total number available.",
+            help="Number of numerical threads per band worker.",
             rich_help_panel="Performance",
         ),
     ] = 2,

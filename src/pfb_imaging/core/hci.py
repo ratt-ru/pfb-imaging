@@ -83,6 +83,7 @@ class WorkItem:
 
     @property
     def region(self) -> dict[str, slice | np.ndarray]:
+        """Return the time and frequency indexers for this image."""
         return {"time": self.time, "frequency": self.frequency}
 
 
@@ -521,6 +522,13 @@ def hci(
     The output store is hci's, up to chunking: a long TIME chunk
     (``images_per_chunk``) is assembled by a single writer actor while
     ``nworkers`` image actors read and grid one image each.
+
+    See ``pfb hci --help`` for selection, gridding and output options.
+
+    Args:
+        ms: Measurement sets supplying the time and frequency samples.
+        output_dataset: Destination for the image cube.
+        keep_ray_alive: Leave Ray running for subsequent Python calls.
     """
     # for logging options
     opts_dict = locals().copy()

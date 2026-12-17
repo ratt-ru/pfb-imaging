@@ -14,7 +14,7 @@ from hip_cargo import (
 
 @stimela_cab(
     name="restore",
-    info="Restore model images and.or convolved images to common resolution.",
+    info="Restore model images and convolve selected products to a common resolution.",
 )
 @stimela_output(
     dtype="File",
@@ -133,16 +133,14 @@ def restore(
     nthreads: Annotated[
         int | None,
         typer.Option(
-            help="Number of threads used to scale vertically (for FFTs and gridding). "
-            "Each dask thread can in principle spawn this many threads. "
-            "Will attempt to use half the available threads by default.",
+            help="FFT threads for image restoration. Defaults to half the logical CPU count.",
             rich_help_panel="Performance",
         ),
     ] = None,
     product: Annotated[
         str,
         typer.Option(
-            help="String specifying which Stokes products to produce. Outputs are always be alphabetically ordered.",
+            help="Stokes selection used by the imager to name the input tree, for example I or IQUV.",
             rich_help_panel="Data Selection",
         ),
     ] = "I",
@@ -198,7 +196,7 @@ def restore(
     ] = False,
 ):
     """
-    Restore model images and.or convolved images to common resolution.
+    Restore model images and convolve selected products to a common resolution.
     """
     params = dict(
         output_filename=output_filename,

@@ -1,3 +1,5 @@
+"""Radio interferometric imaging and runtime configuration for drivers and Ray workers."""
+
 import ctypes
 import importlib
 import json
@@ -166,7 +168,16 @@ def set_numba_threads(nthreads):
 
 
 def set_envs(nthreads, ncpu, log=None):
-    # these seem to have more sensible defaults
+    """Configure the driver process and prepare the worker environment.
+
+    Args:
+        nthreads: Threads per process for numerical libraries.
+        ncpu: Physical core count used to cap NumExpr threads.
+        log: Logger for warnings about the optional TBB threading layer.
+
+    Returns:
+        Environment variables for Ray workers, including thread limits and cache paths.
+    """
     # Note - do not set NUMBA_NUM_THREADS here.
     # It should be initialised to the maximum and then we use numba.set_num_threads()
     # in the worker processes to set it to the number of threads per worker.
@@ -238,7 +249,7 @@ def init_ray(
 ):
     """Initialise Ray for a pfb-imaging sub-command.
 
-    With ray_address="local" (the default) a fresh private Ray instance is
+    With ``ray_address="local"`` (the default) a fresh private Ray instance is
     started even if another cluster is running on the node. Any other value
     is treated as the address of an existing cluster to connect to, in which
     case cluster properties (num_cpus, object_store_memory, memory) must not be
@@ -254,6 +265,15 @@ def init_ray(
     their retained memory, which no task's memory claim counts: 359 GB between
     the passes on ESO137 (#399). A worker with queued tasks never idles long
     enough to be reaped, so pass 1 does not churn.
+
+    Args:
+        nworkers: CPU slots to advertise when starting a private cluster.
+        ray_address: ``"local"`` or the address of a running cluster.
+        runtime_env: Ray runtime environment for the job.
+        object_store_memory: Local object store size in bytes.
+        log: Logger for connection messages and warnings.
+        memory: Local scheduling budget in bytes for tasks that request memory.
+        reap_idle_workers: Release idle processes on the private cluster.
     """
     # deferred: optional heavy runtime (ray)
     import ray
@@ -289,6 +309,7 @@ def init_ray(
 
 
 def setup_ray_worker():
+    """Raise the worker file limit, quiet beam logs and load TBB if selected."""
     logger = pfb_logging.get_logger("RAY_WORKER")
     raise_open_file_limit()
     # WARNING, not ERROR: this logger exists for the TBB warning below

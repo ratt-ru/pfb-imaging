@@ -4,7 +4,7 @@ cabs:
     command: pfb_imaging.core.hci.hci
     name: hci
     info:
-      High cadence imaging of MSv4 data.
+      Make a time and frequency cube of high-cadence images from MSv4 data.
     image: ghcr.io/ratt-ru/pfb-imaging:latest
     inputs:
       ms:
@@ -18,8 +18,8 @@ cabs:
           rich_help_panel: Input
       product:
         info:
-          String specifying which Stokes products to produce.
-          Outputs are always be alphabetically ordered.
+          Stokes parameters to image, for example I or IQUV.
+          Output planes are in alphabetical order.
         default: I
         metadata:
           rich_help_panel: Data Selection
@@ -154,16 +154,16 @@ cabs:
           rich_help_panel: Input
       integrations-per-image:
         info:
-          Number of time integrations per image.
-          Default (-1, 0, None) -> dataset per scan.
+          Time integrations per image.
+          Use -1 or 0 to combine all integrations in each scan.
         dtype: int
         default: 1
         metadata:
           rich_help_panel: Imaging
       channels-per-image:
         info:
-          Number of channels per image for gridding resolution.
-          Default of (-1, 0, None) implies a single dataset per spw.
+          Channels per image.
+          Use -1 or 0 for the full selected spectral window.
         dtype: int
         default: -1
         metadata:

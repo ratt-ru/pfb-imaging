@@ -273,9 +273,7 @@ def degrid(
     nthreads: Annotated[
         int | None,
         typer.Option(
-            help="Number of threads used to scale vertically (for FFTs and gridding). "
-            "Each dask thread can in principle spawn this many threads. "
-            "Will attempt to use half the available threads by default.",
+            help="Gridding threads per Ray Serve replica. Defaults to half the logical CPU count.",
             rich_help_panel="Performance",
         ),
     ] = None,
