@@ -24,6 +24,22 @@ def logfile(tmp_path):
             root.removeHandler(handler)
 
 
+def test_component_log_filters_siblings_and_closes(tmp_path) -> None:
+    manager = pfb_logging.LoggingManager("component_test")
+    path = tmp_path / "imager.log"
+    manager.log_to_file(path, component_name="imager")
+    try:
+        manager.get_logger("imager.pass1").info("selected line")
+        manager.get_logger("imager2").info("sibling line")
+        assert manager.get_log_files() == {"imager": str(path)}
+    finally:
+        manager.close_log_files()
+    manager.get_logger("imager").info("after close")
+    assert manager.get_log_files() == {}
+    text = path.read_text()
+    assert "selected line" in text and "sibling line" not in text and "after close" not in text
+
+
 @ray.remote
 def _fails_remotely():
     raise ValueError("raised inside a ray task")

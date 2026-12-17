@@ -1,8 +1,8 @@
-"""
-Logging utilities for PFB-Imaging using standard Python logging with Rich formatting.
+"""Configure Rich console output and file logging for pfb-imaging.
 
-This module provides a drop-in replacement for pyscilog with enhanced
-formatting using the Rich library for better console output.
+Use :func:`get_logger` for a named logger and :func:`log_to_file` to
+append records from the application to a file. Pass ``extra=NO_MARKUP``
+for messages whose square brackets should appear literally on the console.
 """
 
 import functools
@@ -77,8 +77,11 @@ logging.setLoggerClass(PFBLogger)
 
 
 class LoggingManager:
-    """
-    Global logging manager that handles initialization and configuration.
+    """Manage the application logger and its output handlers.
+
+    Args:
+        app_name: Name of the application logger and prefix for its children.
+        log_level: Initial threshold for console output.
     """
 
     def __init__(self, app_name: str, log_level: Union[str, int] = logging.INFO) -> None:
@@ -149,7 +152,7 @@ class LoggingManager:
 
         Args:
             filename: Path to the log file
-            component_name: Optional component name to restrict file logging to specific component
+            component_name: Restrict output to this logger and its children.
         """
         filename = Path(filename)
 
@@ -167,34 +170,21 @@ class LoggingManager:
         )
         file_handler.setFormatter(file_formatter)
 
-        # Add to appropriate logger
-        if component_name:  # Do we want to support this?
-            # Add to specific component logger
-            logger = self.get_logger(component_name)
-            logger.logger.addHandler(file_handler)
-        else:
-            # Add to root logger (affects all components)
-            self._root_logger.addHandler(file_handler)
-
-        # Store the file reference
-        key = component_name if component_name else "root"
-        self._log_files[key] = str(filename)
-
-        # Log that we've started logging to file
+        # Keep every handler on the application logger so close_log_files
+        # can detach it. A named filter includes the component's children.
+        logger = self._root_logger
         if component_name:
             logger = self.get_logger(component_name)
-            logger.info(f"Logging to file: {filename}")
-        else:
-            # For root logger, log directly to avoid duplication
-            # since child loggers will inherit the file handler
-            self._root_logger.info(f"Logging to file: {filename}")
+            file_handler.addFilter(logging.Filter(logger.name))
+        self._root_logger.addHandler(file_handler)
+        self._log_files[component_name or "root"] = str(filename)
+        logger.info(f"Logging to file: {filename}")
 
     def set_log_level(self, level: Union[str, int]) -> None:
-        """
-        Set the logging level for all loggers.
+        """Set the threshold on the application logger and its stream handlers.
 
         Args:
-            level: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+            level: Integer level or standard logging level name.
         """
         if isinstance(level, str):
             level = getattr(logging, level.upper())
@@ -207,11 +197,17 @@ class LoggingManager:
                 handler.setLevel(level)
 
     def get_log_files(self) -> Dict[str, str]:
-        """Get dictionary of active log files."""
+        """Return a copy of the most recently registered log paths.
+
+        Returns:
+            A mapping from logger keys to filenames. The application logger
+            uses the key ``root``. Adding another file for a key updates this
+            mapping while the earlier handler stays active.
+        """
         return self._log_files.copy()
 
     def close_log_files(self) -> None:
-        """Close all file handlers."""
+        """Close file handlers on the application logger and clear the log path mapping."""
         for handler in self._root_logger.handlers[:]:
             if isinstance(handler, logging.FileHandler):
                 handler.close()
@@ -255,29 +251,32 @@ def log_to_file(filename: Union[str, Path], component_name: Optional[str] = None
 
     Args:
         filename: Path to the log file
-        component_name: Optional component name to restrict file logging to specific component
+        component_name: Restrict output to this logger and its children.
     """
     _logging_manager.log_to_file(filename, component_name)
 
 
 def set_log_level(level: Union[str, int]) -> None:
-    """
-    Set the logging level for all loggers.
+    """Set the threshold on the application logger and its stream handlers.
 
     Args:
-        level: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+        level: Integer level or standard logging level name.
     """
     _logging_manager.set_log_level(level)
 
 
 def get_log_files() -> Dict[str, str]:
-    """Get dictionary of active log files."""
+    """Return the latest file path registered for each logger key.
+
+    Returns:
+        A copy of the application's log file mapping, keyed by ``root``
+        for application-wide logging.
+    """
     return _logging_manager.get_log_files()
 
 
-# TODO - is this used anywhere? Should it be used?
 def close_log_files() -> None:
-    """Close all file handlers."""
+    """Close application log files and clear their registered paths."""
     _logging_manager.close_log_files()
 
 
