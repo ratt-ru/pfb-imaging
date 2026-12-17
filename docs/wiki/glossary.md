@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-07T21:15:00Z
-last_verified_commit: e4b0614
+timestamp: 2026-12-17T14:19:26Z
+last_verified_commit: ea980f9
 ---
 
 # Domain glossary
@@ -140,9 +140,9 @@ options that need the casacore extra.
 _Avoid_: all, the scientific stack (as the name of an install)
 
 **Casacore extra**:
-The optional addition to a full install that the casacore-backed options (rephasing with
-`--phase-dir`, and `--target`) need. It is separate because python-casacore has no aarch64
-release.
+The optional addition to a full install for `--uvw-engine measures` during rephasing,
+`hci --target` and named `imager --target` lookups. A full install can rephase with
+katpoint, including automatic selection when casacore is unavailable.
 _Avoid_: all
 
 **Container fallback**:

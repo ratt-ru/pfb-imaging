@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-17T13:40:10Z
-last_verified_commit: 4a1130f
+timestamp: 2026-12-17T14:19:26Z
+last_verified_commit: ea980f9
 ---
 
 # MSv4 DataTree imager pipeline
@@ -146,8 +146,9 @@ scan and pass 1 entirely and goes straight to the counts reduction, replacing th
 (older version, or a pass 1 that did not finish) is treated the same way.
 `--rebuild-scratch` runs pass 1 again and replaces the scratch, matching or not.
 `--overwrite` governs only the `.dt`, which is refused before anything runs when it exists
-without it. Rephased scratch predating per-partition UVW validation needs one rebuild,
-since a later spectral window could have used direct resynthesis despite offset centroids.
+without it. Rephased scratch from UVW plan versions before 2 needs one rebuild.
+Version 2 selects the writer's reference position, checks the first usable partition and
+preserves isolated katpoint offsets (D21).
 Unrephased scratch is compatible across UVW plan versions. This check uses the recorded
 tangent point and field centres without opening the MS.
 

@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-17T13:40:10Z
-last_verified_commit: 4a1130f
+timestamp: 2026-12-17T14:19:26Z
+last_verified_commit: ea980f9
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -389,21 +389,36 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Decision:** Pass 1 rephases data+UVW to a common phase centre (`--phase-dir`, defaulting to
   the field barycentre for multi-field selections) BEFORE weighting/averaging/COUNTS,
   chgcentre-style (w-difference phase rotation). Both imagers preflight the selected UVW
-  engine per measurement set (#280). Auto compares katpoint and available casacore measures
-  on the first rephased partition. The chosen engine must reproduce the sampled UVW and pass the
-  centroid check in every selected partition requiring a rotation before the MS can use direct
-  resynthesis. A failed match fixes differential mode for that MS and stops further probes.
-  The probe tries three spread timestamps. If they have no usable cross baselines, it scans
-  contiguous time slices until it finds three usable timestamps or exhausts the partition.
-  Each time slice for the UVW or centroid check contains at most 65,536 rows or a single
-  integration when its baseline count exceeds that limit. The centroid scan stops at the
-  first offset. An unusable engine is skipped in auto mode; an explicitly selected engine
-  reports its error. Workers synthesize just the new centre if every sampled row agrees to
-  1 micrometre plus 10⁻⁸ of the baseline length and every row's `TIME_CENTROID` equals its
-  `TIME`; a row whose UVW was computed at an offset centroid would otherwise carry a w error
-  of about |b|·ω⊕·offset (0.65 m for 10 s on the VLA fixture). Otherwise they apply the
-  chosen engine's old-to-new differential rotation to the MS's own UVW. `--target` shifts the
-  image centre within the tangent plane via the existing `center_x/center_y` machinery; the
+  engine per measurement set (#280, #451). Auto compares katpoint and available casacore
+  measures on the first rephased partition with usable cross baselines. An empty partition
+  leaves the choice open. Explicit engines report projection failures. Auto can use the
+  other engine if one fails.
+  - **Reference frame.** Resolve the telescope from `antenna_xds.overall_telescope_name`
+    and send the geodetic reference with the plan. Measures uses the CASA observatory.
+    Katpoint uses the katdal MeerKAT array reference (−30°42′39.8″, 21°26′38.0″, 1086.6 m)
+    or the CASA observatory for other known telescopes. Both can fall back to station zero.
+    The reference sets the frame. Station offsets can use any common origin and avoid
+    subtracting geocentric coordinates after projection. Keep the input Unix timestamps
+    for katpoint and convert to MJD seconds only at the measures boundary.
+  - **Direct synthesis.** Each rotating partition must agree to 10 nm plus 10⁻¹⁰ of
+    baseline length on up to twelve cross baselines at each of three spread times.
+    If all three are empty, search contiguous blocks for usable times. A mismatch or a
+    finite `TIME_CENTROID` over 1 µs from `TIME` selects differential rotation for that MS.
+    This preserves the recorded sampling when Earth orientation tables differ or the rows
+    were averaged at offset centroids (a 10 s offset gave a 0.65 m w error on the VLA fixture).
+    Probe and centroid blocks contain at most 65,536 rows or one complete integration.
+  - **Katpoint exceptions.** A rounded MSv2 timestamp can change katpoint's finite-difference
+    UV basis at an isolated time. Check one long cross baseline at each remaining integration.
+    Use differential rotation at the mismatches and direct synthesis elsewhere. Above 64
+    exceptional timestamps use differential mode throughout to bound the plan size. On
+    Sgr A scan 42, correcting two of 112 integrations brought the maximum UVW round-trip
+    error from 3.72 mm to 2.01 nm.
+  - **HCI mosaics.** The single-MS scan knows the selected fields and skips probing a native
+    centre. For an implicit centre spanning several MSs, retain compact samples and centroid
+    decisions from the initial scans. Resolve only off-centre samples in the same process
+    pool once the barycentre is known. No MS needs a second planning open.
+- **Target and beam.** `--target` shifts the image centre within the tangent plane via
+  the existing `center_x/center_y` machinery. The
   off-centre PSF ramp is predicted adjoint-by-construction (dirty2vis of a unit delta), and
   `set_wcs` carries the offset as a CRPIX shift (CRVAL stays the tangent point — facet
   convention). **Beams are computed in pass 1 and placed on the output image grid in pass 2**
@@ -436,7 +451,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   weighting).
 - **Source:** commit 502fe90 (port; original work 7dcc892/649c0ce/9bc16cc/ ef9ae6e on the
   abandoned branch); `tests/test_imager.py` (rephase round-trip + stokes_vis rephase unit),
-  `tests/test_coords.py`.
+  `tests/test_coords.py`, `tests/test_uvw.py`, `tests/test_uvw_partitions.py`, `tests/test_hci_plan.py`.
 
 
 ### D22 — The wgridder n-term is folded into the stored BEAM; divide_by_n stays False
@@ -1429,8 +1444,8 @@ update it (and this page's `last_verified_commit`) in the same session.
   recipe fails at parse time rather than silently meaning something else.
 - **What fell out with it:** `distributed` left the dependency set entirely, `operators/gridder.py`
   became dask-free (the `comps2vis` stack had no other importer), and `core/degrid` joined the
-  casacore-free entry points. `[casacore]` still exists: rephasing and `--target`, in `imager`
-  and `hci`, need python-casacore's measures.
+  casacore-free entry points. D70 lists the remaining measures and target options that
+  need the `[casacore]` extra.
 - **Current option contract** (names not integer ids; `_per_chunk`; `--ray-address`):
   `.agents/rules/architecture.md` §6.
 - **Source:** issues #278, #330.
@@ -2192,8 +2207,8 @@ update it (and this page's `last_verified_commit`) in the same session.
     broadcast row sigmas under that name (see `docs/msv4_issues.md` issue 8).
   - **Refused before Ray** and before `--overwrite` deletes an existing cube are missing
     columns, `--transfer-model-from`, `nworkers < 1`, `--weight-grid-out` without robustness,
-    `--natural-grad` without a PSF twice the image size (its Hessian assumes it), rephasing
-    or `--target` without python-casacore, and correlations in a non-canonical order.
+    `--natural-grad` without a PSF twice the image size (its Hessian assumes it), explicit
+    measures rephasing or `--target` without python-casacore, and correlations in a non-canonical order.
   - **Behaviour that differs from `hci`, and will show in the side-by-side runs:**
     - Two partitions mapping to one output image raise.
     - `FLAG_ROW` is ignored: xarray-ms reads it only when `FLAG` is absent, so a row flagged only
