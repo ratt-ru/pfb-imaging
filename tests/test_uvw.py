@@ -12,7 +12,7 @@ from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, choose_uvw_plan
 
 
-def test_measures_uses_absolute_station_indices(needs_rephasing):
+def test_measures_uses_absolute_station_indices(needs_measures):
     # Deferred: this test exercises the optional measures runtime.
     from pfb_imaging.utils.astrometry import synthesize_uvw
 

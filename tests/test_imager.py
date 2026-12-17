@@ -453,7 +453,7 @@ def test_stokes_vis_resolves_a_multiton_beam(ms_name, tmp_path):
     assert recipe.attrs["beam_model"] == "katbeam"
 
 
-def test_stokes_vis_rephases_to_new_centre(sky_truth, ms_name, tmp_path, needs_rephasing):
+def test_stokes_vis_rephases_to_new_centre(sky_truth, ms_name, tmp_path):
     """Rephasing changes phases and UVW only; attrs record both centres.
 
     sky_truth guarantees non-zero DATA (the phases-differ assertion is
@@ -480,7 +480,7 @@ def test_stokes_vis_rephases_to_new_centre(sky_truth, ms_name, tmp_path, needs_r
 
 
 @pytest.mark.slow
-def test_imager_rephase_roundtrip(sky_truth, ms_name, tmp_path, needs_rephasing):
+def test_imager_rephase_roundtrip(sky_truth, ms_name, tmp_path):
     """Rephasing to an offset phase_dir with target back at the original field
     centre reproduces the unrephased image -- compared projection-aware.
 
@@ -593,7 +593,7 @@ def _placed(ds, cell, radec_grid=None):
     return partition_beam(ds, grid, cell, 64, 64)
 
 
-def test_stokes_vis_beam_on_image_grid(ms_name, tmp_path, needs_rephasing):
+def test_stokes_vis_beam_on_image_grid(ms_name, tmp_path):
     """The pass-1 piece carries the field-centred beam, and pass 2's placement
     keeps its peak at the FIELD pointing (where the antennas point) under
     rephasing, not at the tangent point.
