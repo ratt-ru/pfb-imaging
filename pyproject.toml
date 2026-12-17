@@ -122,13 +122,12 @@ full = [
     # The floors are load bearing: xarray-ms 0.4.0a8 made sync_msv2 create canonical
     # MAIN columns (ratt-ru/xarray-ms#171), which is what removed our
     # _create_missing_columns fallback. xarray-ms 0.4.0a12 / arcae 0.4.0a14 carry
-    # the ratt-ru/xarray-ms#177 fixes: arcae#244 stops each MSv2Structure build
-    # leaking ~1.5 MB, and rarg-python-patterns 0.0.5 adds keyed
-    # Multiton.clear_cache. Both are aarch64-clean: xarray-ms is pure python, and
-    # arcae 0.4.0a14 has manylinux_2_28_aarch64 wheels for cp311-cp314 (it
-    # vendors casacore).
-    "xarray-ms>=0.4.0a12,<0.5.0 ; python_version >= '3.11'",
-    "arcae>=0.4.0a14,<0.5.0 ; python_version >= '3.11'",
+    # the ratt-ru/xarray-ms#177 fixes for structure retention and keyed eviction.
+    # Temporary for #458. This write-support revision includes ratt-ru/xarray-ms#195
+    # (SIGMA_SPECTRUM) and predates the data-group renames in ratt-ru/xarray-ms#203.
+    # Replace the Git requirement with a compatible release before publishing.
+    "xarray-ms @ git+https://github.com/ratt-ru/xarray-ms@0724f89b7dcf6958306f6f820076ec1930c095d7 ; python_version >= '3.11'",
+    "arcae==0.4.0a17 ; python_version >= '3.11'",
     "msv4-utils>=0.0.3 ; python_version >= '3.11'",
     # >=0.0.9: its chunk-manager entrypoint, which xarray loads on any dask
     # to_zarr (hci's scaffold), no longer imports the vendored katdal, and it
