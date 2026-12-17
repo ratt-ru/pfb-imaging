@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-17T11:40:47Z
-last_verified_commit: bd9a552
+timestamp: 2026-12-17T13:40:10Z
+last_verified_commit: 4a1130f
 ---
 
 # MSv4 DataTree imager pipeline
