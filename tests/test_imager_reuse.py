@@ -39,14 +39,17 @@ def test_record_diffs_names_each_changed_input_and_the_counts_grid():
     assert record_diffs(_record(old), {**old, "uvw_engine": "auto"}) == []
     rephased = {**_record(old), "derived": {"radec_new": [1.0, 0.5]}}
     assert record_diffs(rephased, {**old, "uvw_engine": "auto"}) == ["uvw_engine: None -> 'auto'"]
-    inputs = {**old, "uvw_engine": "auto", "uvw_plan_version": 1}
+    inputs = {**old, "uvw_engine": "auto", "uvw_plan_version": 2}
     legacy = _record({**old, "uvw_engine": "auto"})
     assert record_diffs(legacy, inputs) == []
     # An explicitly requested native field centre also leaves the UVW alone.
     same = {"radec_new": [1.0, 0.5], "field_centres": [[1.0, 0.5]]}
     assert record_diffs({**legacy, "derived": same}, inputs) == []
     rotated = {"radec_new": [1.0, 0.5], "field_centres": [[0.9, 0.5]]}
-    assert record_diffs({**legacy, "derived": rotated}, inputs) == ["uvw_plan_version: None -> 1"]
+    assert record_diffs({**legacy, "derived": rotated}, inputs) == ["uvw_plan_version: None -> 2"]
+    before = _record({**inputs, "uvw_plan_version": 1})
+    assert record_diffs({**before, "derived": rotated}, inputs) == ["uvw_plan_version: 1 -> 2"]
+    assert record_diffs({**before, "derived": same}, inputs) == []
     assert record_diffs({**_record(inputs), "derived": rotated}, inputs) == []
     old_counts = dict(_record(old), schema=2)
     assert record_diffs(old_counts, old) == []

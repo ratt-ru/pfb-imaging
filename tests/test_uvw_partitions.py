@@ -13,7 +13,7 @@ from pfb_imaging.core import hci as hci_mod
 from pfb_imaging.core import imager as imager_mod
 from pfb_imaging.utils.misc import parse_sky_coords, to_unix_time
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
-from pfb_imaging.utils.uvw import _synthesize, choose_uvw_plan
+from pfb_imaging.utils.uvw import _reference, _synthesize, choose_uvw_plan
 from tests.conftest import GT_IMAGER_KW
 
 PHASE_DIR = "00:20:00,-30:00:00"
@@ -43,6 +43,7 @@ def offset_spw(multi_spw_ms, pctable):
                 table.getcol("ANTENNA1"),
                 table.getcol("ANTENNA2"),
                 direction,
+                _reference("katpoint", "vla"),
             ),
         )
 
@@ -113,7 +114,7 @@ def test_imager_native_centre_and_rephased_scratch_need_no_uvw_probe(ms_name, sk
     # Reuse is decided entirely by the completed pass-1 record, even for a rotated scratch.
     out = str(tmp_path / "rephased")
     record = imager_mod.read_scratch_record(f"{gt_dt}_I.scratch")
-    assert record["inputs"]["uvw_plan_version"] == 1
+    assert record["inputs"]["uvw_plan_version"] == 2
     record["inputs"]["phase_dir"] = PHASE_DIR
     record["derived"]["radec_new"] = parse_sky_coords(PHASE_DIR).tolist()
     zarr.open_group(out + "_I.scratch", mode="w", zarr_format=2).attrs["pass1"] = json.dumps(record)

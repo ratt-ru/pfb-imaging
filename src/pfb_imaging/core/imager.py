@@ -72,7 +72,7 @@ from pfb_imaging.utils.msv4 import (
 )
 from pfb_imaging.utils.naming import glob_uris, set_output_names, uri_and_fs
 from pfb_imaging.utils.stokes2vis import needed_variables, partition_beam, safe_stokes_vis
-from pfb_imaging.utils.uvw import choose_uvw_plan, log_uvw_plans, same_phase_centre
+from pfb_imaging.utils.uvw import choose_uvw_plan, log_uvw_plans, same_phase_centre, validate_uvw_engine
 from pfb_imaging.utils.weighting import DENSITIES, SPARSE_COUNTS_VARS, UVSelection, briggs_floor, write_group_counts
 
 ignore_xarray_ms_warnings()
@@ -1425,8 +1425,7 @@ def imager(
     logname = f"{str(log_directory)}/imager_{timestamp}.log"
     pfb_logging.log_to_file(logname)
     uv_selection = UVSelection(uv_min, uv_max, uv_taper)
-    if uvw_engine not in ("auto", "measures", "katpoint"):
-        raise ValueError(f"Unknown --uvw-engine {uvw_engine!r}")
+    validate_uvw_engine(uvw_engine)
 
     # One core budget and one memory budget, shared out afresh by each pass
     # (utils/memplan, D68). Locally they size the cluster; on an existing
@@ -1655,7 +1654,7 @@ def imager(
         antenna_groups=antenna_groups,
         phase_dir=phase_dir,
         uvw_engine=uvw_engine,
-        uvw_plan_version=1,  # direct resynthesis was validated on every rephased partition
+        uvw_plan_version=2,  # writer reference positions and tighter direct-mode tolerances
         target=target,
         wgt_mode=wgt_mode,
         double_accum=double_accum,

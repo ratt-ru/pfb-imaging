@@ -203,7 +203,7 @@ def test_shuffled_ms_keeps_transient_in_its_chronological_plane(tmp_path, node):
     for item in plan.items:
         with xr.open_datatree(paths[item.ms_index], **get_engine(paths[item.ms_index])) as root:
             inp = read_item(root[item.node_path], item.region, cfg)
-        np.testing.assert_array_equal(inp.time_mjd, to_mjd_time(expected[item.time_index]))
+        np.testing.assert_array_equal(inp.time_unix, expected[item.time_index])
         image = image_item(inp, cfg, None, 128, 128)
         assert image["cube"][0, 64, 64] == pytest.approx(float(item.time_index == 1), abs=2e-5)
 
@@ -468,7 +468,7 @@ def test_read_item_shapes_and_dtypes(node):
     assert inp.ant1.shape == (nbl,) and inp.ant1.dtype == np.int32
     assert inp.jones.shape == (1, 1, inp.antpos.shape[0], 1, 2)
     assert np.isfinite(inp.data).all() and np.isfinite(inp.uvw).all()
-    assert inp.time_mjd[0] > 4e9  # MJD seconds, not unix
+    assert inp.time_unix[0] == tree.time.values[0]
 
 
 # filter_extreme_counts takes the mean of an all-zero counts grid (robust weighting,

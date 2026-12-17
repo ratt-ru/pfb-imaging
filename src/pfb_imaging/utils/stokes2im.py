@@ -23,7 +23,7 @@ from pfb_imaging.operators.hessian import hessian_slice_jax
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.hci_common import beam_for_band, beam_gain_for_source, padded_axis_size, weight_grid_signs
 from pfb_imaging.utils.memprof import SectionClock
-from pfb_imaging.utils.misc import fitcleanbeam, parse_sky_coords, radec_to_lm, to_mjd_time, to_unix_time
+from pfb_imaging.utils.misc import fitcleanbeam, parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     imaging_basis,
@@ -93,7 +93,7 @@ class ItemData:
     weight: np.ndarray  # (time, baseline, chan, corr) real
     flag: np.ndarray  # (time, baseline, chan, corr) bool, includes non-finite inputs and gain flags
     uvw: np.ndarray  # (time, baseline, 3) float64, NaN -> 0
-    time_mjd: np.ndarray  # (time,) MJD seconds
+    time_unix: np.ndarray  # preserve the original epoch precision for katpoint
     freq: np.ndarray  # (chan,) Hz
     ant1: np.ndarray  # (baseline,) int32 into antenna_xds order
     ant2: np.ndarray
@@ -223,7 +223,7 @@ def read_item(
         weight=weight,
         flag=flag,
         uvw=uvw,
-        time_mjd=to_mjd_time(times_unix),
+        time_unix=times_unix,
         freq=freq,
         ant1=ant1,
         ant2=ant2,
@@ -324,13 +324,13 @@ def image_item(
     data = inp.data.reshape(nrow, nchan, ncorr)
     weight = inp.weight.reshape(nrow, nchan, ncorr)
     uvw = inp.uvw.reshape(nrow, 3)
-    time = np.repeat(inp.time_mjd, nbl)
+    utime = to_mjd_time(inp.time_unix)
+    time = np.repeat(utime, nbl)
     ant1 = np.tile(inp.ant1, ntime_i)
     ant2 = np.tile(inp.ant2, ntime_i)
     # MS may contain auto-correlations
     flag = inp.flag.reshape(nrow, nchan, ncorr) | (ant1 == ant2)[:, None, None]
     freq = inp.freq
-    utime = inp.time_mjd
     radec = inp.radec.copy()
     antpos = inp.antpos
 
@@ -372,7 +372,9 @@ def image_item(
     radec_new = parse_sky_coords(phase_dir) if phase_dir is not None else radec
     rephase = phase_dir is not None and not same_phase_centre(radec_new, radec)
     if rephase:
-        uvw, w_diff = (uvw_plan or UVWPlan()).rephase(uvw, antpos, to_unix_time(time), ant1, ant2, radec, radec_new)
+        uvw, w_diff = (uvw_plan or UVWPlan()).rephase(
+            uvw, antpos, np.repeat(inp.time_unix, nbl), ant1, ant2, radec, radec_new
+        )
         phase = np.exp(freqfactor * w_diff)[:, :, None]
         data = data * phase
         if dirty_input is not None:
