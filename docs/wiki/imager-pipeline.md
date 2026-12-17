@@ -160,7 +160,11 @@ frequency and polarization, in that order. The calibrated Stokes kernels require
 XX,XY,YX,YY or RR,RL,LR,LL in that order, or their two parallel hands. Both front ends accept
 weight and sigma columns that omit frequency, polarization, or both. Workers convert
 sigma to inverse variance before broadcasting over any missing axes. A supplied
-`--sigma-column` takes precedence over `--weight-column`.
+`--sigma-column` takes precedence over `--weight-column`. Both front ends flag a sample
+whose weight is not finite, including one from a zero, negative or NaN sigma. An
+infinite sigma gives a zero weight. Without this, one such sample would make the imager
+band's summed weights non-finite
+(`tests/test_stokes2im.py::test_invalid_sigma_flags_the_sample_in_both_imagers`).
 
 For raw MSv2 `DATA` with `--gain-table`, use `--sigma-column SIGMA_SPECTRUM` when
 `WEIGHT_SPECTRUM` already contains corrected weights. The xarray-ms reader exposes the

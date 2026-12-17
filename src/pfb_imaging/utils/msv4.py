@@ -201,10 +201,12 @@ def sample_weights(column: xr.DataArray, data: xr.DataArray, from_sigma: bool) -
     """Broadcast validated row, correlation or channel weights onto the full visibility grid.
 
     Convert sigmas at their stored resolution before broadcasting to avoid repeated arithmetic.
+    A sigma that is not positive, or is NaN, gives a NaN weight, which both readers flag.
+    An infinite sigma gives a zero weight.
     """
     values = column.values
     if from_sigma:
-        values = ne.evaluate("1.0/s**2", local_dict={"s": values})
+        values = ne.evaluate("where(s > 0, 1.0/s**2, nan)", local_dict={"s": values, "nan": np.nan})
     if column.dims == data.dims:
         return values
     shape = tuple(column.sizes.get(dim, 1) for dim in data.dims)

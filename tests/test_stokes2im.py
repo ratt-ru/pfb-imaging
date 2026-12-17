@@ -371,6 +371,36 @@ def test_msv2_sigma_in_both_imagers(writable_ms: str, tmp_path: Path, spectral: 
             assert_allclose(ds.NOISE_SIGMA.values, np.broadcast_to(sigma / (2 * scale), ds.NOISE_SIGMA.shape))
 
 
+@pytest.mark.parametrize("bad", [0.0, -1.0, np.nan])
+def test_invalid_sigma_flags_the_sample_in_both_imagers(node, tmp_path, bad):
+    """A zero, negative or NaN sigma flags its sample instead of spoiling the band's weights."""
+    tree, _ = node
+    tree = tree.isel(time=slice(0, 2), baseline_id=slice(0, 3), frequency=slice(0, 4)).copy()
+    sample = (0, 1, 2, 0)
+    sigma = np.ones(tree["VISIBILITY"].shape)
+    sigma[sample] = bad
+    tree["UNC"] = xr.DataArray(sigma, dims=tree["VISIBILITY"].dims)
+    tree["FLAG"] = xr.zeros_like(tree["FLAG"])
+    reference = tree.copy()
+    reference["UNC"] = xr.ones_like(tree["UNC"])
+    flags = np.zeros(tree["FLAG"].shape, dtype=bool)
+    flags[sample] = True
+    reference["FLAG"] = xr.DataArray(flags, dims=tree["FLAG"].dims)
+
+    options = dict(sigma_column="UNC", weight_column=None)
+    inp = read_item(tree, {}, _cfg(**options))
+    assert inp.flag[sample] and inp.weight[sample] == 0
+    with (
+        _stokes_scratch(tree, tmp_path / "bad.scratch", **options) as ds,
+        _stokes_scratch(reference, tmp_path / "ref.scratch", **options) as ref,
+    ):
+        for var in ("VIS", "WEIGHT", "WSUM_VALUE"):
+            assert np.isfinite(ds[var].values).all(), var
+        # NOISE_SIGMA is infinite exactly where the reference flags the sample.
+        for var in ("VIS", "WEIGHT", "WSUM_VALUE", "NOISE_SIGMA", "MASK"):
+            assert_allclose(ds[var].values, ref[var].values, err_msg=var)
+
+
 def test_read_item_shapes_and_dtypes(node):
     tree, sel = node
     inp = read_item(tree, {"time": slice(0, 2), "frequency": slice(0, sel.nchan)}, _cfg())
