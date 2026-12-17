@@ -557,11 +557,6 @@ def hci(
         log.error_and_raise(f"max_simul_chunks must be >= 1 (got {max_simul_chunks})", ValueError)
     if nworkers < 1:
         log.error_and_raise(f"nworkers must be >= 1 (got {nworkers})", ValueError)
-    if sigma_column is not None:
-        log.error_and_raise(
-            "--sigma-column is not supported by hci: xarray-ms does not expose SIGMA. Use --weight-column",
-            NotImplementedError,
-        )
     try:
         beam_band = hci_beam_band(beam_model)
     except ValueError as e:
@@ -611,7 +606,7 @@ def hci(
     phases.lap("Plan")
 
     # MSv2 column names -> the data group's MSv4 variables
-    wanted = [dc1, dc2, model_column, sigma_column if sigma_column else weight_column, flag_column]
+    wanted = [dc1, dc2, model_column, visibility_columns.uncertainty, flag_column]
     for (ims, path), pn in plan.nodes.items():  # every node, not just the first: fail now, not in a worker
         missing = [n for n in wanted if n is not None and resolve_ms_column(n, pn.data_group) not in pn.data_vars]
         if missing:

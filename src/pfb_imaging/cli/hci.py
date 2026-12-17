@@ -182,8 +182,9 @@ def hci(
     sigma_column: Annotated[
         str | None,
         typer.Option(
-            help="Not supported by hci and refused, since xarray-ms does not expose SIGMA. "
-            "Use --weight-column instead.",
+            help="Initialise natural weights as 1/sigma² from this standard deviation column. "
+            "For MSv2 use SIGMA_SPECTRUM, which falls back to SIGMA across channels. "
+            "This takes precedence over --weight-column.",
             rich_help_panel="Data Selection",
         ),
     ] = None,

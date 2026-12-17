@@ -114,9 +114,9 @@ cabs:
           rich_help_panel: Data Selection
       sigma-column:
         info:
-          Column containing standard devations.
-          Will be used to initialise natural weights if detected.
-          Must be the same across MSs
+          Initialise natural weights as 1/sigma² from this standard deviation column.
+          For MSv2 use SIGMA_SPECTRUM, which falls back to SIGMA across channels.
+          This takes precedence over --weight-column.
         dtype: Optional[str]
         metadata:
           rich_help_panel: Data Selection

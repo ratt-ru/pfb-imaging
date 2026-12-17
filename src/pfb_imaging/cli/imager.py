@@ -174,9 +174,9 @@ def imager(
     sigma_column: Annotated[
         str | None,
         typer.Option(
-            help="Column containing standard devations. "
-            "Will be used to initialise natural weights if detected. "
-            "Must be the same across MSs",
+            help="Initialise natural weights as 1/sigma² from this standard deviation column. "
+            "For MSv2 use SIGMA_SPECTRUM, which falls back to SIGMA across channels. "
+            "This takes precedence over --weight-column.",
             rich_help_panel="Data Selection",
         ),
     ] = None,

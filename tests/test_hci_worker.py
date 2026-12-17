@@ -89,8 +89,9 @@ def test_driver_and_worker_reopen_a_rewritten_gain_term(ms_name, sky_truth, item
     revisions = []
 
     # Exercise the driver's actual actor arguments in the same process across both calls.
-    def one_item(*args, **kwargs):
-        worker = HciWorkerImpl(*args, **kwargs)
+    def one_item(ms, cfg, *args, **kwargs):
+        assert cfg.sigma_column == "SIGMA_SPECTRUM"
+        worker = HciWorkerImpl(ms, cfg, *args, **kwargs)
         try:
             images.append(worker.image(work[0], None)[0]["cube"])
             revisions.append(kwargs["gain_revisions"][0])
@@ -114,7 +115,15 @@ def test_driver_and_worker_reopen_a_rewritten_gain_term(ms_name, sky_truth, item
             (term / "NET_0").rename(tmp_path / "original")
         _gain_term(term / f"NET_{version}", node, times, amplitude)
         with pytest.raises(RuntimeError, match="worker finished"):
-            hci.hci([ms_name], str(tmp_path / "output.zarr"), gain_table=[term], **COMMON)
+            # Row SIGMA is exposed as SIGMA_SPECTRUM and takes precedence over the named weight.
+            hci.hci(
+                [ms_name],
+                str(tmp_path / "output.zarr"),
+                gain_table=[term],
+                sigma_column="SIGMA_SPECTRUM",
+                weight_column="UNUSED_WEIGHT",
+                **COMMON,
+            )
         assert preflight.call_args.kwargs["revision"] == revisions[-1]
         assert fingerprint.call_count == version + 1
     assert revisions[0] != revisions[1]
