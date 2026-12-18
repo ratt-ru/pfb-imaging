@@ -5,6 +5,7 @@ per-band HessianTree from scratch. These tests are what pin that claim --
 without them the optimisation is a silent correctness risk, not a speedup.
 """
 
+import numba
 import numpy as np
 import pytest
 import ray
@@ -56,12 +57,30 @@ def test_band_pool_hands_back_the_same_pool_for_one_nband(band_pool):
     assert band_pool(3) is not band_pool(2)
 
 
-def test_band_pool_shutdown_is_a_noop_for_a_single_band():
-    """nband == 1 runs in-process; there are no actors to kill."""
-    pool = BandWorkerPool(1, 1)
-    assert pool.actors is None
-    pool.shutdown()  # must not raise
-    assert pool.actors is None
+def test_single_band_worker_borrows_the_calling_thread() -> None:
+    """The local worker uses its own Numba budget only while handling a call."""
+    original = numba.get_num_threads()
+    caller = min(2, numba.config.NUMBA_NUM_THREADS)
+    try:
+        numba.set_num_threads(caller)
+        pool = BandWorkerPool(1, nthreads=1)
+        assert pool.actors is None
+        assert numba.get_num_threads() == caller
+
+        # Probe the mask at dispatch without compiling a dictionary.
+        pool._local.psi_dot = lambda image: numba.get_num_threads()
+        coeffs = np.empty((1, 1, 2, 2))
+        pool.psi_dot(np.zeros((1, 2, 2)), coeffs)
+        np.testing.assert_array_equal(coeffs, 1)
+        assert numba.get_num_threads() == caller
+
+        with pytest.raises(ValueError, match="even image dimensions"):
+            pool.init_psi(3, 2, ("db1",), 1)
+        assert numba.get_num_threads() == caller
+        pool.shutdown()  # No actors to kill.
+        assert pool.actors is None
+    finally:
+        numba.set_num_threads(original)
 
 
 def test_band_pool_shutdown_is_idempotent():

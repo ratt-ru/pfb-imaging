@@ -8,6 +8,8 @@ import os
 import platform
 import resource
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 
 from pfb_imaging.utils import logging as pfb_logging
@@ -165,6 +167,26 @@ def set_numba_threads(nthreads):
     import numba
 
     numba.set_num_threads(max(1, min(int(nthreads), numba.config.NUMBA_NUM_THREADS)))
+
+
+@contextmanager
+def scoped_numba_threads(nthreads: int) -> Iterator[None]:
+    """Apply a Numba thread budget for a block of work on the calling thread.
+
+    Restore the previous budget on exit, including when the block raises.
+
+    Args:
+        nthreads: Requested thread count, capped by ``NUMBA_NUM_THREADS``.
+    """
+    # deferred: keep the lightweight CLI usable without Numba
+    import numba
+
+    previous = numba.get_num_threads()
+    try:
+        set_numba_threads(nthreads)
+        yield
+    finally:
+        numba.set_num_threads(previous)
 
 
 def set_envs(nthreads, ncpu, log=None):

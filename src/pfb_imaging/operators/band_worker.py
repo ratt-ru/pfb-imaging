@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 
+from pfb_imaging import scoped_numba_threads, set_numba_threads
 from pfb_imaging.utils import inplace
 from pfb_imaging.utils.memprof import ActorCapture, CallClock, format_memory, task_memory
 
@@ -68,18 +69,18 @@ class _BandWorkerImpl:
     facades construct a ``BandWorkerPool``.
     """
 
-    def __init__(self, nthreads, capture=False):
+    def __init__(self, nthreads, capture=False, *, in_process=False):
         # Load TBB in this process — ctypes.CDLL in the driver process does
         # not carry over to forked/spawned Ray workers. Off x86_64 there is no
         # TBB to load (no wheel, no sdist) and _load_tbb() is a no-op returning
         # None; numba uses its OpenMP layer there instead.
         # deferred: worker-side setup; keeps driver-side import of this module light
-        import numba
-
         from pfb_imaging import _load_tbb
 
         _load_tbb()
-        numba.set_num_threads(min(nthreads, numba.config.NUMBA_NUM_THREADS))
+        if not in_process:
+            # Ray owns its worker thread. The local path borrows the caller's in _map.
+            set_numba_threads(nthreads)
 
         # deferred: worker-side setup; keeps driver-side import light
         # resize ducc thread pool for worker
@@ -512,7 +513,9 @@ class BandWorkerPool:
 
     Args:
         nband: Number of imaging bands.
-        nthreads: Number of compute threads per band.
+        nthreads: Number of compute threads per band. A single band applies
+            this Numba limit only during worker calls and restores the caller's
+            thread count afterwards.
     """
 
     def __init__(self, nband, nthreads=1):
@@ -520,7 +523,7 @@ class BandWorkerPool:
         self.nthreads_per_band = max(1, nthreads)
         if nband == 1:
             # single band: in-process worker, no Ray overhead
-            self._local = _BandWorkerImpl(nthreads)
+            self._local = _BandWorkerImpl(self.nthreads_per_band, in_process=True)
             self.actors = None
         else:
             # deferred: optional heavy runtime (ray); the single-band local path never needs it
@@ -548,7 +551,8 @@ class BandWorkerPool:
         t0 = time.perf_counter()
         try:
             if self.actors is None:
-                return [getattr(self._local, method)(*per_band_args[0])]
+                with scoped_numba_threads(self.nthreads_per_band):
+                    return [getattr(self._local, method)(*per_band_args[0])]
             # deferred: optional heavy runtime (ray)
             import ray
 
