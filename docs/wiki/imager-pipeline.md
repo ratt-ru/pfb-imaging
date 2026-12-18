@@ -3,8 +3,8 @@ type: Subsystem Notes
 title: MSv4 DataTree imager pipeline
 description: Why the imager writes a DataTree, the two-pass data flow, the .dt layout, counts/weight-grouping and concat_row semantics, and the operator split that downstream deconvolution relies on.
 tags: [imager, msv4, datatree, weighting, gridding, mosaic]
-timestamp: 2026-12-17T14:19:26Z
-last_verified_commit: ea980f9
+timestamp: 2026-12-18T13:28:21Z
+last_verified_commit: d5a9bed
 ---
 
 # MSv4 DataTree imager pipeline
@@ -43,7 +43,7 @@ child with its own `BEAM`.
 
 ```
 <out>_<PRODUCT>.dt/                   # opened via xr.open_datatree(...)
-  (root attrs) pfb-imaging-version, product, nband, ntime,
+  (root attrs) pfb-imaging-version, product, has_primary_beam, nband, ntime,
                nx, ny, nx_psf, ny_psf, cell_rad, max_blength, max_freq
   band{b:04d}_time{t:04d}/            # ONE OUTPUT IMAGE / Hessian summation domain
       attrs:  bandid, timeid, freq_out, freq_nominal, time_out, ra, dec, cell_rad,
@@ -88,12 +88,13 @@ D27. Pinned by `tests/test_imager_precision.py`.
 `PSFHAT` FFT and the clean-beam fits everywhere — a quicklook dirty-only tree that
 `deconv` refuses with "re-run pfb imager with --psf" (guard fires before Ray init).
 `--beam` (default on) gates only the beam FITS; the `.dt` `BEAM` is load-bearing (D22)
-and always stored. Beam FITS are dimensionless (`BUNIT=""`), not wsum-normalised, and
+and always stored. The root attribute `has_primary_beam` records whether `--beam-model`
+was supplied so `deconv` can label the model flux scale (D54). Beam FITS are dimensionless (`BUNIT=""`), not wsum-normalised, and
 carry a `BEAMINCN` card because the stored beam includes the folded n-term. Without `--transfer-model-from` the imager does not write `RESIDUAL`, so **`deconv` falls back to `DIRTY` when it is absent**
 (`core/deconv.py`, where the driver loads the band cubes). A resumed run is different: a band with a `MODEL` but no `BRESIDUAL` is
 refused outright, because the forward solver needs the beam-attenuated gradient (D23).
 `--transfer-model-from <.mds>` (#309) seeds that resume: the product, path and flux scale (an
-apparent model is refused, D54) are checked before the MS metadata is read, and the tangent point (D52) right after it; all of them before Ray starts. Frequency coverage is checked between the passes, against each image's effective `freq_out`, the frequency the model is rendered at (D52, D65).
+apparent model is refused with `--beam-model`, D54) are checked before the MS metadata is read, and the tangent point (D52) right after it; all of them before Ray starts. Frequency coverage is checked between the passes, against each image's effective `freq_out`, the frequency the model is rendered at (D52, D65).
 Any cell and image size are accepted: the render remaps the model onto the run's grid
 conserving flux, refining or coarsening (box kernel, D52). Each pass-2 task renders the model
 **before** its gridding loop, at the `freq_out` the driver predicted from the counts (D65),

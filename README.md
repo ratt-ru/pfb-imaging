@@ -1,5 +1,7 @@
 # pfb-imaging
 
+[Documentation](https://pfb-imaging.readthedocs.io/en/latest/)
+
 Radio interferometric imaging suite based on the preconditioned forward-backward algorithm.
 The project follows the [hip-cargo](https://github.com/landmanbester/hip-cargo) package format:
 lightweight CLI installation with auto-generated [stimela](https://github.com/caracal-pipeline/stimela) cab definitions and containerised execution.
@@ -252,8 +254,18 @@ Docker and Podman run as the current user to avoid root-owned output files.
 Output files follow consistent naming patterns using `--output-filename`, `--product`, and `--suffix`:
 
 - Imager DataTree: `{output_filename}_{product}.dt` (plus a `{...}.scratch` cache)
-- Models: `{output_filename}_{suffix}.mds`
+- Deconvolved model: `{output_filename}_{product}_{suffix}.mds`
+- Mopped model (opt in with `--mop-mds`): `{output_filename}_{product}_{suffix}_mopped.mds`
 - FITS files: same convention with appropriate extensions
+
+By default, `--mop` writes the mopped tree and FITS products for restoration.
+Add `--mop-mds` to fit a separate model for subtraction with `degrid`. The final
+update includes noise, so the model can fill every pixel and take substantial
+memory and disk space. Use the regular model for self-calibration.
+Reusing a prefix and suffix clears the previous mopped export even when the new
+run skips it. If the `_mopped.mds` path contains a symbolic link or a model
+without the `pfb-mopped` marker, move it or choose a different suffix before
+rerunning. This protects regular models made with suffixes such as `main_mopped`.
 
 The `--suffix` parameter (default `main`) namespaces the deconvolution outputs.
 In `pfb hci`, the sun can be imaged by setting `--target sun --suffix sun`;

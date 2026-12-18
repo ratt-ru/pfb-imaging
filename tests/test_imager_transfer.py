@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from pfb_imaging.core import imager as imager_mod
 from pfb_imaging.core.imager import imager as imager_core
 
 
@@ -64,8 +65,6 @@ def _write_mds(
 
 
 def _no_ray(monkeypatch):
-    import pfb_imaging.core.imager as imager_mod
-
     def _boom(*a, **kw):
         raise AssertionError("init_ray was called: the guard fired too late")
 
@@ -136,8 +135,6 @@ def test_l2_reads_the_fit_weighting_before_ray(ms_name, tmp_path, monkeypatch, f
 
     Captured off the module logger: the pfb root logger does not propagate, so caplog sees nothing.
     """
-    import pfb_imaging.core.imager as imager_mod
-
     _no_ray(monkeypatch)
     warnings, infos = [], []
     monkeypatch.setattr(imager_mod.log, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
@@ -175,26 +172,32 @@ def test_transfer_refuses_a_missing_path_before_ray(ms_name, tmp_path, monkeypat
         )
 
 
-def test_transfer_refuses_an_apparent_model_before_ray(ms_name, tmp_path, monkeypatch):
-    """Pass 2 applies BEAM to the model, so an apparent one would be attenuated twice."""
+def test_transfer_checks_an_apparent_model_before_ray(ms_name, tmp_path, monkeypatch):
+    """An apparent model is valid with 1/n alone, but a primary beam would attenuate it twice."""
     _no_ray(monkeypatch)
     mds = _write_mds(tmp_path / "app.mds", radec=_ms_radec(ms_name), cell_rad=1e-5, flux_scale="apparent")
+    kwargs = dict(
+        ms=[Path(ms_name)],
+        output_filename=str(tmp_path / "out"),
+        product="I",
+        field_of_view=1.0,
+        transfer_model_from=mds,
+        overwrite=True,
+        keep_ray_alive=True,
+        log_directory=str(tmp_path / "logs"),
+    )
     with pytest.raises(ValueError, match="intrinsic-flux model"):
-        imager_core(
-            [Path(ms_name)],
-            str(tmp_path / "out"),
-            product="I",
-            transfer_model_from=mds,
-            overwrite=True,
-            keep_ray_alive=True,
-            log_directory=str(tmp_path / "logs"),
-        )
+        imager_core(**kwargs, beam_model="L", beam=False)
+    with pytest.raises(AssertionError, match="init_ray was called"):
+        imager_core(**kwargs, beam=True)
 
 
 @pytest.mark.parametrize("flux_scale", ["intrinsic", None])
 def test_transfer_accepts_an_intrinsic_or_legacy_model(ms_name, tmp_path, monkeypatch, flux_scale):
     """Reaching init_ray means every pre-Ray transfer check passed, the geometry included."""
     _no_ray(monkeypatch)
+    warnings = []
+    monkeypatch.setattr(imager_mod.log, "warning", warnings.append)
     # a model cell much finer than the run's: coarsening is no longer refused
     mds = _write_mds(tmp_path / "ok.mds", radec=_ms_radec(ms_name), cell_rad=1e-9, flux_scale=flux_scale)
     with pytest.raises(AssertionError, match="init_ray was called"):
@@ -208,6 +211,7 @@ def test_transfer_accepts_an_intrinsic_or_legacy_model(ms_name, tmp_path, monkey
             keep_ray_alive=True,
             log_directory=str(tmp_path / "logs"),
         )
+    assert sum("no primary beam" in w for w in warnings) == int(flux_scale == "intrinsic")
 
 
 def test_check_transfer_geometry(tmp_path):

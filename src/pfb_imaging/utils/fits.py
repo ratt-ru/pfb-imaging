@@ -54,7 +54,7 @@ def image_header(wcs, fits_shape, unit):
 
 
 # Comment of the POLAXIS card, which names each plane when the STOKES axis cannot
-POLAXIS_COMMENT = "Stokes of each plane; the STOKES axis is not linear"
+POLAXIS_COMMENT = "Stokes per plane for a nonlinear STOKES axis"
 
 
 def fits_stokes_axis(stokes):

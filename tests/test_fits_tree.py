@@ -5,7 +5,7 @@ import pytest
 import xarray as xr
 from astropy.io import fits as afits
 
-from pfb_imaging.utils.fits import dt2fits, set_wcs
+from pfb_imaging.utils.fits import POLAXIS_COMMENT, dt2fits, set_wcs
 
 
 def _band_node(timeid, freq_out, val, wsum=10.0, nx=8, bandid=0):
@@ -186,6 +186,7 @@ def test_set_wcs_takes_the_plane_count_from_the_stokes_labels():
         set_wcs(1e-3, 1e-3, 8, 8, (0.0, 0.0), np.array([1e9]), ncorr=1, stokes=["Q", "U"])
 
 
+@pytest.mark.filterwarnings("error::astropy.io.fits.verify.VerifyWarning")
 @pytest.mark.parametrize("labels", ["IV", "IQV"])
 def test_beams_table_follows_the_stokes_planes(tmp_path, labels):
     """Each BEAMS row's POL indexes the plane whose Stokes made that PSF, IQV included."""
@@ -213,6 +214,8 @@ def test_beams_table_follows_the_stokes_planes(tmp_path, labels):
             assert hdr["NAXIS4"] == ncorr
             assert (hdr["CRVAL4"], hdr["CDELT4"]) == ((1, 3) if labels == "IV" else (1, 1))
             assert hdr.get("POLAXIS") == (None if labels == "IV" else "I,Q,V")
+            if "POLAXIS" in hdr:
+                assert hdr.comments["POLAXIS"] == POLAXIS_COMMENT
             assert (beams.header["NCHAN"], beams.header["NPOL"]) == (nband, ncorr)
             for row in beams.data:
                 b, p = int(row["CHAN"]), int(row["POL"])

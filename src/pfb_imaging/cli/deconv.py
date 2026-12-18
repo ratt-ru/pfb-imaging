@@ -32,6 +32,14 @@ from hip_cargo import (
 )
 @stimela_output(
     dtype="Directory",
+    name="mds-mopped-out",
+    info="Mopped component model for degrid, written with mop and mop-mds enabled.",
+    implicit="{current.output-filename}_{current.product}_{current.suffix}_mopped.mds",
+    must_exist=False,
+    mkdir=False,
+)
+@stimela_output(
+    dtype="Directory",
     name="log-directory",
     info="Directory to write logs and performance reports to.",
     must_exist=False,
@@ -236,7 +244,8 @@ def deconv(
             help="Include the eta term in the gradient, not only in the preconditioner. "
             "By default the prior shapes each update without entering the objective. "
             "It therefore cannot move the fixed point. "
-            "With this set the reported residual is the gradient of the regularised objective.",
+            "This also writes the prior-corrected apparent residual to gradient_<k>.fits each iteration. "
+            "The residual_<k>.fits file always contains the data residual.",
             rich_help_panel="PFB",
         ),
     ] = False,
@@ -284,6 +293,16 @@ def deconv(
             rich_help_panel="PFB",
         ),
     ] = "tent",
+    mop_mds: Annotated[
+        bool,
+        typer.Option(
+            help="Also fit the mopped model and write _mopped.mds for subtraction with degrid. "
+            "Requires --mop. "
+            "This model includes noise and may take substantial memory and disk space. "
+            "Use the regular model for self-calibration.",
+            rich_help_panel="PFB",
+        ),
+    ] = False,
     positivity: Annotated[
         int,
         typer.Option(
@@ -592,6 +611,7 @@ def deconv(
         gamma=gamma,
         nbasisf=nbasisf,
         fit_mode=fit_mode,
+        mop_mds=mop_mds,
         positivity=positivity,
         niter=niter,
         tol=tol,

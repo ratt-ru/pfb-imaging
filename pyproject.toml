@@ -33,6 +33,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/ratt-ru/pfb-imaging"
+Documentation = "https://pfb-imaging.readthedocs.io/en/latest/"
 
 [project.optional-dependencies]
 # The full install: everything any command needs to run natively, on

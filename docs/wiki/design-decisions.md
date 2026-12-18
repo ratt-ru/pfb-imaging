@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T16:17:11Z
-last_verified_commit: f6db04f
+timestamp: 2026-12-18T18:38:10Z
+last_verified_commit: d9d674c
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -477,9 +477,9 @@ update it (and this page's `last_verified_commit`) in the same session.
      measured 4-25% worse, growing with fov.
   3. **Trap-immune:** ducc's `divide_by_n` silently no-ops when `do_wgridding=False`; the fold
      divides explicitly, so behaviour is independent of the wgridding flag.
-- **Consequences:** the deconvolved MODEL is in **intrinsic** flux (the legacy "reconstructs I/n,
-  multiply by n afterwards" correction is gone — `test_deconv_groundtruth` asserts intrinsic
-  recovery). DIRTY/RESIDUAL are unchanged. **Consumers must not treat the stored BEAM as the bare
+- **Consequences:** the deconvolved MODEL needs no further n correction. Its flux is
+  intrinsic when a primary beam was modelled and apparent otherwise (D54).
+  DIRTY/RESIDUAL are unchanged. **Consumers must not treat the stored BEAM as the bare
   primary beam** — a PB-corrected quicklook must use `B = BEAM·n`, or check `beam_includes_n`.
   `degrid` is the one path that calls ducc with `divide_by_n=True`: it never folds `1/n` into a
   beam, with or without `--beam-model` (D55). Known residual approximation errors in the
@@ -1147,14 +1147,21 @@ update it (and this page's `last_verified_commit`) in the same session.
   `--rmsfactor`'s λ is derived from it — so the L1 threshold shifts too. `RESIDUAL`/`BRESIDUAL`
   keep storing the **pure data term** whatever the flag: a resumed run reads `BRESIDUAL` and
   applies the prior itself, so an eta-inclusive stored gradient would double-count on every
-  restart. The flag therefore changes what is *reported* (FITS, rms, λ), not what is stored.
+  restart. Each `residual_<k>.fits` shows the same pure data residual as the final MFS
+  export. With the flag, `gradient_<k>.fits` shows the prior-corrected apparent
+  diagnostic `Σ_b (r_b − (K⁻¹m)_b)` that sets λ, the divergence check and best-model
+  selection. The band attributes `rms` and `rmax` describe this corrected diagnostic
+  with the flag on and the pure data residual with it off. The corresponding
+  `best_rms` and `best_rmax` record those statistics for `MODEL_BEST`.
+  The solver uses the beam-attenuated term in place of `r_b` (D23).
+  The log gives the peak and rms of both images. The mop comparison uses the data peak.
   Combined with D30 this is the knob that makes the frequency prior actual regularisation
   rather than preconditioning — the two are different experiments.
-- **Source:** issue #310; `src/pfb_imaging/core/deconv.py` (`_grad_with_prior`);
+- **Source:** issues #310 and #435; `src/pfb_imaging/core/deconv.py` (`_gradient_products`);
   `src/pfb_imaging/operators/hessian.py` (`prior_dot`, `_prior_s`);
   `tests/test_hess_tree_ray.py::test_prior_dot_is_exactly_the_non_data_part_of_m`,
   `tests/test_deconv.py::test_eta_in_grad_changes_the_update_once_the_model_is_nonzero`,
-  `…_is_a_no_op_on_the_first_step_from_a_zero_model`, `test_grad_with_prior_subtracts_the_prior_term_on_the_normalised_scale`.
+  `…_is_a_no_op_on_the_first_step_from_a_zero_model`, `test_gradient_products_keep_the_data_residual_separate`.
 
 ### D35 — `--mop` stores the near-perfect-residual model, solved fresh at the final model
 
@@ -1176,8 +1183,18 @@ update it (and this page's `last_verified_commit`) in the same session.
   prior-independent without D34, but the mop update **is** `M⁻¹r` and therefore carries the
   band coupling directly.
 - **Consequences:** `MODEL` is untouched — the mopped model is `MODEL` plus a least-squares
-  update, so it is neither sparse nor a component model, and it does **not** go through
-  `model_to_ds`; there is no `.mds`/`degrid` path for it.
+  update and can be dense. Since #421, `--mop-mds` with `--mop` writes a separate
+  `_mopped.mds` for subtraction with `degrid`, using the same grid, sampling and frequency
+  fit settings as the regular model. The update includes noise, so use the regular model
+  for self-calibration. Export is opt-in because a dense fit keeps one component per pixel,
+  with a value and slope per fitted band in the multiband tent case, then renders the cube
+  again. The driver releases the solver before this fit. Before the major cycle it clears
+  only exports with the `pfb-mopped` root attribute, including when skipping the export.
+  A regular model with suffix `main_mopped` occupies the same path as a mopped export
+  with suffix `main`, so deconv refuses symlinks and unmarked stores. It fits to a temporary
+  store and publishes the marked result only on success. Object-store moves can be
+  non-atomic, so publication failures stop the run for inspection. Both fits are outputs
+  only (D49).
   **The mop right-hand side is the pure data gradient, never the `--eta-in-grad`-corrected
   one.** "Near perfect residual" means the *data* residual is near zero, so the direction
   wanted is `M⁻¹r_data`. Solving against `r_data − K⁻¹m` instead collapses the mop to nothing
@@ -1193,7 +1210,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   near zero by construction, which removes the D33 ripple source (a residual reconvolved from
   a Gaussian fit to a non-Gaussian dirty beam) — so a cleaner spectral index map off mopped
   products is *not* by itself evidence about the prior.
-- **Source:** issue #311; `src/pfb_imaging/core/deconv.py`; `src/pfb_imaging/cli/deconv.py`;
+- **Source:** issues #311, #421; `src/pfb_imaging/core/deconv.py`; `src/pfb_imaging/cli/deconv.py`;
   `tests/test_deconv.py::test_deconv_groundtruth` (the residual-reduction claim, on
   consistent data — see the note there on why the synthetic tree cannot carry it),
   `…test_mop_writes_mopped_products_by_default`, `…test_no_mop_writes_neither_product`,
@@ -1719,7 +1736,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   bound)`, `weights (stokes, t, f)` and the attr `flux_scale`, read back with `model_sampling`.
   `deconv` writes them from the `.dt` (band `freq_bounds`/`time_bounds` attrs, `weights` as the
   per-band wsum fractions `wsums / wsum`,
-  `flux_scale="intrinsic"`) and omits the bounds for a `.dt` that predates them. Provenance (which
+  `flux_scale` from the primary beam flag, D54) and omits the bounds for a `.dt` that predates them. Provenance (which
   `.dt`, which run) stays out of the `.mds`. The imager writes no `.mds`.
 - **Rationale:** two writers would couple their naming and the fit would be refitted lossily
   from a model that was itself already a fit. One writer keeps the file a pure output of the
@@ -1795,22 +1812,24 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 ### D54 — `flux_scale` and the intrinsic-model warning
 
-- **Context:** `deconv` solves for the intrinsic sky (D22/D23), so its `.mds` is intrinsic, but
-  `degrid` applied no beam before #353 (D42).
-- **Decision:** `deconv` writes `flux_scale="intrinsic"`; `degrid` without `--beam-model` warns
-  (via `flux_scale_warning`) that the predicted visibilities are intrinsic, not apparent, and
-  points at `--beam-model`.
-  `imager --transfer-model-from` refuses an `"apparent"` model before Ray starts, and accepts
-  `"intrinsic"` and a legacy `None`.
-- **Rationale:** without a beam, a warning is honest; refusing would block legitimate use
-  (a field small against the beam). The transfer is different: pass 2 applies `BEAM` to the rendered model,
-  so an apparent model would be attenuated twice, which is wrong rather than merely unbeamed.
-- **Consequences:** #353 added beam application to `degrid` (D55). The warning stays, but is
-  logged only when `degrid` runs without `--beam-model`; with a beam, an apparent model is
-  refused and a model with no `flux_scale` warns that it is assumed intrinsic.
-- **Source:** `src/pfb_imaging/utils/degrid.py::flux_scale_warning`, `src/pfb_imaging/core/degrid.py`,
-  `src/pfb_imaging/core/imager.py` (the pre-Ray transfer checks),
-  `tests/test_imager_transfer.py::test_transfer_refuses_an_apparent_model_before_ray`.
+- **Context:** `BEAM` always includes the geometric `1/n` (D22). Without a primary beam
+  model the solver fits the apparent sky. Labelling every fit intrinsic caused a spurious
+  warning when predicting from such a fit without a beam (#420).
+- **Decision:** `imager` records `has_primary_beam` on the tree root from `--beam-model`.
+  The separate `--beam` flag only controls FITS output. `deconv` labels both component
+  models intrinsic when the flag on the root is true, apparent when false. Older trees
+  lack that provenance, so they keep the historical intrinsic label.
+- **Rationale:** a primary beam applied to an apparent model would attenuate it twice.
+  Without a primary beam, both pass 2 and `degrid` can use an apparent model directly.
+  Transfer still requires matching tangent points (D52).
+- **Consequences:** Without `--beam-model`, both `degrid` and `imager --transfer-model-from`
+  warn only on intrinsic models. With `--beam-model`, both refuse apparent models.
+  Both still accept models lacking `flux_scale`, with a warning in `degrid` when applying
+  a beam.
+- **Source:** #420, `src/pfb_imaging/utils/degrid.py::flux_scale_warning`,
+  `src/pfb_imaging/core/{imager,deconv,degrid}.py`,
+  `tests/test_deconv.py::test_deconv_groundtruth`,
+  `tests/test_imager_transfer.py::test_transfer_checks_an_apparent_model_before_ray`.
 
 ### D55 — degrid applies the bare primary beam, and ducc always divides by `n`
 

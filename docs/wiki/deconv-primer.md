@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-18T08:26:19Z
-last_verified_commit: da057dd
+timestamp: 2026-12-18T13:25:25Z
+last_verified_commit: d00fad9
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -155,13 +155,14 @@ iterates as the driver-held path to rounding
   store.
 - **`ForwardBackward`** (`opt/forward_backward.py`) applies the tight-frame
   primal prox `x + (1/ν)·Ψ(prox_g(Ψᵀx) − Ψᵀx)` through the Regulariser Protocol.
-  **Step-size caveat (#460).** With the exact Hessian norm, the PFB gradient
-  has Lipschitz constant `L = hessnorm / γ`. The step `2γ / hessnorm = 2/L`
-  is at the unaccelerated stability boundary and twice the standard FISTA
-  bound. Supplying `--hess-norm` bypasses the default 1.05 multiplier on the
-  power estimate. With an accurate estimate the default step is about
-  `1.905/L`, still above the FISTA bound. There is no backtracking or restart.
-  Changing γ in the preset scales the gradient and step reciprocally.
+  ISTA and FISTA use the same step `t = γ / hessnorm` and pass `t·λ` to the
+  coefficient prox (#460). The PFB gradient has Lipschitz constant
+  `L = ‖H‖ / γ`, so an exact norm gives `t = 1/L`. The old `2/L` step made
+  ISTA oscillate and FISTA diverge even on the unit quadratic. Changing γ
+  alone cannot fix that ratio because the gradient scales as `1/γ`.
+  The 1.05 power-method multiplier gives `t ≈ 0.952/L` for an accurate
+  estimate. A supplied `--hess-norm` bypasses the multiplier. Neither solver
+  backtracks if the norm is too low.
   FISTA is enabled by default when selecting the forward-backward backend
   for SARA. SARA defaults to primal-dual, and the ISTA preset disables
   acceleration.

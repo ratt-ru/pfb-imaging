@@ -23,22 +23,19 @@ class ForwardBackward:
     Each iteration takes a gradient step from ``y``, then applies the
     tight-frame proximal operator with strength ``step * lam``.
 
-    Warning:
-        FISTA acceleration is on by default. For the PFB gradient with
-        Lipschitz constant ``L = ‖H‖ / gamma``, the standard FISTA step bound
-        is ``1 / L``. This solver uses ``2 * gamma / hessnorm`` without
-        backtracking or restart. An exact user-supplied Hessian norm
-        gives ``2 / L``. PFB multiplies its power estimate by 1.05, giving
-        approximately ``1.905 / L`` if the estimate is accurate. Both exceed
-        the bound and can lead to divergence. Changing ``gamma`` alone also
-        rescales the gradient and leaves the ratio unchanged.
+    ISTA and FISTA both use a fixed step of ``gamma / hessnorm``. For the
+    PFB gradient the Lipschitz constant is ``L = ‖H‖ / gamma``, so an exact
+    Hessian norm gives a step of ``1 / L``. PFB multiplies its power estimate
+    by 1.05. An underestimated norm can still cause divergence because
+    there is no backtracking.
 
     Args:
         tol: Convergence tolerance on relative primal change.
         maxit: Maximum iterations, at least 1.
         report_freq: Log every this many iterations at verbosity > 1.
         verbosity: 0 silent, 1 convergence message, 2 per-iter logging.
-        gamma: Positive factor in the gradient step ``2 * gamma / hessnorm``.
+        gamma: Positive scale shared with the PFB gradient. For a custom gradient,
+            choose ``hessnorm / gamma`` to bound its Lipschitz constant.
         acceleration: Enable FISTA momentum (ISTA when False).
         on_converge: Optional ``cb(x, k, eps) -> bool`` fired when
             ``eps < tol``; return False to continue iterating.
@@ -89,7 +86,7 @@ class ForwardBackward:
         require_protocol(prox.psi, PsiOperator, "prox.psi")
         self._reg = prox
         self.hessnorm = hessnorm
-        self.step = 2.0 * self.gamma / hessnorm
+        self.step = self.gamma / hessnorm
         psi = prox.psi
         self._alpha = np.zeros((psi.nband, psi.nbasis, psi.nymax, psi.nxmax))
         self._alpha_buf = np.zeros_like(self._alpha)
