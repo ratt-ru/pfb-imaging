@@ -13,22 +13,34 @@ pmp = pytest.mark.parametrize
 
 
 @pmp("acceleration", [True, False])
-@pmp("lam", [0.1, 1.0])
-def test_lasso_analytic(acceleration, lam):
-    """min 0.5||x - b||^2 + lam||x||_1 -> soft threshold of b."""
+def test_unit_quadratic(acceleration: bool) -> None:
+    """Both the exact norm and the power-method safety factor must give convergence (#460)."""
+    for hessnorm in (1.0, 1.05):
+        fb = ForwardBackward(maxit=20, tol=0.0, verbosity=0, acceleration=acceleration)
+        fb.setup(L1(IdentityPsi(1, 2, 2)), hessnorm=hessnorm)
+        fb.set_grad(lambda x: x - 1.0)
+        assert_allclose(fb.solve(np.zeros((1, 2, 2)), lam=0.0), 1.0, atol=1e-12)
+
+
+@pmp("acceleration", [True, False])
+def test_lasso_analytic(acceleration: bool) -> None:
+    """PFB divides the gradient by gamma, so the identity Lasso threshold is gamma * lam."""
     nband, nx, ny = 1, 50, 4
     rng = np.random.default_rng(0)
     b = rng.standard_normal((nband, ny, nx))
+    gamma = 0.45
 
     reg = L1(IdentityPsi(nband, nx, ny))
-    fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0, gamma=0.45, acceleration=acceleration)
+    fb = ForwardBackward(maxit=20, tol=1e-12, verbosity=0, gamma=gamma, acceleration=acceleration)
     assert isinstance(fb, BackwardSolver)
-    fb.setup(reg, hessnorm=1.0)  # step = 0.9 < 1/L
-    fb.set_grad(lambda x: x - b)
-    x = fb.solve(np.zeros_like(b), lam)
+    fb.setup(reg, hessnorm=1.05)  # Exercise momentum beyond the first step.
+    assert fb.step == pytest.approx(gamma / 1.05)
+    fb.set_grad(lambda x: (x - b) / gamma)
 
-    x_star = np.sign(b) * np.maximum(np.abs(b) - lam, 0.0)
-    assert_allclose(x, x_star, atol=1e-4)
+    for lam in (0.1, 1.0):
+        x = fb.solve(np.zeros_like(b), lam)
+        x_star = np.sign(b) * np.maximum(np.abs(b) - gamma * lam, 0.0)
+        assert_allclose(x, x_star, atol=1e-12)
 
 
 def test_generic_tight_frame_matches_handcoded_l21():

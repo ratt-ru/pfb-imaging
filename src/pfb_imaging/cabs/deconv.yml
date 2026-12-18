@@ -238,6 +238,16 @@ cabs:
         default: tent
         metadata:
           rich_help_panel: PFB
+      mop-mds:
+        info:
+          Also fit the mopped model and write _mopped.mds for subtraction with degrid.
+          Requires --mop.
+          This model includes noise and may take substantial memory and disk space.
+          Use the regular model for self-calibration.
+        dtype: bool
+        default: false
+        metadata:
+          rich_help_panel: PFB
       positivity:
         info:
           How to apply positivity constraint.
@@ -482,6 +492,13 @@ cabs:
           Output component model.
         implicit: '{current.output-filename}_{current.product}_{current.suffix}.mds'
         must_exist: true
+      mds-mopped-out:
+        dtype: Directory
+        info:
+          Mopped component model for degrid, written with mop and mop-mds enabled.
+        implicit: '{current.output-filename}_{current.product}_{current.suffix}_mopped.mds'
+        must_exist: false
+        mkdir: false
       log-directory:
         dtype: Directory
         info:

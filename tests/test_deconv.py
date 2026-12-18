@@ -42,6 +42,11 @@ def test_deconv_groundtruth(sky_truth, gt_deconv_dt):
     outname = gt_deconv_dt  # shared and read-only here: restore takes its own copy
 
     dt = xr.open_datatree(outname + "_I.dt", engine="zarr", chunks=None)
+    # This imager run stores the geometric 1/n but uses no primary beam.
+    assert dt.attrs["has_primary_beam"] is False
+    with xr.open_zarr(f"{outname}_I_main.mds", chunks=None) as mds:
+        assert mds.attrs["flux_scale"] == "apparent"
+    assert not Path(f"{outname}_I_main_mopped.mds").exists()
     nodes = sorted(n for n in dt.children if n.startswith("band"))
     for n in nodes:
         assert "MODEL" in dt[n].ds and "UPDATE" in dt[n].ds
@@ -712,7 +717,41 @@ def mop_ds(tmp_path_factory):
     The dataset is lazily zarr-backed (chunks=None): a consumer that needs to
     write must take its own copy, not write through this fixture.
     """
-    return _run_mop(tmp_path_factory.mktemp("mop_shared"), "mop_shared")
+    folder = tmp_path_factory.mktemp("mop_shared")
+    previous = folder / "mop_shared_I_main_mopped.mds"
+    _previous_mds(previous)
+    ds = _run_mop(folder, "mop_shared")
+    assert not previous.exists()
+    return ds
+
+
+def _previous_mds(path: Path, *, mopped: bool = True) -> None:
+    # Import the shared model writer here to avoid loading the imager on collection.
+    from tests.test_imager_transfer import _write_mds
+
+    _write_mds(path, radec=(0.0, 0.0), cell_rad=1e-5, attrs={"pfb-mopped": True} if mopped else {})
+
+
+def test_clear_mopped_mds(tmp_path: Path) -> None:
+    """A regular --suffix main_mopped model must survive a --suffix main rerun."""
+    from pfb_imaging.core.deconv import _clear_mopped_mds
+
+    path = tmp_path / "out_I_main_mopped.mds"
+    regular = tmp_path / "out_I_main.mds"
+    _previous_mds(regular, mopped=False)
+    _previous_mds(path)
+    _clear_mopped_mds(str(path))
+    assert regular.exists() and not path.exists()
+
+    path.symlink_to(regular, target_is_directory=True)
+    with pytest.raises(FileExistsError, match="symbolic link"):
+        _clear_mopped_mds(str(path))
+    path.unlink()
+    assert regular.exists()
+    regular.rename(path)
+    with pytest.raises(FileExistsError, match="unmarked"):
+        _clear_mopped_mds(str(path))
+    assert (path / "coefficients").exists()
 
 
 @pytest.mark.slow
@@ -730,10 +769,12 @@ def test_mop_writes_mopped_products_by_default(mop_ds):
 @pytest.mark.slow
 def test_no_mop_writes_neither_product(tmp_path):
     """It costs a forward solve and a gridding sweep, so it must be skippable."""
-    ds = _run_mop(tmp_path, "mop_off", mop=False)
+    _previous_mds(tmp_path / "mop_off_I_main_mopped.mds")
+    ds = _run_mop(tmp_path, "mop_off", mop=False, mop_mds=True)
 
     assert "MODEL_MOPPED" not in ds
     assert "RESIDUAL_MOPPED" not in ds
+    assert not (tmp_path / "mop_off_I_main_mopped.mds").exists()
     assert "MODEL" in ds  # the ordinary products are unaffected
 
 
@@ -741,8 +782,8 @@ def test_no_mop_writes_neither_product(tmp_path):
 def test_mop_leaves_the_deconvolved_model_alone(mop_ds):
     """MODEL stays the regularised model; the mop is a separate product.
 
-    MODEL_MOPPED is MODEL plus a least-squares update, so it is not sparse and
-    not a component model -- it must not overwrite what deconv converged to.
+    MODEL_MOPPED adds a least-squares update to MODEL and can be dense.
+    It must not overwrite what deconv converged to.
     """
     ds = mop_ds
 
@@ -852,6 +893,7 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
     visibilities are perfectly well-formed.
     """
     import xarray as xr
+    from pfb_model_spec.utils.degrid import render_model_region
 
     from pfb_imaging.core.deconv import deconv as deconv_core
     from pfb_imaging.operators.gridder import wgridder_conventions
@@ -865,6 +907,7 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
     deconv_core(
         output_filename,
         product="I",
+        mop_mds=True,
         niter=1,
         nthreads=1,
         bases=["self", "db1"],
@@ -889,9 +932,17 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
 
     dt = xr.open_datatree(f"{output_filename}_I.dt", engine="zarr", chunks=None)
     bands = sorted(n for n in dt.children if n.startswith("band"))
+    # Each component model must render its own cube on the original grid (#421).
+    mopped = xr.open_zarr(f"{output_filename}_I_main_mopped.mds", chunks=None)
+    assert mopped.attrs == {**mds.attrs, "pfb-mopped": True}
     for n in bands:
-        assert dt[n].ds.MODEL.shape == (1, 32, 32)
-        assert np.isfinite(dt[n].ds.MODEL.values).all()
+        ds = dt[n].ds
+        assert ds.MODEL.shape == (1, 32, 32)
+        assert np.isfinite(ds.MODEL.values).all()
+        assert not np.allclose(ds.MODEL.values, ds.MODEL_MOPPED.values)
+        for store, var in ((mds, "MODEL"), (mopped, "MODEL_MOPPED")):
+            rendered = render_model_region(store, time=ds.attrs["time_out"], freq_out=ds.attrs["freq_out"])
+            np.testing.assert_allclose(rendered, ds[var].values, atol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -925,6 +976,7 @@ def test_mds_carries_the_band_sampling_bounds(tmp_path):
     store = f"{with_bounds}_I.dt"
     _write_synthetic_dt(store, 32, 32, 64, 1, rng)
     root = zarr.open_group(store, mode="a")
+    root.attrs["has_primary_beam"] = True
     names = sorted(n for n in root.group_keys() if n.startswith("band"))
     for k, n in enumerate(names):
         root[n].attrs.update(freq_bounds=[1.0e9 + k * 1e8, 1.1e9 + k * 1e8], time_bounds=[10.0 + k, 20.0 + k])
@@ -987,6 +1039,9 @@ def test_the_model_fit_does_not_re_enter_the_solver(tmp_path, monkeypatch):
 
     def fake_model_to_ds(*args, **kwargs):
         calls.append(kwargs.get("method"))
+        if kwargs["mds_name"].endswith(".partial"):
+            Path(kwargs["mds_name"]).mkdir()
+            raise RuntimeError("simulated fit failure after starting the write")
         model = kwargs["model"]
         return np.full_like(np.asarray(model, dtype=np.float64), sentinel)
 
@@ -1004,12 +1059,15 @@ def test_the_model_fit_does_not_re_enter_the_solver(tmp_path, monkeypatch):
         bases=["self", "db1"],
         nlevels=2,
         fit_mode="box",
+        mop_mds=True,
         fits_mfs=False,
         fits_cubes=False,
         log_directory=str(tmp_path),
     )
 
-    assert calls == ["box", "box"], f"expected one box fit per major cycle, got {calls}"
+    assert not Path(f"{output_filename}_I_main_mopped.mds").exists()
+    assert not list(tmp_path.glob("*.partial"))
+    assert calls == ["box", "box", "box"], f"expected one box fit per major cycle plus the mop, got {calls}"
 
     dt = xr.open_datatree(f"{output_filename}_I.dt", engine="zarr", chunks=None)
     for n in sorted(n for n in dt.children if n.startswith("band")):

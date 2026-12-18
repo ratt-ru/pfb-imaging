@@ -671,8 +671,8 @@ def flux_scale_warning(flux_scale: str | None) -> str | None:
     """The warning to log when an intrinsic model is degridded without --beam-model.
 
     Without a beam an intrinsic model yields intrinsic visibilities, correct
-    only where the beam is close to 1. Only logged when degrid runs without
-    --beam-model.
+    only where the beam is close to 1. Both degrid and model transfer use
+    this guard when running without --beam-model.
 
     Args:
         flux_scale: The `.mds` `flux_scale`, from `model_sampling`.
