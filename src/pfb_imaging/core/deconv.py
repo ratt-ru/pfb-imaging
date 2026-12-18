@@ -187,6 +187,7 @@ def deconv(
     cg_report_freq: int = 10,
     robust_rms: bool = False,
     coefficient_rms_per: str = "basis",
+    mop_mds: bool = False,
 ):
     """Fit a sky model to the image tree produced by the imager.
 
@@ -202,6 +203,7 @@ def deconv(
         product: Single Stokes parameter of the input image tree.
         suffix: Identifier for this model and its residuals.
         minor_cycle: Preset used to assemble the solver.
+        mop_mds: Export the mopped component model if mopping is enabled.
     """
     opts_dict = locals().copy()
     if coefficient_rms_per not in ("basis", "level"):
@@ -235,6 +237,8 @@ def deconv(
     basename = output_filename
     fits_oname = f"{fits_output_folder}/{oname}"
     dt_name = f"{basename}.dt"
+    if mop_mds and not mop:
+        log.warning("--mop-mds has no effect with --no-mop.")
 
     # cache=False: xarray would otherwise keep every variable read below
     # (RESIDUAL/BRESIDUAL/MODEL/UPDATE) alive in the tree, a second copy of
@@ -557,7 +561,7 @@ def deconv(
                 )
             except Exception as e:
                 # The .dt products remain usable even when a fit fails.
-                log.warning(f"Model fit failed for {path} ({type(e).__name__}: {e}); no .mds written this cycle.")
+                log.warning(f"Model fit failed for {path} ({type(e).__name__}: {e}).")
 
         # what was last written to each band node's attrs; the mop block writes
         # again afterwards and to_zarr replaces attrs wholesale
@@ -828,10 +832,10 @@ def deconv(
         # dense mopped model and rendering the FITS products.
         solver = model = update = residual = bresidual = rhs = residual_mopped_raw = None
         gc.collect()  # the written Datasets' reference cycles (see the write phase)
-        if mop:
+        if mop and mop_mds:
             write_mds(model_mopped, f"{basename}_{suffix}_mopped.mds")
-            model_mopped = None
             phases.lap("mopped model fit")
+        model_mopped = None
 
         if fits_mfs or fits_cubes:
             log.info(f"Writing fits files to {fits_oname}_{suffix}")

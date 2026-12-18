@@ -180,8 +180,7 @@ cabs:
           Compute the mopped model and residual at the end of the run.
           The final forward update is added to the model, which very nearly cancels the residual.
           Stored as MODEL_MOPPED and RESIDUAL_MOPPED for restore to consume.
-          Also writes a separate _mopped.mds component model for degrid.
-          Costs one extra forward solve, one gridding sweep and one model fit.
+          Costs one extra forward solve and one gridding sweep.
         dtype: bool
         default: true
         metadata:
@@ -236,6 +235,16 @@ cabs:
           Legendre and poly ring between bands when nbasisf is close to the number of bands.
           Fakenodes does not ring but is biased near the outer band edges.
         default: tent
+        metadata:
+          rich_help_panel: PFB
+      mop-mds:
+        info:
+          Also fit the mopped model and write _mopped.mds for subtraction with degrid.
+          Requires --mop.
+          This model includes noise and may take substantial memory and disk space.
+          Use the regular model for self-calibration.
+        dtype: bool
+        default: false
         metadata:
           rich_help_panel: PFB
       positivity:
@@ -485,7 +494,7 @@ cabs:
       mds-mopped-out:
         dtype: Directory
         info:
-          Mopped component model for degrid, written when mop is enabled.
+          Mopped component model for degrid, written with mop and mop-mds enabled.
         implicit: '{current.output-filename}_{current.product}_{current.suffix}_mopped.mds'
         must_exist: false
         mkdir: false

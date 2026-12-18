@@ -253,8 +253,13 @@ Output files follow consistent naming patterns using `--output-filename`, `--pro
 
 - Imager DataTree: `{output_filename}_{product}.dt` (plus a `{...}.scratch` cache)
 - Deconvolved model: `{output_filename}_{product}_{suffix}.mds`
-- Mopped model (default with `--mop`): `{output_filename}_{product}_{suffix}_mopped.mds`
+- Mopped model (opt in with `--mop-mds`): `{output_filename}_{product}_{suffix}_mopped.mds`
 - FITS files: same convention with appropriate extensions
+
+By default, `--mop` writes the mopped tree and FITS products for restoration.
+Add `--mop-mds` to fit a separate model for subtraction with `degrid`. The final
+update includes noise, so the model can fill every pixel and take substantial
+memory and disk space. Use the regular model for self-calibration.
 
 The `--suffix` parameter (default `main`) namespaces the deconvolution outputs.
 In `pfb hci`, the sun can be imaged by setting `--target sun --suffix sun`;

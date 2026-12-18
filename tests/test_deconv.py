@@ -41,9 +41,9 @@ def test_deconv_groundtruth(sky_truth, gt_deconv_dt):
     dt = xr.open_datatree(outname + "_I.dt", engine="zarr", chunks=None)
     # This imager run stores the geometric 1/n but uses no primary beam.
     assert dt.attrs["has_primary_beam"] is False
-    for suffix in ("main", "main_mopped"):
-        with xr.open_zarr(f"{outname}_I_{suffix}.mds", chunks=None) as mds:
-            assert mds.attrs["flux_scale"] == "apparent"
+    with xr.open_zarr(f"{outname}_I_main.mds", chunks=None) as mds:
+        assert mds.attrs["flux_scale"] == "apparent"
+    assert not Path(f"{outname}_I_main_mopped.mds").exists()
     nodes = sorted(n for n in dt.children if n.startswith("band"))
     for n in nodes:
         assert "MODEL" in dt[n].ds and "UPDATE" in dt[n].ds
@@ -857,6 +857,7 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
     deconv_core(
         output_filename,
         product="I",
+        mop_mds=True,
         niter=1,
         nthreads=1,
         bases=["self", "db1"],
@@ -1005,6 +1006,7 @@ def test_the_model_fit_does_not_re_enter_the_solver(tmp_path, monkeypatch):
         bases=["self", "db1"],
         nlevels=2,
         fit_mode="box",
+        mop_mds=True,
         fits_mfs=False,
         fits_cubes=False,
         log_directory=str(tmp_path),

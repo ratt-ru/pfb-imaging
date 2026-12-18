@@ -33,7 +33,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="mds-mopped-out",
-    info="Mopped component model for degrid, written when mop is enabled.",
+    info="Mopped component model for degrid, written with mop and mop-mds enabled.",
     implicit="{current.output-filename}_{current.product}_{current.suffix}_mopped.mds",
     must_exist=False,
     mkdir=False,
@@ -234,8 +234,7 @@ def deconv(
             help="Compute the mopped model and residual at the end of the run. "
             "The final forward update is added to the model, which very nearly cancels the residual. "
             "Stored as MODEL_MOPPED and RESIDUAL_MOPPED for restore to consume. "
-            "Also writes a separate _mopped.mds component model for degrid. "
-            "Costs one extra forward solve, one gridding sweep and one model fit.",
+            "Costs one extra forward solve and one gridding sweep.",
             rich_help_panel="PFB",
         ),
     ] = True,
@@ -293,6 +292,16 @@ def deconv(
             rich_help_panel="PFB",
         ),
     ] = "tent",
+    mop_mds: Annotated[
+        bool,
+        typer.Option(
+            help="Also fit the mopped model and write _mopped.mds for subtraction with degrid. "
+            "Requires --mop. "
+            "This model includes noise and may take substantial memory and disk space. "
+            "Use the regular model for self-calibration.",
+            rich_help_panel="PFB",
+        ),
+    ] = False,
     positivity: Annotated[
         int,
         typer.Option(
@@ -601,6 +610,7 @@ def deconv(
         gamma=gamma,
         nbasisf=nbasisf,
         fit_mode=fit_mode,
+        mop_mds=mop_mds,
         positivity=positivity,
         niter=niter,
         tol=tol,
