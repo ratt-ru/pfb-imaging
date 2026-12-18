@@ -231,7 +231,7 @@ class Degridder:
     The write is fused into the compute deliberately: the visibilities are the
     large object here (~413 MB of complex64 for a 100x2016x64x4 chunk), so
     shipping them to a separate writer would cost an object-store round trip
-    per item for nothing. We keep tricolour#106's vocabulary -- WorkItem,
+    per item for nothing. We keep ratt-ru/tricolour#106's vocabulary -- WorkItem,
     region driving both isel and the write, Multiton, a bounded in-flight
     queue -- and drop its three-way load/compute/write split, which suits a
     read-heavy pipeline rather than this write-heavy one.

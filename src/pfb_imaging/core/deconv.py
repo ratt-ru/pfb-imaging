@@ -32,7 +32,7 @@ log = pfb_logging.get_logger("DECONV")
 # of a different operator.
 _M_OPTS = ("eta", "eta_mode", "eta_cap", "gp_length_scale", "gp_cap")
 
-# pfb-model-spec fit_image_cube methods for the .mds frequency axis (pfb-model-spec#33)
+# pfb-model-spec fit_image_cube methods for the .mds frequency axis (landmanbester/pfb-model-spec#33)
 FIT_MODES = ("tent", "box", "fakenodes", "Legendre", "poly")
 
 

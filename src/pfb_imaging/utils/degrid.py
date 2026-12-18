@@ -218,7 +218,7 @@ def build_region_masks(model_ds: xr.Dataset, region_file: str | None) -> list[Re
     `f"{model_column}{i}"` thereafter.
 
     **Orientation.** `to_image((ny, nx))` returns a `(Y, X)` raster, which is
-    the `.mds` order since spec 0.1 (pfb-model-spec#20), so no transpose is
+    the `.mds` order since spec 0.1 (landmanbester/pfb-model-spec#20), so no transpose is
     needed.
 
     Args:

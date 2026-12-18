@@ -253,7 +253,7 @@ def check_transfer_geometry(model_ds, *, grid_radec) -> None:
     """Refuse a transfer model the pass-2 render cannot place correctly (#309).
 
     Any cell size and image size are fine: the render remaps the model onto this
-    run's grid conserving flux, refining or coarsening (pfb-model-spec#32, D52).
+    run's grid conserving flux, refining or coarsening (landmanbester/pfb-model-spec#32, D52).
 
     Args:
         model_ds: The opened `--transfer-model-from` `.mds`.

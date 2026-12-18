@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-17T16:33:07Z
-last_verified_commit: 7689159
+timestamp: 2026-12-18T08:26:19Z
+last_verified_commit: da057dd
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -148,11 +148,11 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 ### D9 — One band worker co-locates Hessian + Psi + residual
 
-- **Context:** Separate `HessTreeRay`/`PsiNocopytRay` actor pools plus per-cycle
+- **Context:** Separate Hessian and wavelet actor pools plus per-cycle
   residual tasks spawned ~3×nband processes (34 observed for nband=4), each with its
   own JIT warm-up, FFT plans and mostly-idle thread pool.
 - **Decision:** `operators/band_worker.BandWorkerPool`: one `_BandWorkerImpl` actor per
-  band owning all per-band state; `HessTreeRay`/`PsiNocopytRay` are thin facades over a
+  band owning all per-band state; `HessTreeRay`/`WaveletDictionaryRay` are thin facades over a
   shared pool; roles initialise on demand.
 - **Rationale:** Within a band the three roles never run concurrently (the PD iteration
   and major-cycle phases are sequential per band), so co-location loses no parallelism
@@ -302,7 +302,7 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 - **Context:** The `hci` BeamWizard beam path historically carried a transpose+flip "hack to
   get the images to align" (`547458f`), later removed (`330bc5d`), and then bypassed
-  reprojection entirely (`a516530`) during the jagged-beam-gain investigation (breifast#208).
+  reprojection entirely (`a516530`) during the jagged-beam-gain investigation (ratt-ru/breifast#208).
   The hack compensated three real bugs in `reproject_and_interp_scat_beam` (transposed array
   feed, target `crpix` off by one, wrong target `CDELT1` sign) and was only approximately
   correct because the MeerKAT beam is nearly circular — measured errors: 4.3 % of peak
@@ -369,17 +369,15 @@ update it (and this page's `last_verified_commit`) in the same session.
   tests (WCS positions/fluxes, brute-force DFT oracle, per-Stokes fluxes, deconv recovery — all
   written order-agnostically via WCS and dims names *before* the switch) pass unchanged across
   it, and non-square shapes are pinned in `tests/test_imager_pass2.py` and
-  `tests/test_hessian_tree.py`. The wavelet jitclasses keep their pre-switch naming: built
-  on the `(Y, X)` raster, a jitclass's `nxmax` is the **y** extent and it writes
-  `(nbasis, nxmax, nymax)`. A `PsiOperator`'s `nymax`/`nxmax` instead name the axes of the
-  `(nband, nbasis, nymax, nxmax)` buffer its `dot` fills, which is what `L21`, `PrimalDual`
-  and `ForwardBackward` allocate, so `PsiNocopytRay` and `PsiNocopyt` cross the names at
-  the facade. Square images hid the missing cross until #376 (`sara` failed on `nx != ny`
-  on both backends); `tests/test_primal_dual.py` now pins non-square shapes, including a
-  round trip that does not depend on the names.
-- **Source:** commits `1a99dfb`, `0aac1d0`, `4b571e9`; `tests/test_imager.py` (ground truth +
-  DFT oracle), `tests/test_imager_pol.py`, `tests/test_deconv.py`; spec/plan of 2026-07-17
-  (ephemeral).
+  `tests/test_hessian_tree.py`. In #376, crossed wavelet coefficient extents broke
+  `sara` on rectangular images. The band factory and cube dictionaries now all take
+  `nx` columns and `ny` rows. A band writes `(nbasis, nymax, nxmax)`, and a
+  `PsiOperator` writes `(nband, nbasis, nymax, nxmax)`. `tests/test_primal_dual.py`
+  checks the same rectangular round trip with `WaveletDictionary` and
+  `WaveletDictionaryRay`. `tests/test_wavelets.py` checks packing against PyWavelets.
+- **Source:** commits `1a99dfb`, `0aac1d0`, `4b571e9`, `79fca8d`, `tests/test_imager.py`
+  (ground truth + DFT oracle), `tests/test_imager_pol.py`, `tests/test_deconv.py`,
+  `operators/psi.py`.
 
 
 ### D21 — Mosaics rephase to a common tangent plane; --target is an in-plane offset
@@ -1344,7 +1342,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   and ducc asserts an even grid extent, so an odd bounding box must grow by a pixel *into real
   model pixels* — zero-padding would misplace the window. Pinned over all four flip combinations
   by pfb-model-spec's `test_crop_phase_centre_reproduces_the_full_grid_degrid`.
-- **Open question (2026-09-23): does the fused write survive concurrent writers?** tricolour#106
+- **Open question (2026-09-23): does the fused write survive concurrent writers?** ratt-ru/tricolour#106
   has since gone the other way — a *single* `DataWriter` replica — because concurrent writers
   block on the CASA table lock and one eventually wedges, fails its health check and is
   force-killed (`4872aa0c`). That is a throughput and liveness argument, not a correctness one,
@@ -1353,11 +1351,11 @@ update it (and this page's `last_verified_commit`) in the same session.
   and no deadlock over 200 writes (`scripts/msv4_issues/to_msv2_write_loop.py`), which does
   **not** cover the concurrent case. Do not resolve this from first principles — it wants a
   measurement under lock contention, and upstream expects arcae deadlock fixes shortly.
-- **Future:** per-region evaluation probably belongs in pfb-model-spec (pfb-model-spec#27) —
+- **Future:** per-region evaluation probably belongs in pfb-model-spec (landmanbester/pfb-model-spec#27) —
   QuartiCal consumes all regions simultaneously, so a multi-region entry point that renders once
   and degrids N cropped sub-grids serves both consumers. Filed, not scheduled.
 - **Source:** `src/pfb_imaging/core/degrid.py`, `src/pfb_imaging/utils/degrid.py`,
-  ratt-ru/tricolour#106, issue #278, PR #331, pfb-model-spec#27.
+  ratt-ru/tricolour#106, issue #278, PR #331, landmanbester/pfb-model-spec#27.
 
 ### D39 — the degrid chunk's representative time and frequency are unweighted means
 
@@ -1409,7 +1407,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   single-plane image into every Stokes slot, so `--product IQ` emitted `XX = 2I, YY = 0` —
   silently wrong output rather than an error.
 - **Consequences:** a deliberate, documented behaviour change from `degrid`. Revisit when
-  pfb-model-spec#19/#20 add a Stokes axis to the spec.
+  landmanbester/pfb-model-spec#19 and landmanbester/pfb-model-spec#20 add a Stokes axis to the spec.
 - **Source:** `src/pfb_imaging/core/degrid.py::check_model`,
   `tests/test_degrid.py::test_check_model_refuses_a_multi_stokes_product` (removed with the
   rule, D51), issue #278.
@@ -1751,7 +1749,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   remap provides. The refusal runs after the MS metadata read but before Ray starts, so a bad
   request costs neither a cluster nor any gridding. `"tent"` is not used: it is smoother only
   when refining extended emission, and peaked at ~10x its output in memory against ~4x for box
-  (4096^2, pfb-model-spec#32 review).
+  (4096^2, landmanbester/pfb-model-spec#32 review).
 - **Consequences:** flux outside the run's footprint is dropped, never wrapped. Because pixel
   centres sit at `n//2`, a coarser grid of half the pixels does not cover the model's last
   half-row and half-column (2.4e-4 of a uniform model's flux at 4096^2). On a coarser grid the residual does
@@ -1883,7 +1881,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   evaluates the beam at its band's weighted frequency, a linear one at its two end channels.
 - **Source:** issues #353, #355; `src/pfb_imaging/utils/degrid.py` (`chunk_beam_terms`,
   `_coarse_axes`, `degrid_region`), `src/pfb_imaging/core/degrid.py`,
-  `src/pfb_imaging/utils/baselines.py`; pfb-model-spec#27 (`pixel_lm`, `interp_mueller`,
+  `src/pfb_imaging/utils/baselines.py`; landmanbester/pfb-model-spec#27 (`pixel_lm`, `interp_mueller`,
   `BeamTerm`, `model_to_apparent_vis_for_regions` and the crop helpers moved there in
   landmanbester/pfb-model-spec#36); landmanbester/pfb-model-spec#22; landmanbester/meerkat-beams#31, #33. Tests in
   `tests/test_degrid.py`: `test_degrid_region_divides_by_n_without_a_beam`,
@@ -1985,7 +1983,7 @@ update it (and this page's `last_verified_commit`) in the same session.
     no model copy for eps, and drops the forward step's rhs once consumed;
   - `PrimalDual` holds no copy of the iterate: `x` is the previous iterate at the top of
     each iteration, and the primal step parks it in `xout` for the convergence test;
-  - l1 reweighting reads only `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)` (`PsiNocopytRay.dot_sum`), so the
+  - l1 reweighting reads only `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)` (`WaveletDictionaryRay.dot_sum`), so the
     `(nband, nbasis, …)` `L21._outvar` cube is gone;
   - the band-coupled CG is `opt.pcg.cg_inplace`: `pcg_numba`'s iterates in `x`, `r`, `p` plus the
     operator's output, using `‖x − xp‖ = |α|‖p‖`;

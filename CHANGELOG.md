@@ -12,16 +12,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pfb deconv --bases` now sizes wavelet buffers from the actual filter length.
   Some bases, including `db10`, `coif1` and `bior2.2`, could corrupt memory and crash the process.
 - Local multiband transforms honour the requested Numba thread count per band.
+  Single-band workers restore the caller's Numba settings, including on errors.
+- Fresh Hessian norm estimates use the same initial vector for a given shape.
+  Existing cached norms and explicit `--hess-norm` values still take precedence.
 
 ### Changed
 
+- **Breaking** Use `WaveletDictionary` for local transforms and
+  `WaveletDictionaryRay` for worker pools. These replace `PsiNocopyt` and
+  `PsiNocopytRay`. Build a single band with `make_band_dictionary`.
+  The transposing `Psi`, both public band classes, their old factories and
+  `copyt` have been removed.
 - **Breaking** All dictionary constructors take `nx` columns then `ny` rows.
-  Pass image cubes as `(nband, ny, nx)`. Reverse the previous dimension arguments
-  to `PsiNocopyt`, `IdentityPsi` and `psi_band_maker_nocopyt`. The Ray interface is unchanged.
-- **Breaking** The transposing `Psi`, `PsiBand`, `psi_band_maker`, `copyt`, `dwt2d` and
-  `idwt2d` APIs are removed. Use the corresponding no-transpose transforms.
-  Convert saved `Psi` coefficients with `coeffs.swapaxes(-2, -1).copy()`.
-  Existing `PsiNocopyt` and Ray coefficients need no conversion.
+  Reverse the old positional dimensions for `PsiNocopyt`, `IdentityPsi` and
+  `psi_band_maker_nocopyt`. Ray already used this order. Image cubes have
+  shape `(nband, ny, nx)`.
+- **Breaking** The low-level `dwt2d` and `idwt2d` names now refer to the
+  image-order kernels formerly suffixed `_nocopyt`. Use `idwt2d_inplace`
+  if synthesis may overwrite the coefficients. Convert externally saved
+  transposing `Psi` coefficients with `coeffs.swapaxes(-2, -1).copy()`,
+  even for square images. Existing `PsiNocopyt` and Ray coefficients and
+  saved imaging runs need no conversion.
 - Removed the unused `opt.power_method.power` helper and Euclidean `prox.prox_21`
   module. SARA still uses the magnitude of the signed band sum in `prox_21m`.
 
