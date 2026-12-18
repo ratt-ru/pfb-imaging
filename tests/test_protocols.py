@@ -1,5 +1,7 @@
 """Protocol conformance for the composable deconv framework (issue #185)."""
 
+from contextlib import nullcontext
+
 import numpy as np
 import pytest
 
@@ -53,29 +55,34 @@ def test_structural_regulariser_conformance():
 def test_psi_cube_layout(nbasis: int) -> None:
     """Cube transforms require rows before columns for inputs and outputs."""
     nband, nx, ny = 2, 16, 12
-    psi = IdentityPsi(nband, nx, ny) if nbasis == 1 else WaveletDictionary(nband, nx, ny, ("self", "db1"), 2, 1)
-    assert isinstance(psi, PsiOperator)
-    assert (psi.nx, psi.ny) == (nx, ny)
-    assert (psi.nbasis, psi.nymax, psi.nxmax) == (nbasis, ny, nx)
+    dictionary = (
+        nullcontext(IdentityPsi(nband, nx, ny))
+        if nbasis == 1
+        else WaveletDictionary(nband, nx, ny, ("self", "db1"), 2, 1)
+    )
+    with dictionary as psi:
+        assert isinstance(psi, PsiOperator)
+        assert (psi.nx, psi.ny) == (nx, ny)
+        assert (psi.nbasis, psi.nymax, psi.nxmax) == (nbasis, ny, nx)
 
-    x = np.random.default_rng(0).standard_normal((nband, ny, nx))
-    alpha = np.zeros((nband, nbasis, ny, nx))
-    xo = np.zeros_like(x)
-    psi.dot(x, alpha)
-    np.testing.assert_array_equal(alpha[:, 0], x)
-    psi.hdot(alpha, xo)
-    np.testing.assert_allclose(xo, nbasis * x, rtol=0, atol=0 if nbasis == 1 else 1e-14)
+        x = np.random.default_rng(0).standard_normal((nband, ny, nx))
+        alpha = np.zeros((nband, nbasis, ny, nx))
+        xo = np.zeros_like(x)
+        psi.dot(x, alpha)
+        np.testing.assert_array_equal(alpha[:, 0], x)
+        psi.hdot(alpha, xo)
+        np.testing.assert_allclose(xo, nbasis * x, rtol=0, atol=0 if nbasis == 1 else 1e-14)
 
-    wrong_image = x.swapaxes(-2, -1).copy()
-    wrong_coeffs = alpha.swapaxes(-2, -1).copy()
-    with pytest.raises(ValueError, match="image shape"):
-        psi.dot(wrong_image, alpha)
-    with pytest.raises(ValueError, match="image shape"):
-        psi.hdot(alpha, wrong_image)
-    with pytest.raises(ValueError, match="coefficient shape"):
-        psi.dot(x, wrong_coeffs)
-    with pytest.raises(ValueError, match="coefficient shape"):
-        psi.hdot(wrong_coeffs, xo)
+        wrong_image = x.swapaxes(-2, -1).copy()
+        wrong_coeffs = alpha.swapaxes(-2, -1).copy()
+        with pytest.raises(ValueError, match="image shape"):
+            psi.dot(wrong_image, alpha)
+        with pytest.raises(ValueError, match="image shape"):
+            psi.hdot(alpha, wrong_image)
+        with pytest.raises(ValueError, match="coefficient shape"):
+            psi.dot(x, wrong_coeffs)
+        with pytest.raises(ValueError, match="coefficient shape"):
+            psi.hdot(wrong_coeffs, xo)
 
 
 def test_positivity_prox_modes():

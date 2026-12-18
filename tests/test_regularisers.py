@@ -183,16 +183,16 @@ def test_l21_image_rms_matches_every_bases_coefficient_std_on_psf_correlated_noi
     n, bases = 128, ("self", "db1", "db2")
     rng = np.random.default_rng(13)
     update = gaussian_filter(rng.standard_normal((n, n)), 2.0)[None]
-    psi = WaveletDictionary(1, n, n, bases, 2, 1)
-    coeffs = np.zeros((1, psi.nbasis, psi.nymax, psi.nxmax))
-    psi.dot(update, coeffs)
-    per_basis_std = [np.std(c[c != 0]) for c in coeffs[0]]
-    # std: db2 boundary padding biases its coefficient std ~2.8% low at 128^2;
-    # MAD: ~5% sampling scatter over seeds
-    for robust, rtol in ((False, 0.05), (True, 0.15)):
-        reg = L21(psi, bases, nu=len(bases), robust_rms=robust)
-        reg.init_reweighting(update)
-        assert_allclose(_rms_comps(reg), per_basis_std, rtol=rtol)
+    with WaveletDictionary(1, n, n, bases, 2, 1) as psi:
+        coeffs = np.zeros((1, psi.nbasis, psi.nymax, psi.nxmax))
+        psi.dot(update, coeffs)
+        per_basis_std = [np.std(c[c != 0]) for c in coeffs[0]]
+        # std: db2 boundary padding biases its coefficient std ~2.8% low at 128^2;
+        # MAD: ~5% sampling scatter over seeds
+        for robust, rtol in ((False, 0.05), (True, 0.15)):
+            reg = L21(psi, bases, nu=len(bases), robust_rms=robust)
+            reg.init_reweighting(update)
+            assert_allclose(_rms_comps(reg), per_basis_std, rtol=rtol)
 
 
 @pytest.mark.parametrize("robust_rms", [False, True])
@@ -221,10 +221,6 @@ def test_level_rms_weights_match_independent_wavelet_groups(robust: bool) -> Non
     nband, ny, nx = shape
     update = gaussian_filter(rng.normal(size=shape), sigma=(0, 2, 0.8))
     model = rng.normal(size=shape)
-    psi = WaveletDictionary(nband, nx, ny, bases, 2, 1)
-    reg = L21(psi, bases, alpha=4, robust_rms=robust, coefficient_rms_per="level")
-    reg.init_reweighting(update)
-    reg.update_weights(model)
 
     def reference_groups(image):
         result = {}
@@ -239,33 +235,38 @@ def test_level_rms_weights_match_independent_wavelet_groups(robust: bool) -> Non
                     result[i, f"L{k} {orientation}"] = values
         return result
 
-    updates = reference_groups(update.sum(axis=0))
-    models = reference_groups(model.sum(axis=0))
-    covered = np.zeros_like(reg.l1weight, dtype=bool)
-    for idx, label in psi.coefficient_groups():
-        key = (idx[0], label)
-        c = updates.pop(key)
-        scale = (mad_rms if robust else np.std)(c[c != 0])
-        expected = 2.0 / (1 + (np.abs(models[key]) / scale) ** 4)
-        assert_allclose(reg.l1weight[idx], expected, atol=1e-12)
-        assert not covered[idx].any()
-        covered[idx] = True
-    assert not updates
-    assert_allclose(reg.l1weight[~covered], 2.0)
+    with WaveletDictionary(nband, nx, ny, bases, 2, 1) as psi:
+        reg = L21(psi, bases, alpha=4, robust_rms=robust, coefficient_rms_per="level")
+        reg.init_reweighting(update)
+        reg.update_weights(model)
+
+        updates = reference_groups(update.sum(axis=0))
+        models = reference_groups(model.sum(axis=0))
+        covered = np.zeros_like(reg.l1weight, dtype=bool)
+        for idx, label in psi.coefficient_groups():
+            key = (idx[0], label)
+            c = updates.pop(key)
+            scale = (mad_rms if robust else np.std)(c[c != 0])
+            expected = 2.0 / (1 + (np.abs(models[key]) / scale) ** 4)
+            assert_allclose(reg.l1weight[idx], expected, atol=1e-12)
+            assert not covered[idx].any()
+            covered[idx] = True
+        assert not updates
+        assert_allclose(reg.l1weight[~covered], 2.0)
 
 
 def test_level_rms_zero_groups_and_refresh():
-    psi = WaveletDictionary(1, 24, 16, ("db1",), 2, 1)
-    reg = L21(psi, ("db1",), coefficient_rms_per="level", robust_rms=True)
-    model = np.random.default_rng(440).normal(size=(1, 16, 24))
-    reg.init_reweighting(np.zeros_like(model))
-    reg.update_weights(model)
-    coeffs = reg._coeff_sum(model)
-    assert_allclose(reg.l1weight, 2 / (1 + coeffs**2))
-    reg.init_reweighting(model)
-    reg.update_weights(model)
-    assert np.all(np.isfinite(reg.l1weight))
-    assert not np.allclose(reg.l1weight, 2 / (1 + coeffs**2))
+    with WaveletDictionary(1, 24, 16, ("db1",), 2, 1) as psi:
+        reg = L21(psi, ("db1",), coefficient_rms_per="level", robust_rms=True)
+        model = np.random.default_rng(440).normal(size=(1, 16, 24))
+        reg.init_reweighting(np.zeros_like(model))
+        reg.update_weights(model)
+        coeffs = reg._coeff_sum(model)
+        assert_allclose(reg.l1weight, 2 / (1 + coeffs**2))
+        reg.init_reweighting(model)
+        reg.update_weights(model)
+        assert np.all(np.isfinite(reg.l1weight))
+        assert not np.allclose(reg.l1weight, 2 / (1 + coeffs**2))
 
 
 @pytest.mark.parametrize("robust", [False, True])

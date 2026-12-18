@@ -208,22 +208,22 @@ def test_worker_held_dual_matches_the_driver_held_dual(band_pool, nband, dual_dt
 
     hessnorm = float(np.max(diag * diag))
     held_psi = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband), dual_dtype=dual_dtype)
-    psi = WaveletDictionary(nband, nx, ny, bases, nlevel, 1)
     shape = (len(bases), held_psi.nymax, held_psi.nxmax)
     weights = [rng.uniform(0.01, 0.1, size=shape) for _ in range(2)]
 
     out = {}
-    for name, p in (("held", held_psi), ("driver", psi)):
-        reg = L21(p, bases, nu=len(bases))
-        pd = PrimalDual(tol=0.0, maxit=20, verbosity=0)
-        pd.setup(reg, hessnorm)
-        assert pd._held == (name == "held")
-        pd.set_grad(grad)
-        x = np.zeros((nband, ny, nx))
-        for w in weights:
-            reg.l1weight = w
-            x = pd.solve(x, 0.05)
-        out[name] = x
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for name, p in (("held", held_psi), ("driver", local)):
+            reg = L21(p, bases, nu=len(bases))
+            pd = PrimalDual(tol=0.0, maxit=20, verbosity=0)
+            pd.setup(reg, hessnorm)
+            assert pd._held == (name == "held")
+            pd.set_grad(grad)
+            x = np.zeros((nband, ny, nx))
+            for w in weights:
+                reg.l1weight = w
+                x = pd.solve(x, 0.05)
+            out[name] = x
     if nband == 1:  # the in-process worker
         assert held_psi._pool._local._v.dtype == dual_dtype
     assert np.any(out["driver"])
@@ -278,15 +278,14 @@ def test_band_sum_reweighting_matches_the_coefficient_cube(band_pool, nband):
     update = rng.standard_normal((nband, ny, nx))
     model = np.abs(rng.standard_normal((nband, ny, nx)))
     weights = {}
-    for name, p in (
-        ("sum", WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))),
-        ("cube", WaveletDictionary(nband, nx, ny, bases, nlevel, 1)),
-    ):
-        reg = L21(p, bases, nu=len(bases), rmsfactor=0.5, alpha=4)
-        assert hasattr(p, "dot_sum") == (name == "sum")
-        reg.init_reweighting(update)
-        reg.update_weights(model)
-        weights[name] = reg.l1weight
+    pooled = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for name, p in (("sum", pooled), ("cube", local)):
+            reg = L21(p, bases, nu=len(bases), rmsfactor=0.5, alpha=4)
+            assert hasattr(p, "dot_sum") == (name == "sum")
+            reg.init_reweighting(update)
+            reg.update_weights(model)
+            weights[name] = reg.l1weight
     assert not np.allclose(weights["sum"], 1.5)
     assert_allclose(weights["sum"], weights["cube"], rtol=1e-10)
 
@@ -300,17 +299,16 @@ def test_deconv_psi_round_trips_a_non_square_image(band_pool, nband):
     """
     nx, ny, bases, nlevel = 32, 48, ("self", "db1", "db2"), 2
     x = np.random.default_rng(17).standard_normal((nband, ny, nx))
-    for psi in (
-        WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband)),
-        WaveletDictionary(nband, nx, ny, bases, nlevel, 1),
-    ):
-        assert isinstance(psi, PsiOperator)
-        assert psi.nymax > psi.nxmax  # the y axis is the longer one
-        alpha = np.zeros((nband, len(bases), psi.nymax, psi.nxmax))
-        psi.dot(x, alpha)
-        xo = np.zeros_like(x)
-        psi.hdot(alpha, xo)
-        assert_allclose(xo, len(bases) * x, rtol=1e-12, atol=1e-12)
+    pooled = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for psi in (pooled, local):
+            assert isinstance(psi, PsiOperator)
+            assert psi.nymax > psi.nxmax  # the y axis is the longer one
+            alpha = np.zeros((nband, len(bases), psi.nymax, psi.nxmax))
+            psi.dot(x, alpha)
+            xo = np.zeros_like(x)
+            psi.hdot(alpha, xo)
+            assert_allclose(xo, len(bases) * x, rtol=1e-12, atol=1e-12)
 
 
 @pmp("nband", [1, 3])
@@ -321,14 +319,13 @@ def test_forward_backward_on_a_non_square_image(band_pool, nband):
     nx, ny, bases, nlevel = 32, 48, ("self", "db1"), 2
     dirty = np.random.default_rng(19).uniform(1.0, 5.0, size=(nband, ny, nx))
     out = {}
-    for name, psi in (
-        ("held", WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))),
-        ("driver", WaveletDictionary(nband, nx, ny, bases, nlevel, 1)),
-    ):
-        fb = ForwardBackward(tol=0.0, maxit=5, verbosity=0)
-        fb.setup(L21(psi, bases, nu=len(bases)), 1.0)
-        fb.set_grad(lambda x: x - dirty)
-        out[name] = fb.solve(np.zeros((nband, ny, nx)), 0.05)
+    pooled = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for name, psi in (("held", pooled), ("driver", local)):
+            fb = ForwardBackward(tol=0.0, maxit=5, verbosity=0)
+            fb.setup(L21(psi, bases, nu=len(bases)), 1.0)
+            fb.set_grad(lambda x: x - dirty)
+            out[name] = fb.solve(np.zeros((nband, ny, nx)), 0.05)
     assert np.any(out["driver"])
     assert _rdiff(out["driver"], out["held"]) < 1e-10
 
@@ -349,17 +346,17 @@ def test_steps_use_nu_as_the_squared_frame_bound():
 
     hessnorm = float(np.max(diag * diag))
     out = {}
-    for name in ("new", "old"):
-        psi = WaveletDictionary(nband, nx, nx, bases, 2, 1)
-        reg = L21(psi, bases, nu=len(bases))
-        reg.l1weight = np.ones_like(reg.l1weight)
-        pd = PrimalDual(tol=1e-10, maxit=3000, verbosity=0)
-        pd.setup(reg, hessnorm)
-        if name == "new":
-            assert_allclose(pd.tau * (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases)), 0.98)
-        else:
-            pd.tau = 0.98 / (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases) ** 2)
-        pd.set_grad(grad)
-        out[name] = pd.solve(np.zeros((nband, nx, nx)), 0.5)
+    with WaveletDictionary(nband, nx, nx, bases, 2, 1) as psi:
+        for name in ("new", "old"):
+            reg = L21(psi, bases, nu=len(bases))
+            reg.l1weight = np.ones_like(reg.l1weight)
+            pd = PrimalDual(tol=1e-10, maxit=3000, verbosity=0)
+            pd.setup(reg, hessnorm)
+            if name == "new":
+                assert_allclose(pd.tau * (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases)), 0.98)
+            else:
+                pd.tau = 0.98 / (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases) ** 2)
+            pd.set_grad(grad)
+            out[name] = pd.solve(np.zeros((nband, nx, nx)), 0.5)
     assert np.any(out["new"])
     assert _rdiff(out["old"], out["new"]) < 1e-5

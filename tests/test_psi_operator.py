@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import numba
@@ -22,13 +24,16 @@ BASES = ("self", "db1", "db2", "db3", "db4", "db5")
 DICTIONARIES = [(64, 78, 1, 1), (90, 64, 6, 2)]
 
 
-def _analysis(rng, nx, ny, nband, nlevels):
-    psi = WaveletDictionary(nband, nx, ny, BASES, nlevels, nthreads=1)
-    spectrum = (1.0 + 0.1 * np.arange(nband)) ** (-0.7)
-    image = rng.standard_normal((ny, nx)) * spectrum[:, None, None]
-    coeffs = rng.standard_normal((nband, psi.nbasis, psi.nymax, psi.nxmax))
-    psi.dot(image, coeffs)
-    return psi, image, coeffs
+@contextmanager
+def _analysis(
+    rng: np.random.Generator, nx: int, ny: int, nband: int, nlevels: int
+) -> Iterator[tuple[WaveletDictionary, np.ndarray, np.ndarray]]:
+    with WaveletDictionary(nband, nx, ny, BASES, nlevels, nthreads=1) as psi:
+        spectrum = (1.0 + 0.1 * np.arange(nband)) ** (-0.7)
+        image = rng.standard_normal((ny, nx)) * spectrum[:, None, None]
+        coeffs = rng.standard_normal((nband, psi.nbasis, psi.nymax, psi.nxmax))
+        psi.dot(image, coeffs)
+        yield psi, image, coeffs
 
 
 @pmp("nband", [1, 2])
@@ -62,23 +67,23 @@ def test_psi_threads_are_local_to_each_transform(nband: int) -> None:
 def test_psi(nx, ny, nband, nlevels):
     """Both transforms overwrite their output buffers. Each basis contributes one image."""
     rng = np.random.default_rng(420)
-    psi, image, coeffs = _analysis(rng, nx, ny, nband, nlevels)
-    recovered = rng.standard_normal(image.shape)
-    psi.hdot(coeffs, recovered)
-    assert_array_almost_equal(psi.nbasis * image, recovered, decimal=12)
+    with _analysis(rng, nx, ny, nband, nlevels) as (psi, image, coeffs):
+        recovered = rng.standard_normal(image.shape)
+        psi.hdot(coeffs, recovered)
+        assert_array_almost_equal(psi.nbasis * image, recovered, decimal=12)
 
 
 @pmp("nx,ny,nband,nlevels", DICTIONARIES)
 def test_zero_step_preserves_reconstruction(nx: int, ny: int, nband: int, nlevels: int) -> None:
     """Without band cancellation, a zero threshold preserves every coefficient."""
     rng = np.random.default_rng(420)
-    psi, image, coeffs = _analysis(rng, nx, ny, nband, nlevels)
-    weights = rng.random(coeffs.shape[1:])
-    shrunk = np.empty_like(coeffs)
-    prox_21m_numba(coeffs, shrunk, 0.0, weight=weights)
-    recovered = np.empty_like(image)
-    psi.hdot(shrunk, recovered)
-    assert_array_almost_equal(psi.nbasis * image, recovered, decimal=12)
+    with _analysis(rng, nx, ny, nband, nlevels) as (psi, image, coeffs):
+        weights = rng.random(coeffs.shape[1:])
+        shrunk = np.empty_like(coeffs)
+        prox_21m_numba(coeffs, shrunk, 0.0, weight=weights)
+        recovered = np.empty_like(image)
+        psi.hdot(shrunk, recovered)
+        assert_array_almost_equal(psi.nbasis * image, recovered, decimal=12)
 
 
 @pmp("nband,nbasis,nymax,nxmax", [(1, 1, 37, 16), (6, 5, 37, 16), (6, 1, 16, 37), (3, 5, 16, 37)])
@@ -107,13 +112,13 @@ def test_prox21m_numba(nband, nbasis, nymax, nxmax, lam, sigma):
 def test_dual_update(kernel, nx, ny, nband, nlevels, lam, sigma):
     """Compare the in-place update with the NumPy expression on a distinct prior dual."""
     rng = np.random.default_rng(420)
-    psi, image, coeffs = _analysis(rng, nx, ny, nband, nlevels)
-    weights = rng.random(coeffs.shape[1:])
-    previous = np.zeros_like(coeffs)
-    psi.dot(rng.standard_normal(image.shape), previous)
-    expected = dual_update(previous, image, psi.dot, lam, sigma=sigma, weight=weights)
-    kernel(previous, coeffs, lam, sigma=sigma, weight=weights)
-    assert_array_almost_equal(coeffs, expected, decimal=9)
+    with _analysis(rng, nx, ny, nband, nlevels) as (psi, image, coeffs):
+        weights = rng.random(coeffs.shape[1:])
+        previous = np.zeros_like(coeffs)
+        psi.dot(rng.standard_normal(image.shape), previous)
+        expected = dual_update(previous, image, psi.dot, lam, sigma=sigma, weight=weights)
+        kernel(previous, coeffs, lam, sigma=sigma, weight=weights)
+        assert_array_almost_equal(coeffs, expected, decimal=9)
 
 
 def test_hdot_inplace_matches_hdot_without_a_working_copy():

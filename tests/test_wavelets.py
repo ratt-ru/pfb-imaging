@@ -29,16 +29,19 @@ def _packed_reference(image, wavelet, nlevel):
 
 def test_odd_dimensions_require_an_identity_only_dictionary() -> None:
     for nx, ny in ((31, 48), (32, 47)):
-        with pytest.raises(ValueError, match="even image dimensions"):
-            WaveletDictionary(1, nx, ny, ("self", "db1"), 1, nthreads=1)
+        with (
+            pytest.raises(ValueError, match="even image dimensions"),
+            WaveletDictionary(1, nx, ny, ("self", "db1"), 1, nthreads=1),
+        ):
+            pass
 
     image = np.arange(31 * 47, dtype=float).reshape(1, 31, 47)
-    psi = WaveletDictionary(1, 47, 31, ("self",), 1, nthreads=1)
-    coeffs = np.empty((1, 1, psi.nymax, psi.nxmax))
-    recovered = np.empty_like(image)
-    psi.dot(image, coeffs)
-    psi.hdot(coeffs, recovered)
-    np.testing.assert_array_equal(recovered, image)
+    with WaveletDictionary(1, 47, 31, ("self",), 1, nthreads=1) as psi:
+        coeffs = np.empty((1, 1, psi.nymax, psi.nxmax))
+        recovered = np.empty_like(image)
+        psi.dot(image, coeffs)
+        psi.hdot(coeffs, recovered)
+        np.testing.assert_array_equal(recovered, image)
 
 
 def test_synthesis_rejects_an_unpaired_output_sample() -> None:
@@ -70,11 +73,11 @@ def test_wavelet_layout_and_reconstruction(wavelet: str, nlevel: int, shape: tup
     reference = _packed_reference(image[0], wavelet, nlevel)
 
     ny, nx = shape
-    psi = WaveletDictionary(1, nx, ny, (wavelet,), nlevel, nthreads=1)
-    assert (psi.nymax, psi.nxmax) == reference.shape
-    coeffs = rng.standard_normal((1, 1, *reference.shape))
-    psi.dot(image, coeffs)
-    assert_array_almost_equal(coeffs[0, 0], reference)
-    recovered = np.empty_like(image)
-    psi.hdot(coeffs, recovered)
-    assert_array_almost_equal(recovered, image)
+    with WaveletDictionary(1, nx, ny, (wavelet,), nlevel, nthreads=1) as psi:
+        assert (psi.nymax, psi.nxmax) == reference.shape
+        coeffs = rng.standard_normal((1, 1, *reference.shape))
+        psi.dot(image, coeffs)
+        assert_array_almost_equal(coeffs[0, 0], reference)
+        recovered = np.empty_like(image)
+        psi.hdot(coeffs, recovered)
+        assert_array_almost_equal(recovered, image)
