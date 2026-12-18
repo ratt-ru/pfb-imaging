@@ -719,6 +719,7 @@ def test_no_mop_writes_neither_product(tmp_path):
 
     assert "MODEL_MOPPED" not in ds
     assert "RESIDUAL_MOPPED" not in ds
+    assert not (tmp_path / "mop_off_I_main_mopped.mds").exists()
     assert "MODEL" in ds  # the ordinary products are unaffected
 
 
@@ -726,8 +727,8 @@ def test_no_mop_writes_neither_product(tmp_path):
 def test_mop_leaves_the_deconvolved_model_alone(mop_ds):
     """MODEL stays the regularised model; the mop is a separate product.
 
-    MODEL_MOPPED is MODEL plus a least-squares update, so it is not sparse and
-    not a component model -- it must not overwrite what deconv converged to.
+    MODEL_MOPPED adds a least-squares update to MODEL and can be dense.
+    It must not overwrite what deconv converged to.
     """
     ds = mop_ds
 
@@ -837,6 +838,7 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
     visibilities are perfectly well-formed.
     """
     import xarray as xr
+    from pfb_model_spec.utils.degrid import render_model_region
 
     from pfb_imaging.core.deconv import deconv as deconv_core
     from pfb_imaging.operators.gridder import wgridder_conventions
@@ -874,9 +876,17 @@ def test_mds_is_written_with_the_image_centre_offset(tmp_path):
 
     dt = xr.open_datatree(f"{output_filename}_I.dt", engine="zarr", chunks=None)
     bands = sorted(n for n in dt.children if n.startswith("band"))
+    # Each component model must render its own cube on the original grid (#421).
+    mopped = xr.open_zarr(f"{output_filename}_I_main_mopped.mds", chunks=None)
+    assert mopped.attrs == mds.attrs
     for n in bands:
-        assert dt[n].ds.MODEL.shape == (1, 32, 32)
-        assert np.isfinite(dt[n].ds.MODEL.values).all()
+        ds = dt[n].ds
+        assert ds.MODEL.shape == (1, 32, 32)
+        assert np.isfinite(ds.MODEL.values).all()
+        assert not np.allclose(ds.MODEL.values, ds.MODEL_MOPPED.values)
+        for store, var in ((mds, "MODEL"), (mopped, "MODEL_MOPPED")):
+            rendered = render_model_region(store, time=ds.attrs["time_out"], freq_out=ds.attrs["freq_out"])
+            np.testing.assert_allclose(rendered, ds[var].values, atol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -994,7 +1004,7 @@ def test_the_model_fit_does_not_re_enter_the_solver(tmp_path, monkeypatch):
         log_directory=str(tmp_path),
     )
 
-    assert calls == ["box", "box"], f"expected one box fit per major cycle, got {calls}"
+    assert calls == ["box", "box", "box"], f"expected one box fit per major cycle plus the mop, got {calls}"
 
     dt = xr.open_datatree(f"{output_filename}_I.dt", engine="zarr", chunks=None)
     for n in sorted(n for n in dt.children if n.startswith("band")):

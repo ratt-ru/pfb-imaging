@@ -32,6 +32,14 @@ from hip_cargo import (
 )
 @stimela_output(
     dtype="Directory",
+    name="mds-mopped-out",
+    info="Mopped component model for degrid, written when mop is enabled.",
+    implicit="{current.output-filename}_{current.product}_{current.suffix}_mopped.mds",
+    must_exist=False,
+    mkdir=False,
+)
+@stimela_output(
+    dtype="Directory",
     name="log-directory",
     info="Directory to write logs and performance reports to.",
     must_exist=False,
@@ -226,7 +234,8 @@ def deconv(
             help="Compute the mopped model and residual at the end of the run. "
             "The final forward update is added to the model, which very nearly cancels the residual. "
             "Stored as MODEL_MOPPED and RESIDUAL_MOPPED for restore to consume. "
-            "Costs one extra forward solve and one gridding sweep.",
+            "Also writes a separate _mopped.mds component model for degrid. "
+            "Costs one extra forward solve, one gridding sweep and one model fit.",
             rich_help_panel="PFB",
         ),
     ] = True,

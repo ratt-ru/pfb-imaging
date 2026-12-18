@@ -516,6 +516,45 @@ def deconv(
         if debug:
             _chi2_snapshot(iter0)  # baseline against the starting model
 
+        def write_mds(cube: np.ndarray, path: str) -> None:
+            """Fit a component model for degrid without feeding the fit back into the solve (D49)."""
+            log.info(f"Writing model to {path}")
+            try:
+                # radec is the tangent point. Carry the image centre offset
+                # separately so --target sources stay on their grid (#326).
+                flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(l0, m0)
+                # Discard the re-rendered fit. The solver and residual must
+                # both use the original cube, whatever the fit mode.
+                model_to_ds(
+                    time=time_out,
+                    freq=freq_out,
+                    fsel=fsel,
+                    model=cube[:, None],  # (nband, 1, ny, nx): one Stokes plane
+                    wgt=(wsums / wsum)[:, None],
+                    mds_name=path,
+                    cell_rad=cell_rad,
+                    nx=nx,
+                    ny=ny,
+                    x0=x0,
+                    y0=y0,
+                    flip_u=flip_u,
+                    flip_v=flip_v,
+                    flip_w=flip_w,
+                    radec=radec,
+                    stokes=[product],
+                    writer_version=pfb_version,
+                    nbasisf=nbasisf,
+                    method=fit_mode,
+                    freq_bounds=freq_bounds,
+                    time_bounds=time_bounds,
+                    flux_scale="intrinsic",  # MODEL is intrinsic flux (D22/D23)
+                    # what L2 reweighting against this model must undo (D72)
+                    **fit_weighting(band_attrs[0]),
+                )
+            except Exception as e:
+                # The .dt products remain usable even when a fit fails.
+                log.warning(f"Model fit failed for {path} ({type(e).__name__}: {e}); no .mds written this cycle.")
+
         # what was last written to each band node's attrs; the mop block writes
         # again afterwards and to_zarr replaces attrs wholesale
         final_attrs = [dict(a) for a in band_attrs]
@@ -544,61 +583,7 @@ def deconv(
             model = solver.backward(lam)
             phases.lap("backward", mem=True)
 
-            # write component model (carried over from the legacy driver; .dt-native attrs)
-            log.info(f"Writing model to {basename}_{suffix}.mds")
-            try:
-                # radec is the TANGENT point; x0/y0 are what carry the in-plane
-                # offset of the image centre from it (D21, D37). Hardcoding (0, 0)
-                # here -- while every FITS header above used the real (l0, m0) --
-                # made a --target run's .mds claim a grid centred on the tangent
-                # point when its pixels are centred on the target, which a consumer
-                # faithfully turns into sources displaced by (l0, m0) (#326).
-                flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(l0, m0)
-                # The return value -- model_to_ds re-renders the fit at every band
-                # -- is DELIBERATELY DISCARDED. The fit is pfb-model-spec's
-                # parametrisation of the band cube, not the cube itself, so feeding
-                # it back would make the iteration's fixed point depend on the
-                # component-model parametrisation, which is an algorithmic choice
-                # and not something to acquire as a side effect of writing a file.
-                # Assigning it to `model` here cannot work in any case:
-                # `solver.backward()` returns `solver._model` itself, so rebinding
-                # this name leaves the solver's own model at the pre-fit array --
-                # the residual below would be computed from the fitted cube while
-                # the next cycle's `forward()` builds xtilde from the raw one.
-                # Pinned by test_the_model_fit_does_not_re_enter_the_solver.
-                model_to_ds(
-                    time=time_out,
-                    freq=freq_out,
-                    fsel=fsel,
-                    model=model[:, None],  # (nband, 1, ny, nx): one Stokes plane
-                    wgt=(wsums / wsum)[:, None],
-                    mds_name=f"{basename}_{suffix}.mds",
-                    cell_rad=cell_rad,
-                    nx=nx,
-                    ny=ny,
-                    x0=x0,
-                    y0=y0,
-                    flip_u=flip_u,
-                    flip_v=flip_v,
-                    flip_w=flip_w,
-                    radec=radec,
-                    stokes=[product],
-                    writer_version=pfb_version,
-                    nbasisf=nbasisf,
-                    method=fit_mode,
-                    freq_bounds=freq_bounds,
-                    time_bounds=time_bounds,
-                    flux_scale="intrinsic",  # MODEL is intrinsic flux (D22/D23)
-                    # what L2 reweighting against this model must undo (D72)
-                    **fit_weighting(band_attrs[0]),
-                )
-            except Exception as e:
-                # Not fatal: the deconvolution itself is unaffected and the band
-                # products are already written. It IS worth shouting about, because
-                # the only symptom is a missing .mds -- which is how a 4-d transpose
-                # on a 3-d cube survived here unnoticed (#326).
-                log.warning(f"Model fit failed ({type(e).__name__}: {e}); no .mds written this cycle.")
-
+            write_mds(model, f"{basename}_{suffix}.mds")
             model_mfs = np.mean(model[fsel], axis=0)
             save_fits(model_mfs, fits_oname + f"_{suffix}_model_{k + 1}.fits", hdr_mfs, yx_order=True)
             phases.lap("model fit")
@@ -835,11 +820,15 @@ def deconv(
             log.info(f"Debug record written to {debug_name}")
             phases.lap("debug profiles")
 
-        # nothing below reads the solver or the cubes; release them before the
-        # FITS rendering builds a cube of its own per column
-        solver = model = update = residual = bresidual = rhs = None
-        model_mopped = residual_mopped_raw = None
+        # Release the solver and other cubes before fitting the potentially
+        # dense mopped model and rendering the FITS products.
+        solver = model = update = residual = bresidual = rhs = residual_mopped_raw = None
         gc.collect()  # the written Datasets' reference cycles (see the write phase)
+        if mop:
+            write_mds(model_mopped, f"{basename}_{suffix}_mopped.mds")
+            model_mopped = None
+            phases.lap("mopped model fit")
+
         if fits_mfs or fits_cubes:
             log.info(f"Writing fits files to {fits_oname}_{suffix}")
             for column, norm in (("RESIDUAL", True), ("MODEL", False), ("UPDATE", False)):

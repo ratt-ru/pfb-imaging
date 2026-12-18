@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T08:26:19Z
-last_verified_commit: da057dd
+timestamp: 2026-12-18T13:26:00Z
+last_verified_commit: e394cf2
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -1163,8 +1163,10 @@ update it (and this page's `last_verified_commit`) in the same session.
   prior-independent without D34, but the mop update **is** `M⁻¹r` and therefore carries the
   band coupling directly.
 - **Consequences:** `MODEL` is untouched — the mopped model is `MODEL` plus a least-squares
-  update, so it is neither sparse nor a component model, and it does **not** go through
-  `model_to_ds`; there is no `.mds`/`degrid` path for it.
+  update and can be dense. Since #421, `--mop` also writes a separate `_mopped.mds` for
+  `degrid` with the same grid, sampling and frequency fit settings as the regular model.
+  The driver releases the solver before fitting this cube to limit peak memory. Both fits
+  are outputs only (D49).
   **The mop right-hand side is the pure data gradient, never the `--eta-in-grad`-corrected
   one.** "Near perfect residual" means the *data* residual is near zero, so the direction
   wanted is `M⁻¹r_data`. Solving against `r_data − K⁻¹m` instead collapses the mop to nothing
@@ -1180,7 +1182,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   near zero by construction, which removes the D33 ripple source (a residual reconvolved from
   a Gaussian fit to a non-Gaussian dirty beam) — so a cleaner spectral index map off mopped
   products is *not* by itself evidence about the prior.
-- **Source:** issue #311; `src/pfb_imaging/core/deconv.py`; `src/pfb_imaging/cli/deconv.py`;
+- **Source:** issues #311, #421; `src/pfb_imaging/core/deconv.py`; `src/pfb_imaging/cli/deconv.py`;
   `tests/test_deconv.py::test_deconv_groundtruth` (the residual-reduction claim, on
   consistent data — see the note there on why the synthetic tree cannot carry it),
   `…test_mop_writes_mopped_products_by_default`, `…test_no_mop_writes_neither_product`,

@@ -252,7 +252,8 @@ Docker and Podman run as the current user to avoid root-owned output files.
 Output files follow consistent naming patterns using `--output-filename`, `--product`, and `--suffix`:
 
 - Imager DataTree: `{output_filename}_{product}.dt` (plus a `{...}.scratch` cache)
-- Models: `{output_filename}_{suffix}.mds`
+- Deconvolved model: `{output_filename}_{product}_{suffix}.mds`
+- Mopped model (default with `--mop`): `{output_filename}_{product}_{suffix}_mopped.mds`
 - FITS files: same convention with appropriate extensions
 
 The `--suffix` parameter (default `main`) namespaces the deconvolution outputs.

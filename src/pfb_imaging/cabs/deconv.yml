@@ -180,7 +180,8 @@ cabs:
           Compute the mopped model and residual at the end of the run.
           The final forward update is added to the model, which very nearly cancels the residual.
           Stored as MODEL_MOPPED and RESIDUAL_MOPPED for restore to consume.
-          Costs one extra forward solve and one gridding sweep.
+          Also writes a separate _mopped.mds component model for degrid.
+          Costs one extra forward solve, one gridding sweep and one model fit.
         dtype: bool
         default: true
         metadata:
@@ -481,6 +482,13 @@ cabs:
           Output component model.
         implicit: '{current.output-filename}_{current.product}_{current.suffix}.mds'
         must_exist: true
+      mds-mopped-out:
+        dtype: Directory
+        info:
+          Mopped component model for degrid, written when mop is enabled.
+        implicit: '{current.output-filename}_{current.product}_{current.suffix}_mopped.mds'
+        must_exist: false
+        mkdir: false
       log-directory:
         dtype: Directory
         info:
