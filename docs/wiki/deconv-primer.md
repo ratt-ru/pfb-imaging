@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-18T06:30:06Z
-last_verified_commit: 86ef1c8
+timestamp: 2026-12-18T07:20:15Z
+last_verified_commit: c6fcbf0
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -83,7 +83,7 @@ The SARA preset's `L21` uses **the magnitude of the signed band sum** in
 each band by the same factor when `|Σ_b u_b| > λw`. Opposite signs can
 cancel. For example, `[1, −1]` has zero band sum and the dual update leaves
 it unchanged. The corresponding primal shrinkage gives zero for that group
-(`tests/test_psi_operator.py`).
+(`tests/test_regularisers.py::test_l21_shrinks_by_absolute_band_sum`).
 
 Ψ concatenates `nbasis` orthonormal bases (`self` and Daubechies, selected
 by `bases`). Each basis is orthonormal, so `Ψ Ψᵀ = nbasis · I`.
@@ -156,7 +156,10 @@ iterates as the driver-held path to rounding
   **Step-size caveat (#460).** With the exact Hessian norm, the PFB gradient
   has Lipschitz constant `L = hessnorm / γ`. The step `2γ / hessnorm = 2/L`
   is at the unaccelerated stability boundary and twice the standard FISTA
-  bound. Changing γ in the preset scales the gradient and step reciprocally.
+  bound. Supplying `--hess-norm` bypasses the default 1.05 multiplier on the
+  power estimate. With an accurate estimate the default step is about
+  `1.905/L`, still above the FISTA bound. There is no backtracking or restart.
+  Changing γ in the preset scales the gradient and step reciprocally.
   FISTA is enabled by default when selecting the forward-backward backend
   for SARA. SARA defaults to primal-dual, and the ISTA preset disables
   acceleration.
@@ -232,7 +235,7 @@ missing members).
 | Seam | Protocol | Implementations |
 |------|----------|-----------------|
 | Hessian | `operators.LinearOperator` (`dot`/`hdot`, allocating) | `HessTreeRay`, `HessianTree`, `HessPSF` |
-| Dictionary | `operators.PsiOperator` (in-place `dot`/`hdot` + shape attrs) | `PsiNocopytRay`, `IdentityPsi`, `Psi` |
+| Dictionary | `operators.PsiOperator` (in-place `dot`/`hdot` + shape attrs) | `PsiNocopytRay`, `IdentityPsi`, `PsiNocopyt` |
 | Regulariser | `deconv.Regulariser` (`psi`, `nu`, in-place `prox(v, vout, lam, sigma)`) | `prox.L21`, `prox.L1` |
 | Forward | `opt.ForwardSolver` (`solve(hess, residual, x0)`) | `PCG` |
 | Backward | `opt.BackwardSolver` (`setup/set_grad/solve/reset`) | `PrimalDual`, `ForwardBackward` |

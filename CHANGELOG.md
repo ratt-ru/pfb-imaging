@@ -5,6 +5,26 @@ All notable changes to pfb-imaging are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `pfb deconv --bases` now sizes wavelet buffers from the actual filter length.
+  Some bases, including `db10`, `coif1` and `bior2.2`, could corrupt memory and crash the process.
+- Local multiband transforms honour the requested Numba thread count per band.
+
+### Changed
+
+- **Breaking** All dictionary constructors take `nx` columns then `ny` rows.
+  Pass image cubes as `(nband, ny, nx)`. Reverse the previous dimension arguments
+  to `PsiNocopyt`, `IdentityPsi` and `psi_band_maker_nocopyt`. The Ray interface is unchanged.
+- **Breaking** The transposing `Psi`, `PsiBand`, `psi_band_maker`, `copyt`, `dwt2d` and
+  `idwt2d` APIs are removed. Use the corresponding no-transpose transforms.
+  Convert saved `Psi` coefficients with `coeffs.swapaxes(-2, -1).copy()`.
+  Existing `PsiNocopyt` and Ray coefficients need no conversion.
+- Removed the unused `opt.power_method.power` helper and Euclidean `prox.prox_21`
+  module. SARA still uses the magnitude of the signed band sum in `prox_21m`.
+
 ## [0.1.0rc1] - 2026-12-10
 
 ### CI
