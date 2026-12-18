@@ -1,5 +1,7 @@
 # pfb-imaging
 
+[Documentation](https://pfb-imaging.readthedocs.io/en/latest/)
+
 Radio interferometric imaging suite based on the preconditioned forward-backward algorithm.
 The project follows the [hip-cargo](https://github.com/landmanbester/hip-cargo) package format:
 lightweight CLI installation with auto-generated [stimela](https://github.com/caracal-pipeline/stimela) cab definitions and containerised execution.
