@@ -13,6 +13,7 @@ import numpy as np
 from numba import njit, prange
 
 from pfb_imaging.operators import LinearOperator, require_protocol
+from pfb_imaging.opt._convergence import relative_change
 from pfb_imaging.utils import inplace
 from pfb_imaging.utils import logging as pfb_logging
 
@@ -127,24 +128,6 @@ def _nb_fused_beta_update(r, y, p, rnorm):
         p_f[i] = beta * p_f[i] - y_f[i]
 
     return rnorm_next
-
-
-@njit(**_FAST_JIT)
-def _nb_norm_diff(x, xp):
-    """Relative norm of difference: ||x - xp|| / ||x||."""
-    n = x.size
-    x_f = x.ravel()
-    xp_f = xp.ravel()
-
-    num = 0.0
-    den = 0.0
-    for i in prange(n):
-        d = x_f[i] - xp_f[i]
-        num += d * d
-        den += x_f[i] * x_f[i]
-
-    den = max(den, 1e-12)
-    return np.sqrt(num / den)
 
 
 @njit(**_FAST_JIT)
@@ -326,7 +309,7 @@ def pcg_numba(
         k += 1
         epsp = eps
         ti = time()
-        eps = _nb_norm_diff(x, xp)
+        eps = relative_change(x, xp)
         tnorm += time() - ti
         phi = rnorm / phi0
 

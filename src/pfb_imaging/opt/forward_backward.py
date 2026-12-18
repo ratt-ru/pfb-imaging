@@ -10,7 +10,7 @@ import numpy as np
 
 from pfb_imaging.deconv import Regulariser
 from pfb_imaging.operators import PsiOperator, require_protocol
-from pfb_imaging.opt.primal_dual import _nb_any_nonzero, _nb_norm_diff
+from pfb_imaging.opt._convergence import any_nonzero, relative_change
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.memprof import SectionClock
 
@@ -166,7 +166,7 @@ class ForwardBackward:
             clock.tick("gradient_step")
             x = self._apply_prox(x, lam, clock)
 
-            eps = _nb_norm_diff(x, xp) if _nb_any_nonzero(x) else 1.0
+            eps = relative_change(x, xp) if any_nonzero(x) else 1.0
             clock.tick("convergence")
             if eps < self.tol:
                 stop = self.on_converge is None or self.on_converge(x, k, eps)

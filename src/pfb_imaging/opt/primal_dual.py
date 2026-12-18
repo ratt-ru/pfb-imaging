@@ -7,6 +7,7 @@ from numba import njit, prange
 
 from pfb_imaging.deconv import Regulariser
 from pfb_imaging.operators import PsiOperator, require_protocol
+from pfb_imaging.opt._convergence import any_nonzero, relative_change
 from pfb_imaging.prox.positivity import positivity as _positivity_fn
 from pfb_imaging.prox.positivity import positivity_band as _positivity_band_fn
 from pfb_imaging.prox.prox_21m import dual_update_numba_fast
@@ -53,33 +54,6 @@ def _nb_primal_step_keep(x, xout, tau):
         old = x_f[i]
         x_f[i] = old - tau * xo_f[i]
         xo_f[i] = old
-
-
-@njit(**_FAST_JIT)
-def _nb_norm_diff(x, xp):
-    """Relative norm of difference: ||x - xp|| / ||x||."""
-    n = x.size
-    x_f = x.ravel()
-    xp_f = xp.ravel()
-    num = 0.0
-    den = 0.0
-    for i in prange(n):
-        d = x_f[i] - xp_f[i]
-        num += d * d
-        den += x_f[i] * x_f[i]
-    den = max(den, 1e-12)
-    return np.sqrt(num / den)
-
-
-@njit(nogil=True, cache=True, fastmath=True)
-def _nb_any_nonzero(x):
-    """Check if any element is nonzero."""
-    n = x.size
-    x_f = x.ravel()
-    for i in range(n):
-        if x_f[i] != 0.0:
-            return True
-    return False
 
 
 def primal_dual_numba(
@@ -189,9 +163,9 @@ def primal_dual_numba(
             _positivity_band_fn(x)
         tpos += time() - ti
         # convergence check
-        if _nb_any_nonzero(x):
+        if any_nonzero(x):
             ti = time()
-            eps = _nb_norm_diff(x, xp)
+            eps = relative_change(x, xp)
             tnorm += time() - ti
         else:
             # deferred: debug-only breakpoint in the frozen legacy oracle (wiki design-decisions: Known debt)
@@ -433,7 +407,7 @@ class PrimalDual:
                 self.primal_prox(x)
             clock.tick("primal")
 
-            eps = _nb_norm_diff(x, xout) if _nb_any_nonzero(x) else 1.0
+            eps = relative_change(x, xout) if any_nonzero(x) else 1.0
             clock.tick("convergence")
             if eps < self.tol:
                 stop = self.on_converge is None or self.on_converge(x, k, eps)
