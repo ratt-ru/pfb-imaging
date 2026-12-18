@@ -115,6 +115,20 @@ Code Quality job, whose entire body is `ruff format --check .` and `ruff check .
 `update-cabs`, which only needs hip-cargo. Jobs that need the stack name their extras
 explicitly.
 
+### Building the API reference
+
+Build against a fresh wheel on x86_64 with Python 3.11 or newer. Use
+`uv sync --locked --no-editable --reinstall-package pfb-imaging --extra full --extra casacore`
+in the docs environment and install the Sphinx tooling there. Use the same extras
+locally, in CI and on Read the Docs. The modules import Ray, meerkat-beams and
+pyrap during discovery. An editable install also exposes ignored experiments to
+recursive autosummary, bypassing the wheel exclusions in `pyproject.toml`.
+
+List `core`, `deconv`, `hci`, `operators`, `opt`, `prox`, `utils` and `wavelets` under
+`pfb_imaging` as the API roots. Generate the command reference from
+`pfb_imaging.cli:app`. Use `docs/wiki/glossary.md` as the only glossary source,
+omitting its wiki front matter and resolving relative links from `docs/wiki/`.
+
 ### arcae / python-casacore coexistence
 
 As of **arcae 0.5.2** (ratt-ru/arcae#211, #212) arcae and python-casacore coexist in one
@@ -127,7 +141,7 @@ wiki design-decisions D14).
 `pyproject.toml`'s `addopts` carries `-m "not slow"`, so the bare command is the loop:
 
 ```bash
-uv run pytest tests/          # 1187 tests, historical warm run ~115 s -- run THIS
+uv run pytest tests/          # 1176 tests, historical warm run ~115 s -- run THIS
 ```
 
 (Without `[casacore]`, tests requiring its write API or measures skip. Counts here are *collected*
@@ -170,7 +184,7 @@ since setup-uv prunes pre-built wheels before saving. The numba cache is not war
 because that means running the suite, so a PR's first run JIT-compiles cold and its later
 pushes restore their own cache.
 
-The slow set is 85 of the 1272 collected tests and historically ~80% of the suite's wall time, so running it
+The slow set is 85 of the 1261 collected tests and historically ~80% of the suite's wall time, so running it
 on every leg of every push was the bulk of the repo's CI bill. `ci.yml` still runs
 `pytest -m slow --collect-only` as a guard, so a broken marker or `-m` override cannot silently
 empty `acceptance.yml` (pytest exits 5 when a selection collects nothing) — that guard matters

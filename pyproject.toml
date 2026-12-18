@@ -185,8 +185,6 @@ build-backend = "uv_build"
 # Keep ignored local experiments out of the installed API and generated docs.
 source-exclude = [
     "src/pfb_imaging/wavelets/convolutions_jax.py",
-    "src/pfb_imaging/deconv/fskclean.py",
-    "src/pfb_imaging/cabs/pfb.yml",
 ]
 
 [tool.ruff]
