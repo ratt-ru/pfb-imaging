@@ -24,13 +24,14 @@ class ForwardBackward:
     tight-frame proximal operator with strength ``step * lam``.
 
     Warning:
-        This class defaults to FISTA acceleration. If the gradient has
-        Lipschitz bound ``L = hessnorm / gamma``, the implemented step
-        ``2 * gamma / hessnorm`` equals ``2 / L``, twice the standard FISTA
-        step bound of ``1 / L``. The usual FISTA convergence guarantee
-        therefore does not apply with that bound. In the PFB presets,
-        the same positive ``gamma`` also divides the gradient, so reducing
-        it alone leaves the ratio of the step to the bound unchanged.
+        FISTA acceleration is on by default. For the PFB gradient with
+        Lipschitz constant ``L = ‖H‖ / gamma``, the standard FISTA step bound
+        is ``1 / L``. This solver uses ``2 * gamma / hessnorm`` without
+        backtracking or restart. An exact user-supplied Hessian norm
+        gives ``2 / L``. PFB multiplies its power estimate by 1.05, giving
+        approximately ``1.905 / L`` if the estimate is accurate. Both exceed
+        the bound and can lead to divergence. Changing ``gamma`` alone also
+        rescales the gradient and leaves the ratio unchanged.
 
     Args:
         tol: Convergence tolerance on relative primal change.
@@ -92,7 +93,7 @@ class ForwardBackward:
         psi = prox.psi
         self._alpha = np.zeros((psi.nband, psi.nbasis, psi.nymax, psi.nxmax))
         self._alpha_buf = np.zeros_like(self._alpha)
-        self._xout = None  # sized from the first iterate: psi.nx/ny order is per-operator
+        self._xout = None  # sized from the first iterate
 
     def set_grad(self, grad) -> None:
         """Set the gradient for this major cycle.
