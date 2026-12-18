@@ -1,4 +1,8 @@
-"""Estimate the spectral norm of a real positive semidefinite Hessian by power iteration."""
+"""Estimate the spectral norm of a real positive semidefinite Hessian.
+
+Deconvolution uses :func:`power_method_numba`. The NumPy implementation
+:func:`power_method` is a reference for benchmarking the fused reduction.
+"""
 
 from time import time
 
@@ -163,25 +167,3 @@ def power_method(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_
         if verbosity:
             log.info(f"Success, converged after {k} iterations. beta = {beta:.3e}")
     return beta, b
-
-
-def power(aop, bp, bnorm, eta):
-    """Perform one power iteration and collect terms for a Rayleigh quotient.
-
-    Args:
-        aop: Callable accepting a normalised iterate and ``eta``.
-        bp: Writable real iterate, divided by its norm in place.
-        bnorm: Nonzero norm of the input iterate.
-        eta: Operator parameter passed through unchanged.
-
-    Returns:
-        The operator result, its squared norm, its inner product with the
-        normalised input, and the squared norm of the normalised input.
-    """
-    bp /= bnorm
-    b = aop(bp, eta)
-    bsumsq = np.sum(b**2)
-    beta_num = np.vdot(b, bp)
-    beta_den = np.vdot(bp, bp)
-
-    return b, bsumsq, beta_num, beta_den
