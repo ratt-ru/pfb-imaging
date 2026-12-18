@@ -1,14 +1,15 @@
 """Iterative deconvolution of a gridded image tree with a configurable solver."""
 
 import gc
+import glob
 import json
 import os
 import time
-from glob import has_magic
 
 import numpy as np
 import psutil
 import xarray as xr
+import zarr
 from ducc0.misc import resize_thread_pool
 from pfb_model_spec.utils.io import model_to_ds
 
@@ -37,17 +38,24 @@ _M_OPTS = ("eta", "eta_mode", "eta_cap", "gp_length_scale", "gp_cap")
 FIT_MODES = ("tent", "box", "fakenodes", "Legendre", "poly")
 
 
-def _clear_mopped_mds(path: str, *, partial: bool = False) -> None:
-    """Invalidate an older mop export or clean up a failed write to the cleared path."""
+def _clear_mopped_mds(path: str) -> None:
+    """Only discard a previous export that deconv marked as mopped."""
     fs, url = uri_and_fs(path)
+    # A dangling link also needs protection, even though exists() returns False.
+    if hasattr(fs, "islink") and fs.islink(url):
+        raise FileExistsError(f"Move the symbolic link at {url} before rerunning deconv")
     if not fs.exists(url):
         return
-    # Some fsspec backends expand globs in rm. Never recurse into an
-    # unrelated directory that happens to occupy the output name either.
-    if has_magic(url) or not url.endswith("_mopped.mds"):
+    # A regular run with suffix main_mopped has the same path as a
+    # mopped export with suffix main. Never infer ownership from the name.
+    try:
+        marked = zarr.open_group(url, mode="r", use_consolidated=False).attrs.get("pfb-mopped") is True
+    except (FileNotFoundError, NotADirectoryError):
+        marked = False
+    if not marked:
+        raise FileExistsError(f"Move the unmarked model or directory at {url} before rerunning deconv")
+    if glob.has_magic(url) or not url.endswith("_mopped.mds"):
         raise ValueError(f"Unsafe mopped model path {url}")
-    if not partial and not all(fs.isdir(f"{url}/{key}") for key in ("coefficients", "location_x", "location_y")):
-        raise FileExistsError(f"Refusing to remove unrecognised mopped model store {url}")
     log.info(f"Removing mopped model at {url}")
     fs.rm(url, recursive=True)
 
@@ -548,6 +556,13 @@ def deconv(
         def write_mds(cube: np.ndarray, path: str) -> None:
             """Fit a component model for degrid without feeding the fit back into the solve (D49)."""
             log.info(f"Writing model to {path}")
+            # A failed optional fit can leave an incomplete store. Publish
+            # only a complete, marked fit and clean up only our own staging path.
+            staged = f"{path}.{os.urandom(16).hex()}.partial" if path == mopped_path else None
+            if staged:
+                fs, url = uri_and_fs(staged)
+                if glob.has_magic(url):
+                    raise ValueError(f"Unsafe mopped model path {path}")
             try:
                 # radec is the tangent point. Carry the image centre offset
                 # separately so --target sources stay on their grid (#326).
@@ -560,7 +575,7 @@ def deconv(
                     fsel=fsel,
                     model=cube[:, None],  # (nband, 1, ny, nx): one Stokes plane
                     wgt=(wsums / wsum)[:, None],
-                    mds_name=path,
+                    mds_name=staged or path,
                     cell_rad=cell_rad,
                     nx=nx,
                     ny=ny,
@@ -580,11 +595,26 @@ def deconv(
                     # what L2 reweighting against this model must undo (D72)
                     **fit_weighting(band_attrs[0]),
                 )
+                if staged:
+                    zarr.open_group(staged, mode="r+", use_consolidated=False).attrs["pfb-mopped"] = True
+                    zarr.consolidate_metadata(staged)
             except Exception as e:
                 # The .dt products remain usable even when a fit fails.
-                if path == mopped_path:
-                    _clear_mopped_mds(path, partial=True)
                 log.warning(f"Model fit failed for {path} ({type(e).__name__}: {e}).")
+            else:
+                if staged:
+                    if fs.exists(path) or (hasattr(fs, "islink") and fs.islink(path)):
+                        raise FileExistsError(f"Move the existing output at {path} before rerunning deconv")
+                    # An object-store move may fail after copying only some keys.
+                    # Propagate the error rather than silently expose a partial model.
+                    try:
+                        fs.mv(url, path, recursive=True)
+                    except Exception:
+                        log.error(f"Publication failed. Inspect {path} for a partial model before reuse.")
+                        raise
+            finally:
+                if staged and fs.exists(url):
+                    fs.rm(url, recursive=True)
 
         # what was last written to each band node's attrs; the mop block writes
         # again afterwards and to_zarr replaces attrs wholesale

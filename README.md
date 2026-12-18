@@ -260,8 +260,10 @@ By default, `--mop` writes the mopped tree and FITS products for restoration.
 Add `--mop-mds` to fit a separate model for subtraction with `degrid`. The final
 update includes noise, so the model can fill every pixel and take substantial
 memory and disk space. Use the regular model for self-calibration.
-The path ending in `_mopped.mds` is reserved for this export. Reusing a prefix
-and suffix clears the previous mopped export even when the new run skips it.
+Reusing a prefix and suffix clears the previous mopped export even when the new
+run skips it. If the `_mopped.mds` path contains a symbolic link or a model
+without the `pfb-mopped` marker, move it or choose a different suffix before
+rerunning. This protects regular models made with suffixes such as `main_mopped`.
 
 The `--suffix` parameter (default `main`) namespaces the deconvolution outputs.
 In `pfb hci`, the sun can be imaged by setting `--target sun --suffix sun`;
