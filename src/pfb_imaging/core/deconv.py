@@ -190,6 +190,10 @@ def deconv(
 ):
     """Fit a sky model to the image tree produced by the imager.
 
+    Deconvolution uses double precision for the model and gridding, even
+    when the imager wrote a single-precision tree. Band products are stored
+    at the input precision.
+
     The minor cycle combines a Hessian, forward and backward algorithms
     and a regulariser. See ``pfb deconv --help`` for solver controls and
     output options. Use the Python signature for defaults. The command
@@ -275,6 +279,18 @@ def deconv(
             "pfb imager to regenerate the .dt",
             ValueError,
         )
+
+    # Driver cube assignments below promote the inputs to float64. Only cast
+    # back at the store boundary, one band at a time (D27).
+    tree_dtype = first.DIRTY.dtype
+    if tree_dtype == np.float32:
+        log.warning(
+            f"{dt_name} is in single precision. Deconv uses double precision, roughly doubling "
+            "worker memory for partition weights, beams and PSF magnitudes."
+        )
+
+    def band_image(image: np.ndarray) -> tuple[tuple[str, ...], np.ndarray]:
+        return ("corr", "y", "x"), image[None].astype(tree_dtype, copy=False)
 
     nband = len(nodes)
     if nworkers is None:
@@ -646,14 +662,14 @@ def deconv(
             # write back into the band nodes (native DataTree API)
             for b, n in enumerate(nodes):
                 data_vars = {
-                    "MODEL": (("corr", "y", "x"), model[b][None]),
-                    "UPDATE": (("corr", "y", "x"), update[b][None]),
+                    "MODEL": band_image(model[b]),
+                    "UPDATE": band_image(update[b]),
                     # stored raw (the imager's convention); one band at a time
-                    "RESIDUAL": (("corr", "y", "x"), (residual[b] * wsum)[None]),
-                    "BRESIDUAL": (("corr", "y", "x"), (bresidual[b] * wsum)[None]),
+                    "RESIDUAL": band_image(residual[b] * wsum),
+                    "BRESIDUAL": band_image(bresidual[b] * wsum),
                 }
                 if is_best:
-                    data_vars["MODEL_BEST"] = (("corr", "y", "x"), model[b][None])
+                    data_vars["MODEL_BEST"] = data_vars["MODEL"]
                 # to_zarr(mode="a") replaces a group's attrs wholesale (unlike
                 # variables, which merge), so start from the band's original
                 # attrs (bandid, freq_out, cell_rad, ra, dec, ...) -- mirrors the
@@ -675,7 +691,7 @@ def deconv(
                 }
                 ds_out = xr.Dataset(data_vars, attrs=final_attrs[b])
                 ds_out.to_zarr(dt_name, group=n, mode="a")
-            residual = ds_out = None
+            residual = ds_out = data_vars = None
             # the written Datasets sit in reference cycles holding the per-band
             # temporaries (and views of the cubes) until a collection
             gc.collect()
@@ -762,8 +778,8 @@ def deconv(
             for b, n in enumerate(nodes):
                 xr.Dataset(
                     data_vars={
-                        "MODEL_MOPPED": (("corr", "y", "x"), model_mopped[b][None]),
-                        "RESIDUAL_MOPPED": (("corr", "y", "x"), residual_mopped_raw[b][None]),
+                        "MODEL_MOPPED": band_image(model_mopped[b]),
+                        "RESIDUAL_MOPPED": band_image(residual_mopped_raw[b]),
                     },
                     attrs=final_attrs[b],
                 ).to_zarr(dt_name, group=n, mode="a")

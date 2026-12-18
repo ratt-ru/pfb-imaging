@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from pfb_imaging.core import deconv as deconv_mod
 from pfb_imaging.core.imager import imager as imager_core
 from pfb_imaging.utils.grid import GRIDDER_EPSILON_FLOOR, check_gridder_epsilon
 
@@ -100,6 +101,55 @@ def test_imager_precision_is_uniform(precision_trees, precision):
     assert np.isfinite(band.ds.DIRTY.values).all()
     assert np.any(band.ds.DIRTY.values != 0)
     assert (band.ds.WSUM.values > 0).all()
+
+
+@pytest.mark.parametrize("precision", list(PRECISIONS))
+def test_deconv_preserves_tree_precision(
+    precision_trees: dict, precision: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deconv warns only on single-precision input and writes at the original precision (#439)."""
+    # Deconv writes in place. Copy one band to exercise the in-process worker.
+    src = xr.open_datatree(precision_trees[precision] + "_I.dt", engine="zarr", chunks=None)
+    name = sorted(n for n in src.children if n.startswith("band"))[0]
+    base = str(tmp_path / "deconv")
+    store = base + "_I.dt"
+    xr.DataTree(children={name: src[name]}).to_zarr(store)
+
+    # Also exercise the on-demand VIS reads and mopped products on the upcast path.
+    single = precision == "single"
+    warnings = []
+    monkeypatch.setattr(deconv_mod.log, "warning", warnings.append)
+    deconv_mod.deconv(
+        base,
+        niter=1,
+        nthreads=1,
+        bases=["self"],
+        nlevels=1,
+        pd_maxit=10,
+        cg_maxit=10,
+        pm_maxit=10,
+        mop=single,
+        debug=single,
+        fits_per_partition=single,
+        fits_cubes=False,
+        fits_mfs=False,
+        verbosity=0,
+    )
+
+    messages = [msg for msg in warnings if "single precision" in msg]
+    if single:
+        assert len(messages) == 1 and "memory" in messages[0]
+    else:
+        assert not messages
+    band = xr.open_datatree(store, engine="zarr", chunks=None)[name].ds
+    assert band.attrs["niters"] == 1
+    assert np.any(band.MODEL.values != 0)
+    products = ["MODEL", "MODEL_BEST", "UPDATE", "RESIDUAL", "BRESIDUAL"]
+    if single:
+        products.extend(["MODEL_MOPPED", "RESIDUAL_MOPPED"])
+    for var in products:
+        assert band[var].dtype == PRECISIONS[precision][0]
+        assert np.isfinite(band[var].values).all()
 
 
 def test_single_precision_matches_double(precision_trees):
