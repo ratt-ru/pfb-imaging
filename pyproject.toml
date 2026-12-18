@@ -197,8 +197,14 @@ target-version = "py310"
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W"]
+select = ["E", "F", "I", "N", "W", "D100", "D101", "D102", "D103", "D104"]
 ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+# Keep public API documentation complete in the existing CI lint check.
+"!src/pfb_imaging/**" = ["D"]
+# hip-cargo round-trips these modules without a module docstring.
+"src/pfb_imaging/cli/*.py" = ["D100"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["pfb_imaging"]

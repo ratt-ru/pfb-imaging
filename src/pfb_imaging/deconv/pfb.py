@@ -60,6 +60,7 @@ class ReweightOnConverge:
         self._last_iter = 0
 
     def __call__(self, x, k: int, eps: float) -> bool:
+        """Return True to stop, or reweight the current solution and continue."""
         if self.reg.reweight_active and self._num < self.maxreweight:
             self.reg.update_weights(x)
             if k - self._last_iter == 1:

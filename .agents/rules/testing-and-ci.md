@@ -144,6 +144,10 @@ The forced reinstall picks up changes to docstrings and CLI metadata. Keep the
 same extras and group in `.readthedocs.yaml` and the Docs job of `ci.yml`.
 The strict build retrieves external type inventories over HTTPS.
 
+The Code Quality job runs Ruff's D100–D104 checks on the package. Document
+public modules, classes, methods and functions at their definitions. Generated
+CLI modules omit the module docstring for the hip-cargo round trip.
+
 `docs/conf.py` lists the public API roots and generates the navigation, homepage,
 command and glossary pages. Autosummary generates the module pages. Commit the
 generators, template and CSS. Generated Markdown, reStructuredText and HTML stay
@@ -152,7 +156,7 @@ in the normal test environment.
 
 ### arcae / python-casacore coexistence
 
-As of **arcae 0.5.2** (ratt-ru/arcae#211, #212) arcae and python-casacore coexist in one
+As of **arcae 0.5.2** (ratt-ru/arcae#211, ratt-ru/arcae#212) arcae and python-casacore coexist in one
 process, so there is one pytest session — no special placement for new tests, and no
 casacore-related import restrictions (the historical casacore-free discipline was retired —
 wiki design-decisions D14).
