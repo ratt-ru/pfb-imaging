@@ -1,4 +1,10 @@
-"""Radio interferometric imaging and runtime configuration for drivers and Ray workers."""
+"""Radio interferometric imaging and runtime configuration for drivers and Ray workers.
+
+Import this package before starting parallel Numba work. Importing it
+makes the optional TBB wheel visible to Numba without importing Numba
+or starting its thread pool. Use ``set_envs`` before importing numerical
+libraries to configure process-wide thread limits as well.
+"""
 
 import ctypes
 import importlib
@@ -60,35 +66,47 @@ def _default_threading_layer():
     return "default"
 
 
-def _load_tbb(log=None):
+def _load_tbb() -> str | None:
     """ctypes-load the libtbb.so bundled in the `tbb` wheel, if there is one.
 
     numba needs libtbb.so resolvable before it initialises its threading layer,
     and the wheel does not put it anywhere the loader looks by default.
 
-    Returns the loaded path, or None when TBB is not in use on this platform or
-    is not installed. Never raises: absence of TBB is the expected state off
-    x86_64, and callers that genuinely require it check the return value.
+    Returns the loaded path, or None when the wheel is absent or unusable.
     """
     if _default_threading_layer() != "tbb":
         return None
     try:
         dist = importlib.metadata.distribution("tbb")
     except PackageNotFoundError:
-        # Only reachable when PFB_NUMBA_THREADING_LAYER=tbb was forced.
-        msg = "TBB was requested but the tbb package is not installed. Install pfb-imaging[full]."
-        (log.warning if log else logging.warning)(msg)
         return None
     for f in dist.files or ():
         if str(f).endswith("/libtbb.so"):
             tbb_path = str(dist.locate_file(f).resolve())
-            ctypes.CDLL(tbb_path)
+            try:
+                ctypes.CDLL(tbb_path)
+            except OSError:
+                return None
             return tbb_path
     return None
 
 
-# This need to happen before importing numba
-os.environ["NUMBA_THREADING_LAYER"] = _default_threading_layer()
+def _configure_threading_layer(log: logging.Logger | None = None) -> str:
+    """Make the selected backend available before Numba's first parallel dispatch."""
+    layer = _default_threading_layer()
+    if layer == "tbb" and _load_tbb() is None:
+        # An explicit pin can refer to a system TBB installation. Otherwise
+        # let Numba try system TBB and OpenMP, both safe for concurrent bands.
+        if not os.environ.get("PFB_NUMBA_THREADING_LAYER"):
+            layer = "threadsafe"
+        if log is not None:
+            log.warning(f"Could not initialise the TBB threading layer from the wheel. Requesting {layer} from Numba.")
+    os.environ["NUMBA_THREADING_LAYER"] = layer
+    return layer
+
+
+# Library users can invoke parallel kernels without going through set_envs.
+_configure_threading_layer()
 # Also before importing numba: default the numba and meerkat-beams cache dirs
 # to per-user directories so users on a shared host don't collide on ownership
 # of a shared cache (#270). Hard-coded /tmp rather than gettempdir(): the
@@ -208,17 +226,10 @@ def set_envs(nthreads, ncpu, log=None):
     os.environ["JAX_ENABLE_X64"] = "True"
     os.environ["JAX_LOGGING_LEVEL"] = "INFO"  # for th emain process
     os.environ["PYTHONWARNINGS"] = "ignore:.*CUDA-enabled jaxlib is not installed.*"
-    threading_layer = _default_threading_layer()
-    os.environ["NUMBA_THREADING_LAYER"] = threading_layer
+    threading_layer = _configure_threading_layer(log)
     # gRPC EventEngine pool defaults to ~hw_threads per worker; cap it so we
     # don't blow ulimit -u with many workers. See ray-project/ray#54988.
     os.environ["RAY_worker_num_grpc_internal_threads"] = "1"
-    # this is required for numba to use the tbb threading layer
-    if threading_layer == "tbb" and _load_tbb(log) is None:
-        if log:
-            log.warning("Could not initialse TBB threading layer for numba.")
-        else:
-            logging.warning("Could not initialse TBB threading layer for numba.")
 
     # these get passed to child processes
     env_vars = {
@@ -346,12 +357,4 @@ def setup_ray_worker():
         pass
     else:
         set_console_logging_level(logging.WARNING)
-    # TBB is optional: it comes with the full extra on x86_64 only (and cannot
-    # be installed at all elsewhere). Warn rather than raise: numba falls back to
-    # its OpenMP layer on its own, and a worker that threads through libgomp is
-    # far better than a worker that refuses to start.
-    if _default_threading_layer() == "tbb" and _load_tbb() is None:
-        logger.warning(
-            "Could not initialise the TBB threading layer for numba in this worker process; "
-            "numba will fall back to its default layer. Install pfb-imaging[full] to restore TBB."
-        )
+    _configure_threading_layer(logger)

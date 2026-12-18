@@ -1,6 +1,7 @@
 """Exceptions reach the log file, not just the terminal (#348)."""
 
 import logging
+import os
 import sys
 
 import pytest
@@ -134,6 +135,8 @@ def test_ray_worker_hook_reports_a_missing_tbb(monkeypatch):
 
     monkeypatch.setattr(pfb_imaging, "_default_threading_layer", lambda: "tbb")
     monkeypatch.setattr(pfb_imaging, "_load_tbb", lambda *a, **kw: None)
+    monkeypatch.delenv("PFB_NUMBA_THREADING_LAYER", raising=False)
+    monkeypatch.setenv("NUMBA_THREADING_LAYER", "default")
     before = mb_utils.CONSOLE.level
     try:
         with pfb_logging.rich_console.capture() as out:
@@ -141,6 +144,7 @@ def test_ray_worker_hook_reports_a_missing_tbb(monkeypatch):
     finally:
         mb_utils.set_console_logging_level(before)
     assert "Could not initialise the TBB threading layer" in " ".join(out.get().split())
+    assert os.environ["NUMBA_THREADING_LAYER"] == "threadsafe"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="macOS caps the soft limit at OPEN_MAX")

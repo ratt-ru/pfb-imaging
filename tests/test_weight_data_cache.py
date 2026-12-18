@@ -18,8 +18,7 @@ import os
 os.environ["NUMBA_CACHE_DIR"] = {cache_dir!r}
 os.environ["NUMBA_DEBUG_CACHE"] = "1"
 import numpy as np
-import pfb_imaging  # noqa: F401  (forces NUMBA_THREADING_LAYER=tbb)
-os.environ["NUMBA_THREADING_LAYER"] = "workqueue"
+os.environ["PFB_NUMBA_THREADING_LAYER"] = "workqueue"
 from pfb_imaging.utils.weighting import weight_data
 
 ntime, nbl, nchan, ncorr = 2, 3, 4, 2

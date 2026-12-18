@@ -129,9 +129,9 @@ Until then, `[casacore]` — measures rephasing and the target options above —
 on aarch64 with the distro casacore. `[full]`, which is the whole main pipeline,
 is unaffected.
 
-Numba's threading layer follows the architecture: TBB on x86_64, OpenMP
-elsewhere (Intel ships no aarch64 TBB). Override with
-`PFB_NUMBA_THREADING_LAYER`.
+On x86_64, pfb-imaging makes the TBB wheel available to Numba. Without
+the wheel, Numba selects an available backend, typically OpenMP on Linux.
+Set `PFB_NUMBA_THREADING_LAYER` before import to request a specific backend.
 
 See the [Development](#development) section for instructions on how to set the package up in development mode and make contributions.
 
@@ -198,9 +198,22 @@ corresponding module under `pfb_imaging.core`. For example, import
 `deconv` from `pfb_imaging.core.deconv` to fit a model. The Python functions
 run in the current environment. Use the CLI for container fallback.
 
+Import `pfb_imaging` before importing Numba so it can configure the threading
+layer. For direct operator calls, you can also set BLAS and OpenMP thread
+limits before importing NumPy or other numerical libraries. This example
+sets two threads per process on a host with eight physical cores.
+
+```python
+from pfb_imaging import set_envs
+
+set_envs(nthreads=2, ncpu=8)
+```
+
 For lower-level transforms, `pfb_imaging.operators.psi.WaveletDictionary`
 takes the number of columns before the number of rows. The arrays follow NumPy
-axis order, so an image cube has shape `(nband, ny, nx)`.
+axis order, so an image cube has shape `(nband, ny, nx)`. Multi-band transforms
+run bands concurrently and require a thread-safe Numba backend such as TBB
+or OpenMP. Numba's `workqueue` backend cannot run concurrent kernels.
 
 ## Execution backends
 
