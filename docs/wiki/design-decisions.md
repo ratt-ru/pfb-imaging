@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T13:31:36Z
-last_verified_commit: 1fe04fb
+timestamp: 2026-12-18T16:17:11Z
+last_verified_commit: f6db04f
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -752,10 +752,19 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Deconvolution (#439).** The driver reads each band into f8 cubes. Workers promote
   `WEIGHT`, `BEAM` and the magnitude of `PSFHAT` to f8 on load. They also read `DIRTY`
   and `BDIRTY` into f8 for each exact residual and `VIS` into complex128 on demand for
-  diagnostics. This keeps both ducc calls consistent with the f8 model. The driver warns
-  once on a single-precision tree because the promoted partition arrays take twice as
-  much worker memory. It casts each band product back to the stored `DIRTY` dtype on
+  diagnostics. The driver casts each band product back to the stored `DIRTY` dtype on
   write, including the best model and mopped products.
+- **Why promote the worker inputs?** Casting the model to f4 at the gridder would save
+  memory, as it does for the imager's one-off transfer. Deconvolution predicts from an
+  evolving f8 model every major cycle. Keeping both ducc calls in f8 avoids rounding
+  that model to f4 each time and lets deconv use a tighter `--epsilon` than the single
+  precision kernels allow (e.g. `1e-7`, D48). This cannot recover precision lost when
+  the imager wrote the tree.
+- **Memory cost.** A worker holds four extra bytes per element of `WEIGHT`, `BEAM`
+  and `|PSFHAT|` across its partitions. The weight cost alone is
+  `4 × ncorr × nrow × nchan` bytes per partition. This is why the driver warns once
+  on single-precision input. Diagnostic `VIS` promotion is temporary, one partition
+  at a time.
 - **Source:** `src/pfb_imaging/operators/gridder.py` (`grid_partition`);
   `src/pfb_imaging/core/imager.py` (`_grid_image` accumulators, MFS PSF reduction);
   `src/pfb_imaging/hci/stokes2im.py` (`image_item`'s `real_type`, the pattern this
