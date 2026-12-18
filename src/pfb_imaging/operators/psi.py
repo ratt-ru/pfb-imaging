@@ -9,12 +9,17 @@ reconstructing a complete analysis yields ``nbasis`` times the input.
 Wavelet synthesis reconstructs pairs of samples. Both image dimensions
 must be even for any wavelet basis. An identity-only dictionary accepts
 odd dimensions.
+
+Use ``Psi`` and ``PsiNocopyt`` for local comparisons of dictionary layouts.
+Each band runs with its own Numba thread budget. The deconvolution driver
+uses ``PsiNocopytRay`` to share a pool with the Hessian.
 """
 
 from __future__ import annotations
 
 import concurrent.futures as cf
 from collections import OrderedDict
+from collections.abc import Sequence
 
 import numba
 import numpy as np
@@ -22,6 +27,7 @@ import pywt
 from numba import typed, types
 from numba.experimental import jitclass
 
+from pfb_imaging import set_numba_threads
 from pfb_imaging.operators import CoefficientGroups
 from pfb_imaging.wavelets import (
     coeff_size,
@@ -693,17 +699,52 @@ class PsiBandNocopyt(object):
 # ══════════════════════════════════════════════════════════════════════
 
 
-def _psi_dot_band(x, alphao, psib):
-    """Call psib.dot — releases GIL during execution."""
-    psib.dot(x, alphao)
+class _ThreadedPsi:
+    """Dispatch one transform per band with a thread-local Numba budget."""
+
+    def __init__(
+        self, nband: int, nx: int, ny: int, bases: Sequence[str], nlevel: int, nthreads: int, *, transposed: bool
+    ) -> None:
+        if nthreads < 1:
+            raise ValueError("nthreads must be positive")
+        self.nband = nband
+        self.nx = nx
+        self.ny = ny
+        self.nbasis = len(bases)
+        self.nthreads = nthreads
+        maker = psi_band_maker if transposed else psi_band_maker_nocopyt
+        self.psib = [maker(nx, ny, bases, nlevel) for _ in range(nband)]
+        # The cube interface always names its last two axes (nymax, nxmax).
+        band = self.psib[0]
+        self.nymax, self.nxmax = (band.nymax, band.nxmax) if transposed else (band.nxmax, band.nymax)
+        self._executor = None
+        if nband > 1:
+            self._executor = cf.ThreadPoolExecutor(
+                max_workers=nband, initializer=set_numba_threads, initargs=(nthreads,)
+            )
+
+    def _apply(self, source: np.ndarray, out: np.ndarray, *, adjoint: bool) -> None:
+        def transform(b: int) -> None:
+            band = self.psib[b]
+            method = band.hdot if adjoint else band.dot
+            method(source[b], out[b])
+
+        if self._executor is None:
+            # Single-band calls run on the caller's thread. Restore its mask even on failure.
+            previous = numba.get_num_threads()
+            try:
+                set_numba_threads(self.nthreads)
+                transform(0)
+            finally:
+                numba.set_num_threads(previous)
+            return
+
+        futures = [self._executor.submit(transform, b) for b in range(self.nband)]
+        for future in cf.as_completed(futures):
+            future.result()
 
 
-def _psi_hdot_band(alpha, xo, psib):
-    """Call psib.hdot — releases GIL during execution."""
-    psib.hdot(alpha, xo)
-
-
-class Psi(object):
+class Psi(_ThreadedPsi):
     """Threaded wavelet dictionary with transposed coefficient axes.
 
     Args:
@@ -712,32 +753,12 @@ class Psi(object):
         ny: Second dimension of each image plane, even for wavelet bases.
         bases: Ordered basis names, optionally including ``self`` for the identity.
         nlevel: Number of wavelet levels.
-        nthreads: Requested Numba thread count, capped by ``NUMBA_NUM_THREADS``.
+        nthreads: Positive Numba thread count per band, capped by ``NUMBA_NUM_THREADS``.
+            A single band runs on the calling thread and restores its thread count.
     """
 
-    def __init__(self, nband, nx, ny, bases, nlevel, nthreads):
-        self.psib = []
-        for b in range(nband):
-            self.psib.append(psi_band_maker(nx, ny, bases, nlevel))
-
-        self.nband = nband
-        self.nx = nx
-        self.ny = ny
-        self.nbasis = len(bases)
-        self.nthreads = nthreads
-        self.nxmax = self.psib[0].nxmax
-        self.nymax = self.psib[0].nymax
-
-        # set numba thread count from main thread (must not exceed
-        # NUMBA_NUM_THREADS which is the process-wide ceiling)
-        effective = min(nthreads, numba.config.NUMBA_NUM_THREADS)
-        numba.set_num_threads(effective)
-
-        # thread pool only useful when nband > 1
-        if nband > 1:
-            self._executor = cf.ThreadPoolExecutor(max_workers=nband)
-        else:
-            self._executor = None
+    def __init__(self, nband: int, nx: int, ny: int, bases: Sequence[str], nlevel: int, nthreads: int) -> None:
+        super().__init__(nband, nx, ny, bases, nlevel, nthreads, transposed=True)
 
     def coefficient_groups(self) -> CoefficientGroups:
         """Locate coefficient groups for rms estimation, excluding padding.
@@ -755,18 +776,7 @@ class Psi(object):
             x: Input image cube of shape ``(nband, nx, ny)``.
             alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
         """
-        if self._executor is None:
-            # nband=1: call directly, no pool overhead
-            self.psib[0].dot(x[0], alphao[0])
-            return
-
-        futures = []
-        for b in range(self.nband):
-            f = self._executor.submit(_psi_dot_band, x[b], alphao[b], self.psib[b])
-            futures.append(f)
-
-        for f in cf.as_completed(futures):
-            f.result()
+        self._apply(x, alphao, adjoint=False)
 
     def hdot(self, alpha, xo):
         """Sum the basis reconstructions separately for each band.
@@ -775,20 +785,10 @@ class Psi(object):
             alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
             xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
         """
-        if self._executor is None:
-            self.psib[0].hdot(alpha[0], xo[0])
-            return
-
-        futures = []
-        for b in range(self.nband):
-            f = self._executor.submit(_psi_hdot_band, alpha[b], xo[b], self.psib[b])
-            futures.append(f)
-
-        for f in cf.as_completed(futures):
-            f.result()
+        self._apply(alpha, xo, adjoint=True)
 
 
-class PsiNocopyt(object):
+class PsiNocopyt(_ThreadedPsi):
     """Threaded wavelet dictionary preserving the image axis order.
 
     Args:
@@ -797,32 +797,12 @@ class PsiNocopyt(object):
         ny: Second dimension of each image plane, even for wavelet bases.
         bases: Ordered basis names, optionally including ``self`` for the identity.
         nlevel: Number of wavelet levels.
-        nthreads: Requested Numba thread count, capped by ``NUMBA_NUM_THREADS``.
+        nthreads: Positive Numba thread count per band, capped by ``NUMBA_NUM_THREADS``.
+            A single band runs on the calling thread and restores its thread count.
     """
 
-    def __init__(self, nband, nx, ny, bases, nlevel, nthreads):
-        self.psib = []
-        for b in range(nband):
-            self.psib.append(psi_band_maker_nocopyt(nx, ny, bases, nlevel))
-
-        self.nband = nband
-        self.nx = nx
-        self.ny = ny
-        self.nbasis = len(bases)
-        self.nthreads = nthreads
-        # the jitclass writes (nbasis, nxmax, nymax) in its own naming; a
-        # PsiOperator's (nymax, nxmax) are its coefficient buffer's axes
-        # (#376), so the names cross here
-        self.nymax = self.psib[0].nxmax
-        self.nxmax = self.psib[0].nymax
-
-        effective = min(nthreads, numba.config.NUMBA_NUM_THREADS)
-        numba.set_num_threads(effective)
-
-        if nband > 1:
-            self._executor = cf.ThreadPoolExecutor(max_workers=nband)
-        else:
-            self._executor = None
+    def __init__(self, nband: int, nx: int, ny: int, bases: Sequence[str], nlevel: int, nthreads: int) -> None:
+        super().__init__(nband, nx, ny, bases, nlevel, nthreads, transposed=False)
 
     def coefficient_groups(self) -> CoefficientGroups:
         """Locate coefficient groups for rms estimation, excluding padding.
@@ -840,17 +820,7 @@ class PsiNocopyt(object):
             x: Input image cube of shape ``(nband, nx, ny)``.
             alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
         """
-        if self._executor is None:
-            self.psib[0].dot(x[0], alphao[0])
-            return
-
-        futures = []
-        for b in range(self.nband):
-            f = self._executor.submit(_psi_dot_band, x[b], alphao[b], self.psib[b])
-            futures.append(f)
-
-        for f in cf.as_completed(futures):
-            f.result()
+        self._apply(x, alphao, adjoint=False)
 
     def hdot(self, alpha, xo):
         """Sum the basis reconstructions separately for each band.
@@ -859,17 +829,7 @@ class PsiNocopyt(object):
             alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
             xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
         """
-        if self._executor is None:
-            self.psib[0].hdot(alpha[0], xo[0])
-            return
-
-        futures = []
-        for b in range(self.nband):
-            f = self._executor.submit(_psi_hdot_band, alpha[b], xo[b], self.psib[b])
-            futures.append(f)
-
-        for f in cf.as_completed(futures):
-            f.result()
+        self._apply(alpha, xo, adjoint=True)
 
 
 # ══════════════════════════════════════════════════════════════════════

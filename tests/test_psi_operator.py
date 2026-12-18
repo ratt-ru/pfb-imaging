@@ -1,8 +1,11 @@
+from types import SimpleNamespace
+
+import numba
 import numpy as np
 import pytest
 from numpy.testing import assert_array_almost_equal
 
-from pfb_imaging.operators.psi import Psi, psi_band_maker_nocopyt
+from pfb_imaging.operators.psi import Psi, PsiNocopyt, psi_band_maker_nocopyt
 from pfb_imaging.prox.prox_21m import (
     dual_update,
     dual_update_numba,
@@ -26,6 +29,31 @@ def _analysis(rng, nx, ny, nband, nlevels):
     coeffs = rng.standard_normal((nband, psi.nbasis, psi.nymax, psi.nxmax))
     psi.dot(image, coeffs)
     return psi, image, coeffs
+
+
+@pmp("operator,nband", [(Psi, 1), (PsiNocopyt, 2)])
+def test_psi_threads_are_local_to_each_transform(operator: type[Psi] | type[PsiNocopyt], nband: int) -> None:
+    """Read the actual Numba mask where each band runs, without timing kernels."""
+
+    def record_mask(source: np.ndarray, out: np.ndarray) -> None:
+        out.fill(numba.get_num_threads())
+
+    original = numba.get_num_threads()
+    caller = min(2, numba.config.NUMBA_NUM_THREADS)
+    try:
+        numba.set_num_threads(caller)
+        psi = operator(nband, 4, 6, ("self",), 1, nthreads=1)
+        assert numba.get_num_threads() == caller
+        psi.psib = [SimpleNamespace(dot=record_mask, hdot=record_mask) for _ in range(nband)]
+        image = np.zeros((nband, 4, 6))
+        coeffs = np.zeros((nband, 1, psi.nymax, psi.nxmax))
+        psi.dot(image, coeffs)
+        np.testing.assert_array_equal(coeffs, 1)
+        psi.hdot(coeffs, image)
+        np.testing.assert_array_equal(image, 1)
+        assert numba.get_num_threads() == caller
+    finally:
+        numba.set_num_threads(original)
 
 
 @pmp("nx,ny,nband,nlevels", [*DICTIONARIES, (128, 64, 1, 2), (250, 78, 3, 1)])
