@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T08:26:19Z
-last_verified_commit: da057dd
+timestamp: 2026-12-18T13:29:08Z
+last_verified_commit: 35d1e74
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -1134,10 +1134,14 @@ update it (and this page's `last_verified_commit`) in the same session.
   `--rmsfactor`'s λ is derived from it — so the L1 threshold shifts too. `RESIDUAL`/`BRESIDUAL`
   keep storing the **pure data term** whatever the flag: a resumed run reads `BRESIDUAL` and
   applies the prior itself, so an eta-inclusive stored gradient would double-count on every
-  restart. The flag therefore changes what is *reported* (FITS, rms, λ), not what is stored.
+  restart. Each `residual_<k>.fits` shows the same pure data residual as the final MFS
+  export. With the flag, `gradient_<k>.fits` shows the prior-corrected apparent
+  diagnostic `Σ_b (r_b − (K⁻¹m)_b)` that sets λ, the divergence check and best-model
+  selection. The solver uses the beam-attenuated term in place of `r_b` (D23).
+  The log gives the peak and rms of both images. The mop comparison uses the data peak.
   Combined with D30 this is the knob that makes the frequency prior actual regularisation
   rather than preconditioning — the two are different experiments.
-- **Source:** issue #310; `src/pfb_imaging/core/deconv.py` (`_grad_with_prior`);
+- **Source:** issues #310 and #435; `src/pfb_imaging/core/deconv.py` (`_grad_with_prior`);
   `src/pfb_imaging/operators/hessian.py` (`prior_dot`, `_prior_s`);
   `tests/test_hess_tree_ray.py::test_prior_dot_is_exactly_the_non_data_part_of_m`,
   `tests/test_deconv.py::test_eta_in_grad_changes_the_update_once_the_model_is_nonzero`,

@@ -236,7 +236,8 @@ def deconv(
             help="Include the eta term in the gradient, not only in the preconditioner. "
             "By default the prior shapes each update without entering the objective. "
             "It therefore cannot move the fixed point. "
-            "With this set the reported residual is the gradient of the regularised objective.",
+            "This also writes the prior-corrected apparent residual to gradient_<k>.fits each iteration. "
+            "The residual_<k>.fits file always contains the data residual.",
             rich_help_panel="PFB",
         ),
     ] = False,
