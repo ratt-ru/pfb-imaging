@@ -190,6 +190,18 @@ The legacy MSv2 pipeline (`init`, `grid`, `kclean`, `sara`, `fluxtractor`) was r
 in 0.1.0 in favour of `imager`+`deconv`. The `model2comps` converter moved to
 [pfb-model-spec](https://github.com/landmanbester/pfb-model-spec) (`pfbspec model2comps`).
 
+## Python API
+
+With the full install, each command has a Python entry point in the
+corresponding module under `pfb_imaging.core`. For example, import
+`imager` from `pfb_imaging.core.imager` to build the image DataTree, then
+`deconv` from `pfb_imaging.core.deconv` to fit a model. The Python functions
+run in the current environment. Use the CLI for container fallback.
+
+For lower-level transforms, `pfb_imaging.operators.psi.WaveletDictionary`
+takes the number of columns before the number of rows. The arrays follow NumPy
+axis order, so an image cube has shape `(nband, ny, nx)`.
+
 ## Execution backends
 
 Every command supports a `--backend` option that controls how the command is executed.
@@ -311,7 +323,8 @@ pfb-imaging/
 │   ├── core/         # Core implementations (lazy-loaded)
 │   ├── cabs/         # Generated Stimela cab definitions (YAML)
 │   ├── deconv/       # Deconvolution algorithms
-│   ├── operators/    # Mathematical operators (gridding, PSF, Psi)
+│   ├── hci/          # High-cadence imaging and cube writers
+│   ├── operators/    # Gridding, PSF, wavelet dictionaries and band workers
 │   ├── opt/          # Optimization algorithms (PCG, FISTA, primal-dual)
 │   ├── prox/         # Proximal operators
 │   ├── utils/        # Utility functions

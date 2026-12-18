@@ -261,6 +261,13 @@ dev = [
     "ipykernel>=7.2.0 ; python_version >= '3.11'",
     "ipywidgets>=8.1.8",
 ]
+# Sphinx imports the scientific stack. Match the full install’s Python floor.
+docs = [
+    "furo>=2025.7 ; python_version >= '3.11'",
+    "myst-parser>=4.0 ; python_version >= '3.11'",
+    "sphinx>=8.1 ; python_version >= '3.11'",
+    "sphinx-llms-txt>=0.7 ; python_version >= '3.11'",
+]
 # What the test suite needs on top of an extra: `uv sync --all-extras --group test`.
 test = [
     "pytest>=9.0.3",
