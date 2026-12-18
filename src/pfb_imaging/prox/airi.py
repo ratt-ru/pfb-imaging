@@ -1,232 +1,274 @@
-"""
-AIRI proximity operator
+"""AIRI: a shelf of learned denoisers as the image-domain regulariser.
+
+AIRI (Terris et al. 2023) replaces the proximal operator of a forward-backward
+iteration with a denoiser trained on radio images. Here the denoiser is the prox
+of the forward-backward solve of the PFB backward step, so the denoised iterate
+still sees the Hessian metric. The shelf is a CSV of ``sigma,/path/to/net.onnx``
+rows. Each network was trained on images with peak at most one, corrupted by
+white Gaussian noise of standard deviation ``sigma``.
+
+Ported from ``ProxOpAIRI`` (#174, Tariq Blecher), which followed
+github.com/basp-group/Small-scale-RI-imaging.
 """
 
 import csv
-import os
+from pathlib import Path
 
-import torch
-from onnx2torch import convert
+import numpy as np
+import onnxruntime as ort
 
-# TODO: Add faceting functionality
+from pfb_imaging.operators import PsiOperator, require_protocol
+from pfb_imaging.prox.l21 import mad_rms
+from pfb_imaging.utils import logging as pfb_logging
+
+log = pfb_logging.get_logger("AIRI")
 
 
-class ProxOpAIRI:
+def read_shelf(path: str | Path) -> list[tuple[float, Path]]:
+    """Read a denoiser shelf.
+
+    Relative network paths resolve against the directory holding the CSV.
+    Rows with fewer than two fields are skipped.
+
+    Args:
+        path: CSV file with one ``sigma,network`` row per denoiser.
+
+    Returns:
+        ``(sigma, network)`` pairs sorted by increasing ``sigma``.
+
+    Raises:
+        FileNotFoundError: The CSV or one of its networks does not exist.
+        ValueError: The shelf is empty, a sigma is not positive or two rows share a sigma.
     """
-    AIRI proximity operator.
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"AIRI shelf not found: {path}")
+    shelf = {}
+    with path.open(newline="", encoding="utf-8") as f:
+        for row in csv.reader(f):
+            if len(row) < 2:
+                continue
+            sigma = float(row[0])
+            net = Path(row[1].strip())
+            net = net if net.is_absolute() else path.parent / net
+            if sigma <= 0:
+                raise ValueError(f"AIRI shelf {path}: sigma must be positive, got {sigma}")
+            if sigma in shelf:
+                raise ValueError(f"AIRI shelf {path}: sigma {sigma} appears twice")
+            if not net.is_file():
+                raise FileNotFoundError(f"AIRI denoiser not found: {net}")
+            shelf[sigma] = net
+    if not shelf:
+        raise ValueError(f"AIRI shelf is empty: {path}")
+    return sorted(shelf.items())
 
-    This class implements the AIRI proximity operator which uses AIRI denoisers for regularization.
-    It uses a shelf of pre-trained AIRI denoisers and selects the appropriate one based on
-    the estimated maximum intensity of target image and the heuristic noise level.
 
-    Based on code from github.com/basp-group/Small-scale-RI-imaging
+def select_denoiser(shelf_sigmas: list[float], sigma: float, peak: float) -> float:
+    """Pick the shelf entry for an image's inverse dynamic range.
+
+    The image is divided by ``sigma / sigma_s`` before denoising, so its noise
+    matches the training noise ``sigma_s``. The largest ``sigma_s`` not above
+    ``sigma / peak`` keeps the scaled peak at or below one, as in training. A
+    dynamic range beyond the shelf gets its smallest ``sigma_s``.
+
+    Args:
+        shelf_sigmas: Training noise levels, sorted increasing.
+        sigma: Noise standard deviation of the image.
+        peak: Estimated peak of the image.
+
+    Returns:
+        The selected training noise level.
+    """
+    if peak <= 0:
+        return shelf_sigmas[-1]
+    fits = [s for s in shelf_sigmas if s <= sigma / peak]
+    return fits[-1] if fits else shelf_sigmas[0]
+
+
+class AIRI:
+    """A denoiser shelf satisfying the ``Regulariser`` Protocol.
+
+    The denoiser stands in for ``prox_{lam g}``, so ``prox`` ignores ``lam``.
+    Its strength comes from the noise level that ``calibrate`` sets before each
+    backward solve, and stays fixed during that solve.
+
+    Args:
+        psi: An ``IdentityPsi`` over the image cube. Each band is denoised on its own.
+        shelf: Path to the shelf CSV, see :func:`read_shelf`.
+        rmsfactor: Multiplies the noise level handed to the denoiser.
+        gamma: The PFB step ``gamma`` in ``xtilde = model + gamma * update``.
+        device: ``cpu`` or ``cuda``. CUDA needs the ``onnxruntime-gpu`` build
+            and falls back to the CPU with a warning when it is missing.
+        tile_size: Denoise in tiles with this many kept pixels a side.
+            None denoises the whole image at once.
+        tile_margin: Pixels of overlap on each side of a tile, discarded after denoising.
+        nthreads: Threads for CPU inference.
+
+    Raises:
+        TypeError: ``psi`` does not satisfy ``PsiOperator``.
+        ValueError: ``psi`` has more than one basis, or the tiling is invalid.
     """
 
     def __init__(
         self,
-        shelf_path: str,
-        device: torch.device = torch.device("cpu"),
-        dtype: torch.dtype = torch.float,
-        verbose: bool = True,
-    ) -> None:
-        """
-        Initializes the AIRI proximity operator with the given parameters.
+        psi,
+        shelf: str | Path,
+        rmsfactor: float = 1.0,
+        gamma: float = 1.0,
+        device: str = "cpu",
+        tile_size: int | None = None,
+        tile_margin: int = 16,
+        nthreads: int = 1,
+    ):
+        require_protocol(psi, PsiOperator, "psi")
+        if psi.nbasis != 1:
+            raise ValueError(f"AIRI denoises images, so psi must have one basis, got {psi.nbasis}")
+        if tile_size is not None and tile_size < 1:
+            raise ValueError(f"tile_size must be positive, got {tile_size}")
+        if tile_margin < 0:
+            raise ValueError(f"tile_margin must be non-negative, got {tile_margin}")
+        self.psi = psi
+        self.nu = 1.0
+        self.rmsfactor = rmsfactor
+        self.gamma = gamma
+        self.tile_size = tile_size
+        self.tile_margin = tile_margin
+        self._shelf = dict(read_shelf(shelf))
+        self._sigmas = list(self._shelf)
+        log.info(f"Loaded {len(self._sigmas)} AIRI denoisers from {shelf}, sigma = {self._sigmas}")
+
+        self._providers = ["CPUExecutionProvider"]
+        if device == "cuda":
+            if "CUDAExecutionProvider" in ort.get_available_providers():
+                self._providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            else:
+                log.warning("CUDA requested but this onnxruntime has no CUDA provider; denoising on the CPU")
+        elif device != "cpu":
+            raise ValueError(f"Unknown AIRI device '{device}'")
+        self._session_options = ort.SessionOptions()
+        self._session_options.intra_op_num_threads = nthreads
+        self._sessions = {}
+        # per band: the selected training sigma and the scale applied around the network
+        self.shelf_sigma = None
+        self.scale = None
+
+    def _session(self, shelf_sigma: float) -> ort.InferenceSession:
+        """Load a denoiser once and cache it."""
+        if shelf_sigma not in self._sessions:
+            self._sessions[shelf_sigma] = ort.InferenceSession(
+                str(self._shelf[shelf_sigma]), sess_options=self._session_options, providers=self._providers
+            )
+        return self._sessions[shelf_sigma]
+
+    def calibrate(self, xtilde: np.ndarray, update: np.ndarray, step: float) -> None:
+        """Set each band's noise level and denoiser for the next backward solve.
+
+        The noise in ``xtilde = model + gamma * update`` is that of
+        ``gamma * update``: the model holds little noise, and the update tends to
+        the residual in Jy/pixel. So band ``b`` gets
+
+        ``sigma_b = rmsfactor * gamma * mad_rms(update_b) * sqrt(step)``
+
+        where ``step`` is the forward-backward step times the gradient's
+        Lipschitz constant ``hessnorm / gamma``. If the Hessian were
+        ``hessnorm * I`` and ``step`` one, a single forward-backward iteration
+        would land on ``xtilde`` and the solve would be one denoise of
+        ``xtilde``. That fixes the noise level. A denoiser at ``sigma``
+        approximates the prox of ``sigma**2`` times its implicit prior, so
+        ``sigma`` scales with ``sqrt(step)`` to keep the fixed point of the
+        solve when the step changes.
 
         Args:
-            shelf_path (str): Path to the CSV file containing the denoiser shelf.
-                The CSV should have format: sigma,/path/to/network.onnx
-            device (torch.device, optional): The device on which the computations are
-                performed. Defaults to torch.device("cpu").
-            dtype (torch.dtype, optional): The data type of the input. Defaults to torch.float.
-            verbose (bool, optional): If True, print progress messages. Defaults to True.
+            xtilde: The backward step's target ``model + gamma * update``, band, Y, X.
+            update: The forward step's update, same shape.
+            step: Forward-backward step in units of ``gamma / hessnorm``.
         """
-        self._dtype = dtype
-        self._device = device
-        self._net_scaling = 1.0
-        self._shelf = {}
-        self._network = None
-        self._verbose = verbose
+        nband = xtilde.shape[0]
+        self.shelf_sigma = np.zeros(nband)
+        self.scale = np.zeros(nband)
+        for b in range(nband):
+            u = update[b]
+            u = u[u != 0]
+            rms = mad_rms(u) if u.size else 0.0
+            if not (np.isfinite(rms) and rms > 0):
+                rms = float(np.std(u)) if u.size else 0.0
+            sigma = self.rmsfactor * self.gamma * rms * np.sqrt(step)
+            peak = float(np.abs(xtilde[b]).max())
+            if not (np.isfinite(sigma) and sigma > 0):
+                # an empty or constant update: nothing to denoise
+                self.shelf_sigma[b] = np.nan
+                self.scale[b] = 0.0
+                log.info(f"AIRI band {b}: no noise in the update, the denoiser is skipped")
+                continue
+            self.shelf_sigma[b] = select_denoiser(self._sigmas, sigma, peak)
+            self.scale[b] = sigma / self.shelf_sigma[b]
+            log.info(
+                f"AIRI band {b}: sigma = {sigma:.3e}, peak = {peak:.3e}, "
+                f"denoiser sigma = {self.shelf_sigma[b]:.3e}, scale = {self.scale[b]:.3e}"
+            )
 
-        # Load denoiser shelf from CSV
-        if not os.path.isfile(shelf_path):
-            raise FileNotFoundError(f"Shelf file not found: {shelf_path}")
-
-        with open(shelf_path, newline="", encoding="utf-8") as shelf_file:
-            shelf_reader = csv.reader(shelf_file, delimiter=",")
-            for row in shelf_reader:
-                if len(row) < 2:
-                    continue  # Skip empty or malformed rows
-                sigma = float(row[0])
-                network_path = row[1].strip()
-                self._shelf[sigma] = network_path
-                if not os.path.isfile(network_path):
-                    raise FileNotFoundError(f"Denoiser file not found: {network_path}")
-
-        if not self._shelf:
-            raise RuntimeError(f"Shelf is empty: {shelf_path}")
-
-        # Sort shelf by sigma values for efficient lookup
-        self._shelf = dict(sorted(self._shelf.items()))
-
-        if self._verbose:
-            print(f"Loaded {len(self._shelf)} denoisers from shelf: {shelf_path}")
-            print(f"Sigma values: {list(self._shelf.keys())}")
-
-    @torch.no_grad()
-    def __call__(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Apply the AIRI denoiser to the input tensor.
+    def denoise(self, image: np.ndarray, band: int) -> np.ndarray:
+        """Apply band ``band``'s denoiser to one image.
 
         Args:
-            x (torch.Tensor): The input tensor to denoise.
+            image: Real image in Y, X order.
+            band: Band whose calibration to use.
 
         Returns:
-            torch.Tensor: The denoised tensor.
+            The denoised image in float64.
 
         Raises:
-            RuntimeError: If update() has not been called to initialize the network.
+            RuntimeError: ``calibrate`` has not been called.
         """
-        if self._network is None:
-            raise RuntimeError("Network not initialized. Call update() before applying the prox operator.")
+        if self.scale is None:
+            raise RuntimeError("AIRI is not calibrated; call calibrate() before prox()")
+        scale = self.scale[band]
+        if scale == 0:
+            return image.astype(np.float64, copy=True)
+        session = self._session(self.shelf_sigma[band])
+        name = session.get_inputs()[0].name
+        x = (image / scale).astype(np.float32)
 
-        # Apply network with scaling: denoise(x/scale) * scale
-        result = self._network(x / self._net_scaling) * self._net_scaling
-        return result
+        def run(tile):
+            return session.run(None, {name: tile[None, None]})[0][0, 0]
 
-    def update(self, heuristic: float, peak_est: float) -> tuple[float, float]:
-        """
-        Update the denoiser selection and scaling factor based on the given
-        heuristic noise level and estimated peak intensity.
-
-        The method selects the denoiser whose noise level (sigma) is closest to
-        but not exceeding heuristic/peak_est, then sets the scaling factor to
-        normalize the image intensity to match the denoiser's training scale.
-
-        Args:
-            heuristic (float): The heuristic noise level.
-            peak_est (float): The estimated maximum intensity of the image.
-
-        Returns:
-            tuple[float, float]: (peak_min, peak_max) - the valid range of peak values
-                for the selected denoiser.
-        """
-        peak_min = 0.0
-        peak_max = 0.0
-
-        # Find largest sigma_s such that sigma_s <= heuristic / peak_est
-        sigma_s = max(
-            filter(lambda i: i <= heuristic / peak_est, self._shelf.keys()),
-            default=None,
-        )
-
-        if sigma_s:
-            # Found a denoiser within the dynamic range
-            peak_max = heuristic / sigma_s
-            # Find the next higher sigma to determine lower bound on peak
-            sigma_s1 = min(filter(lambda i: i > sigma_s, self._shelf.keys()), default=None)
-            if sigma_s1:
-                peak_min = heuristic / sigma_s1
+        if self.tile_size is None:
+            out = run(x)
         else:
-            # No denoiser found, use the lowest sigma (most aggressive denoising)
-            sigma_s = min(self._shelf.keys())
-            peak_min = heuristic / sigma_s
-            peak_max = float("inf")
+            out = _tiled(run, x, self.tile_size, self.tile_margin)
+        return out.astype(np.float64) * scale
 
-        # Load and initialize the selected network
-        self._network = convert(self._shelf[sigma_s]).to(self._device).eval()
-        self._net_scaling = heuristic / sigma_s
-
-        if self._verbose:
-            print(
-                f"\nSHELF *** Inverse of the estimated target dynamic range: {heuristic / peak_est:.6e}",
-                flush=True,
-            )
-            print(f"SHELF *** Using network: {self._shelf[sigma_s]}", flush=True)
-            print(
-                f"SHELF *** Peak value is expected in range: [{peak_min:.6e}, {peak_max:.6e}]",
-                flush=True,
-            )
-            print(
-                f"SHELF *** Scaling factor applied to the image: {self._net_scaling:.6e}",
-                flush=True,
-            )
-
-        return (peak_min, peak_max)
-
-    @torch.no_grad()
-    def call_tiled(
-        self,
-        x: torch.Tensor,
-        tile_size: int,
-        margin: int,
-    ) -> torch.Tensor:
-        """
-        Apply the AIRI denoiser to a large image using overlapping tiles.
-
-        Splits the input into overlapping tiles, processes each through the
-        denoiser, then recombines them. The margin provides overlap so that
-        edge artifacts are avoided when tiles are merged.
+    def prox(self, v, vout, lam, sigma=1.0):
+        """Denoise ``v / sigma`` band by band into ``vout``.
 
         Args:
-            x (torch.Tensor): Input tensor of shape (batch, channel, npix, npix).
-            tile_size (int): Size of the inner region of each tile (the part kept).
-            margin (int): Overlap on each side. Full tile size is (tile_size + 2*margin).
-
-        Returns:
-            torch.Tensor: Denoised tensor with same shape as input.
+            v: Coefficients of shape ``(nband, 1, ny, nx)``.
+            vout: Writable output of the same shape.
+            lam: Ignored. The denoiser's strength is set by ``calibrate``.
+            sigma: Positive divisor applied to ``v``.
         """
-        if self._network is None:
-            raise RuntimeError("Network not initialized. Call update() before applying the prox operator.")
+        for b in range(v.shape[0]):
+            vout[b, 0] = self.denoise(v[b, 0] / sigma, b)
 
-        npix = x.shape[-1]
-        full_tile_size = tile_size + 2 * margin
 
-        # Calculate number of tiles and padding needed
-        n_tiles = int((npix + tile_size - 1) // tile_size)
-        padded_size = n_tiles * tile_size + 2 * margin
-        pad_needed = padded_size - npix
+def _tiled(run, x: np.ndarray, tile_size: int, margin: int) -> np.ndarray:
+    """Apply ``run`` to overlapping tiles of ``x`` and keep each tile's interior.
 
-        # Pad input with zeros
-        x_padded = torch.nn.functional.pad(
-            x, (margin, pad_needed - margin, margin, pad_needed - margin), mode="constant", value=0
-        )
-
-        # Build output on regular grid, then crop
-        grid_size = n_tiles * tile_size
-        output_grid = torch.zeros((*x.shape[:-2], grid_size, grid_size), dtype=x.dtype, device=x.device)
-
-        # Process tiles
-        for i in range(n_tiles):
-            for j in range(n_tiles):
-                h_start = i * tile_size
-                w_start = j * tile_size
-                tile = x_padded[..., h_start : h_start + full_tile_size, w_start : w_start + full_tile_size]
-
-                # Apply denoiser with scaling
-                tile_denoised = self._network(tile / self._net_scaling) * self._net_scaling
-
-                # Trim margins and place in output grid
-                inner = tile_denoised[..., margin : margin + tile_size, margin : margin + tile_size]
-                output_grid[..., h_start : h_start + tile_size, w_start : w_start + tile_size] = inner
-
-        # Crop to original size
-        return output_grid[..., :npix, :npix]
-
-    def get_device(self) -> torch.device:
-        """
-        Return the device that the proximity operator is running on.
-
-        Returns:
-            torch.device: The device that the proximity operator is running on.
-        """
-        return self._device
-
-    def get_data_type(self) -> torch.dtype:
-        """
-        Return the data type of the data that the proximity operator will accept and return.
-
-        Returns:
-            torch.dtype: The data type of the data that the proximity operator will accept
-                and return.
-        """
-        return self._dtype
+    The image is zero-padded by ``margin`` and up to a whole number of tiles on
+    each axis. Each tile is ``tile_size + 2 * margin`` a side, and its margins
+    are dropped, so seams sit at least ``margin`` pixels from a tile edge.
+    """
+    ny, nx = x.shape
+    nty = -(-ny // tile_size)
+    ntx = -(-nx // tile_size)
+    padded = np.pad(x, ((margin, nty * tile_size - ny + margin), (margin, ntx * tile_size - nx + margin)))
+    out = np.empty((nty * tile_size, ntx * tile_size), dtype=x.dtype)
+    full = tile_size + 2 * margin
+    for i in range(nty):
+        for j in range(ntx):
+            y0, x0 = i * tile_size, j * tile_size
+            tile = run(np.ascontiguousarray(padded[y0 : y0 + full, x0 : x0 + full]))
+            out[y0 : y0 + tile_size, x0 : x0 + tile_size] = tile[
+                margin : margin + tile_size, margin : margin + tile_size
+            ]
+    return out[:ny, :nx]
