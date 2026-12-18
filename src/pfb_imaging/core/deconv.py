@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import time
+from collections.abc import Callable
 
 import numpy as np
 import psutil
@@ -68,8 +69,13 @@ def _cached_hess_norm(attrs, opts):
     return float(attrs["hess_norm"])
 
 
-def _grad_with_prior(residual, bresidual, model, hess):
-    """Add the preconditioner's prior term to the data gradient (issue #310).
+def _gradient_products(
+    residual: np.ndarray,
+    bresidual: np.ndarray,
+    model: np.ndarray,
+    prior_dot: Callable[[np.ndarray], np.ndarray] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Separate the solver rhs, data residual and optional corrected diagnostic (D34).
 
     Without ``--eta-in-grad`` the prior lives in ``M`` only, so it reshapes
     each update without entering the objective: the fixed point is the
@@ -91,15 +97,22 @@ def _grad_with_prior(residual, bresidual, model, hess):
         residual: ``(nband, ny, nx)`` apparent data gradient, wsum-normalised.
         bresidual: ``(nband, ny, nx)`` beam-attenuated data gradient.
         model: ``(nband, ny, nx)`` current model.
-        hess: The preconditioner, supplying ``prior_dot``.
+        prior_dot: The preconditioner's prior operator if --eta-in-grad is on.
 
     Returns:
-        ``(residual, bresidual)``, both new arrays. The inputs are untouched --
-        the raw versions of these are what get stored, and storing an
-        eta-inclusive gradient would double-count it on the next resume.
+        The beam-attenuated rhs cube, the summed apparent data residual and
+        the summed prior-corrected apparent gradient (or None). Inputs stay
+        unchanged so a resumed solve never subtracts the prior twice.
     """
-    kinv_m = hess.prior_dot(model)
-    return residual - kinv_m, bresidual - kinv_m
+    if prior_dot is None:
+        return bresidual, residual.sum(axis=0), None
+
+    kinv_m = prior_dot(model)
+    # Reduce the corrected cube before allocating the rhs (D58).
+    gradient_mfs = (residual - kinv_m).sum(axis=0)
+    rhs = bresidual - kinv_m
+    del kinv_m
+    return rhs, residual.sum(axis=0), gradient_mfs
 
 
 @pfb_logging.log_exceptions
@@ -460,7 +473,7 @@ def deconv(
                 f"{stats['lam_min']:.3e} to {stats['lam_max']:.3e}"
             )
 
-        def gradient(iteration: int, *, initial: bool = False) -> tuple[np.ndarray, float, float, float]:
+        def report_gradient(iteration: int, *, initial: bool = False) -> tuple[np.ndarray, float, float, float]:
             """Return the solver rhs, stopping statistics and pure data peak.
 
             With --eta-in-grad, the prior corrects both the beam-attenuated
@@ -472,18 +485,17 @@ def deconv(
             def statistics(image: np.ndarray) -> tuple[float, float]:
                 return np.std(image[model_mfs == 0] if outside else image), np.abs(image).max()
 
-            data_mfs = np.sum(residual, axis=0)
+            rhs, data_mfs, gradient_mfs = _gradient_products(
+                residual, bresidual, model, solver.hess.prior_dot if eta_in_grad else None
+            )
             if not initial:
                 save_fits(data_mfs, f"{fits_oname}_{suffix}_residual_{iteration}.fits", hdr_mfs, yx_order=True)
             data_rms, data_peak = statistics(data_mfs)
-            if not eta_in_grad:
-                return bresidual, data_rms, data_peak, data_peak
+            if gradient_mfs is None:
+                return rhs, data_rms, data_peak, data_peak
 
             log.info(f"Iter {iteration}: peak residual = {data_peak:.3e}, rms = {data_rms:.3e}")
             del data_mfs
-            corrected, rhs = _grad_with_prior(residual, bresidual, model, solver.hess)
-            gradient_mfs = np.sum(corrected, axis=0)
-            del corrected
             if not initial:
                 save_fits(gradient_mfs, f"{fits_oname}_{suffix}_gradient_{iteration}.fits", hdr_mfs, yx_order=True)
             rms, peak = statistics(gradient_mfs)
@@ -493,7 +505,7 @@ def deconv(
         if eta_in_grad:
             log.info("Including the eta term in the gradient (--eta-in-grad)")
         diagnostic = "eta-corrected apparent gradient" if eta_in_grad else "residual"
-        rhs, rms, rmax, data_peak = gradient(iter0, initial=True)
+        rhs, rms, rmax, data_peak = report_gradient(iter0, initial=True)
         residual = None
         # MODEL_BEST is written when a cycle improves on best_rms, so the best
         # model never needs to be held in memory. A resume carries best_rms over
@@ -624,7 +636,7 @@ def deconv(
             inplace.scale(residual, 1.0 / wsum)
             inplace.scale(bresidual, 1.0 / wsum)
             rmsp, rmaxp = rms, rmax
-            rhs, rms, rmax, data_peak = gradient(k + 1)
+            rhs, rms, rmax, data_peak = report_gradient(k + 1)
 
             if debug:
                 _chi2_snapshot(k + 1)
