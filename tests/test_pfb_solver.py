@@ -1,11 +1,16 @@
 """PFBSolver: composition of (hess, forward, backward, prox) behind DeconvSolver."""
 
+from itertools import product
+from typing import Any
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
 from pfb_imaging.deconv import DeconvSolver, presets
+from pfb_imaging.deconv.pfb import PFBSolver
 from pfb_imaging.deconv.presets import make_sara
+from pfb_imaging.operators import LinearOperator
 from pfb_imaging.operators.psi import IdentityPsi
 from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
@@ -37,12 +42,17 @@ class DiagOp:
         return self.dot(x)
 
 
-def _solver(b, hess=None, hessnorm=1.0, **kwargs):
-    from pfb_imaging.deconv.pfb import PFBSolver
-
+def _solver(
+    b: np.ndarray,
+    hess: LinearOperator | None = None,
+    hessnorm: float | None = 1.0,
+    gamma: float = 1.0,
+    acceleration: bool = True,
+    **kwargs: Any,
+) -> PFBSolver:
     nband, ny, nx = b.shape
     reg = L1(IdentityPsi(nband, nx, ny))
-    fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0)
+    fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0, gamma=gamma, acceleration=acceleration)
     return PFBSolver(
         hess if hess is not None else IdOp(),
         PCG(tol=1e-12, maxit=200, minit=1, verbosity=0),
@@ -50,7 +60,7 @@ def _solver(b, hess=None, hessnorm=1.0, **kwargs):
         reg,
         model=np.zeros_like(b),
         update=np.zeros_like(b),
-        gamma=1.0,
+        gamma=gamma,
         hessnorm=hessnorm,
         l1_reweight_from=-1,  # reweighting disabled
         **kwargs,
@@ -62,28 +72,32 @@ def test_satisfies_deconv_solver_protocol():
     assert isinstance(_solver(b), DeconvSolver)
 
 
-def test_one_major_cycle_diagonal_hess():
-    """With H = diag(d) and model0 = 0: update = b/d, xtilde = b/d, and
-    backward solves min_x sum_i d_i/2 (x_i - xtilde_i)^2 + lam|x_i|, whose
-    solution is the per-element soft threshold with threshold lam/d_i."""
+def test_one_major_cycle_diagonal_hess() -> None:
+    """ISTA and FISTA minimise the same PFB objective with the installed gradient.
+
+    For H = diag(d) the backward objective is the sum of
+    d_i/(2 gamma) (x_i - xtilde_i)^2 + lam |x_i|, with xtilde = gamma b/d
+    from a zero initial model.
+    """
     rng = np.random.default_rng(0)
     b = rng.standard_normal((1, 30, 4))
     d = rng.uniform(1.0, 2.0, size=b.shape)
     lam = 0.3
 
-    solver = _solver(b, hess=DiagOp(d), hessnorm=2.0)
-    solver.first(b)
-    update = solver.forward(b)
-    assert_allclose(update, b / d, rtol=1e-6, atol=1e-10)  # hess^{-1} b
+    for gamma, acceleration in product((0.45, 0.95, 1.0), (False, True)):
+        solver = _solver(b, hess=DiagOp(d), hessnorm=d.max(), gamma=gamma, acceleration=acceleration)
+        solver.first(b)
+        update = solver.forward(b)
+        assert_allclose(update, b / d, rtol=1e-6, atol=1e-10)
 
-    xtilde = b / d
-    model = solver.backward(lam)
-    expected = np.sign(xtilde) * np.maximum(np.abs(xtilde) - lam / d, 0.0)
-    assert_allclose(model, expected, atol=1e-4)
+        xtilde = gamma * b / d
+        model = solver.backward(lam)
+        expected = np.sign(xtilde) * np.maximum(np.abs(xtilde) - gamma * lam / d, 0.0)
+        assert_allclose(model, expected, atol=1e-9, err_msg=f"{gamma=}, {acceleration=}")
 
-    solver.last()  # reweighting disabled: must be a no-op
-    # nothing to trigger for a plain L1 regulariser: driver must stop at convergence
-    assert solver.reweight_active is True
+        solver.last()  # reweighting disabled: must be a no-op
+        # nothing to trigger for a plain L1 regulariser: driver must stop at convergence
+        assert solver.reweight_active is True
 
 
 def test_power_method_starting_vectors() -> None:
@@ -140,7 +154,6 @@ def test_reweight_on_converge_counter():
 
 def _l21_solver(l1_reweight_from, seed=1):
     """A reweightable PFBSolver (L21 over two bases) on a diagonal Hessian."""
-    from pfb_imaging.deconv.pfb import PFBSolver
     from pfb_imaging.prox.l21 import L21
     from tests.test_regularisers import SlicePsi
 
@@ -226,7 +239,6 @@ def test_a_half_reweighting_regulariser_never_blocks_convergence():
     Treating it as reweightable would leave every solve unweighted, so the run
     would ignore convergence until --niter, and with no warning.
     """
-    from pfb_imaging.deconv.pfb import PFBSolver
 
     class HalfL1(L1):
         def init_reweighting(self, update):
