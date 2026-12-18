@@ -355,6 +355,10 @@ def deconv(
 
     wsum = wsums.sum()
 
+    # Legacy trees do not say whether BEAM includes a primary beam. Keep
+    # their historical intrinsic label instead of guessing from 1/n (D54).
+    flux_scale = "intrinsic" if dt.attrs.get("has_primary_beam", True) else "apparent"
+
     # sampling bounds for the .mds (#327); absent on a .dt from an older imager,
     # in which case the .mds simply omits them (they are optional since spec 0.1)
     if all("freq_bounds" in a and "time_bounds" in a for a in band_attrs):
@@ -547,7 +551,7 @@ def deconv(
                     method=fit_mode,
                     freq_bounds=freq_bounds,
                     time_bounds=time_bounds,
-                    flux_scale="intrinsic",  # MODEL is intrinsic flux (D22/D23)
+                    flux_scale=flux_scale,
                     # what L2 reweighting against this model must undo (D72)
                     **fit_weighting(band_attrs[0]),
                 )

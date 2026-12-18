@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T13:26:00Z
-last_verified_commit: e394cf2
+timestamp: 2026-12-18T13:28:21Z
+last_verified_commit: d5a9bed
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -477,9 +477,9 @@ update it (and this page's `last_verified_commit`) in the same session.
      measured 4-25% worse, growing with fov.
   3. **Trap-immune:** ducc's `divide_by_n` silently no-ops when `do_wgridding=False`; the fold
      divides explicitly, so behaviour is independent of the wgridding flag.
-- **Consequences:** the deconvolved MODEL is in **intrinsic** flux (the legacy "reconstructs I/n,
-  multiply by n afterwards" correction is gone — `test_deconv_groundtruth` asserts intrinsic
-  recovery). DIRTY/RESIDUAL are unchanged. **Consumers must not treat the stored BEAM as the bare
+- **Consequences:** the deconvolved MODEL needs no further n correction. Its flux is
+  intrinsic when a primary beam was modelled and apparent otherwise (D54).
+  DIRTY/RESIDUAL are unchanged. **Consumers must not treat the stored BEAM as the bare
   primary beam** — a PB-corrected quicklook must use `B = BEAM·n`, or check `beam_includes_n`.
   `degrid` is the one path that calls ducc with `divide_by_n=True`: it never folds `1/n` into a
   beam, with or without `--beam-model` (D55). Known residual approximation errors in the
@@ -1708,7 +1708,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   bound)`, `weights (stokes, t, f)` and the attr `flux_scale`, read back with `model_sampling`.
   `deconv` writes them from the `.dt` (band `freq_bounds`/`time_bounds` attrs, `weights` as the
   per-band wsum fractions `wsums / wsum`,
-  `flux_scale="intrinsic"`) and omits the bounds for a `.dt` that predates them. Provenance (which
+  `flux_scale` from the primary beam flag, D54) and omits the bounds for a `.dt` that predates them. Provenance (which
   `.dt`, which run) stays out of the `.mds`. The imager writes no `.mds`.
 - **Rationale:** two writers would couple their naming and the fit would be refitted lossily
   from a model that was itself already a fit. One writer keeps the file a pure output of the
@@ -1784,22 +1784,24 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 ### D54 — `flux_scale` and the intrinsic-model warning
 
-- **Context:** `deconv` solves for the intrinsic sky (D22/D23), so its `.mds` is intrinsic, but
-  `degrid` applied no beam before #353 (D42).
-- **Decision:** `deconv` writes `flux_scale="intrinsic"`; `degrid` without `--beam-model` warns
-  (via `flux_scale_warning`) that the predicted visibilities are intrinsic, not apparent, and
-  points at `--beam-model`.
-  `imager --transfer-model-from` refuses an `"apparent"` model before Ray starts, and accepts
-  `"intrinsic"` and a legacy `None`.
-- **Rationale:** without a beam, a warning is honest; refusing would block legitimate use
-  (a field small against the beam). The transfer is different: pass 2 applies `BEAM` to the rendered model,
-  so an apparent model would be attenuated twice, which is wrong rather than merely unbeamed.
-- **Consequences:** #353 added beam application to `degrid` (D55). The warning stays, but is
-  logged only when `degrid` runs without `--beam-model`; with a beam, an apparent model is
-  refused and a model with no `flux_scale` warns that it is assumed intrinsic.
-- **Source:** `src/pfb_imaging/utils/degrid.py::flux_scale_warning`, `src/pfb_imaging/core/degrid.py`,
-  `src/pfb_imaging/core/imager.py` (the pre-Ray transfer checks),
-  `tests/test_imager_transfer.py::test_transfer_refuses_an_apparent_model_before_ray`.
+- **Context:** `BEAM` always includes the geometric `1/n` (D22). Without a primary beam
+  model the solver fits the apparent sky. Labelling every fit intrinsic caused a spurious
+  warning when predicting from such a fit without a beam (#420).
+- **Decision:** `imager` records `has_primary_beam` on the tree root from `--beam-model`.
+  The separate `--beam` flag only controls FITS output. `deconv` labels both component
+  models intrinsic when the flag on the root is true, apparent when false. Older trees
+  lack that provenance, so they keep the historical intrinsic label.
+- **Rationale:** a primary beam applied to an apparent model would attenuate it twice.
+  Without a primary beam, both pass 2 and `degrid` can use an apparent model directly.
+  Transfer still requires matching tangent points (D52).
+- **Consequences:** `degrid` without `--beam-model` warns only on intrinsic models. With
+  `--beam-model`, `degrid` and `imager --transfer-model-from` refuse apparent models.
+  Both still accept models lacking `flux_scale`, with a warning in `degrid` when applying
+  a beam.
+- **Source:** #420, `src/pfb_imaging/utils/degrid.py::flux_scale_warning`,
+  `src/pfb_imaging/core/{imager,deconv,degrid}.py`,
+  `tests/test_deconv.py::test_deconv_groundtruth`,
+  `tests/test_imager_transfer.py::test_transfer_checks_an_apparent_model_before_ray`.
 
 ### D55 — degrid applies the bare primary beam, and ducc always divides by `n`
 

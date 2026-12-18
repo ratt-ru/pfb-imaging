@@ -199,6 +199,7 @@ def imager(
             help="Component model (.mds) to start from, for example from an earlier deconv run. "
             "It is rendered onto this run's grid and the exact residual is computed in pass 2. "
             "The grid must share the model's tangent point. "
+            "With --beam-model the model must be in intrinsic flux. "
             "Any cell size works, since the model is remapped onto the grid conserving flux.",
             rich_help_panel="Input",
         ),

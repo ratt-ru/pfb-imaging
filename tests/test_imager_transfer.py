@@ -175,20 +175,24 @@ def test_transfer_refuses_a_missing_path_before_ray(ms_name, tmp_path, monkeypat
         )
 
 
-def test_transfer_refuses_an_apparent_model_before_ray(ms_name, tmp_path, monkeypatch):
-    """Pass 2 applies BEAM to the model, so an apparent one would be attenuated twice."""
+def test_transfer_checks_an_apparent_model_before_ray(ms_name, tmp_path, monkeypatch):
+    """An apparent model is valid with 1/n alone, but a primary beam would attenuate it twice."""
     _no_ray(monkeypatch)
     mds = _write_mds(tmp_path / "app.mds", radec=_ms_radec(ms_name), cell_rad=1e-5, flux_scale="apparent")
+    kwargs = dict(
+        ms=[Path(ms_name)],
+        output_filename=str(tmp_path / "out"),
+        product="I",
+        field_of_view=1.0,
+        transfer_model_from=mds,
+        overwrite=True,
+        keep_ray_alive=True,
+        log_directory=str(tmp_path / "logs"),
+    )
     with pytest.raises(ValueError, match="intrinsic-flux model"):
-        imager_core(
-            [Path(ms_name)],
-            str(tmp_path / "out"),
-            product="I",
-            transfer_model_from=mds,
-            overwrite=True,
-            keep_ray_alive=True,
-            log_directory=str(tmp_path / "logs"),
-        )
+        imager_core(**kwargs, beam_model="L", beam=False)
+    with pytest.raises(AssertionError, match="init_ray was called"):
+        imager_core(**kwargs, beam=True)
 
 
 @pytest.mark.parametrize("flux_scale", ["intrinsic", None])

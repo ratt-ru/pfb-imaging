@@ -39,6 +39,11 @@ def test_deconv_groundtruth(sky_truth, gt_deconv_dt):
     outname = gt_deconv_dt  # shared and read-only here: restore takes its own copy
 
     dt = xr.open_datatree(outname + "_I.dt", engine="zarr", chunks=None)
+    # This imager run stores the geometric 1/n but uses no primary beam.
+    assert dt.attrs["has_primary_beam"] is False
+    for suffix in ("main", "main_mopped"):
+        with xr.open_zarr(f"{outname}_I_{suffix}.mds", chunks=None) as mds:
+            assert mds.attrs["flux_scale"] == "apparent"
     nodes = sorted(n for n in dt.children if n.startswith("band"))
     for n in nodes:
         assert "MODEL" in dt[n].ds and "UPDATE" in dt[n].ds
@@ -920,6 +925,7 @@ def test_mds_carries_the_band_sampling_bounds(tmp_path):
     store = f"{with_bounds}_I.dt"
     _write_synthetic_dt(store, 32, 32, 64, 1, rng)
     root = zarr.open_group(store, mode="a")
+    root.attrs["has_primary_beam"] = True
     names = sorted(n for n in root.group_keys() if n.startswith("band"))
     for k, n in enumerate(names):
         root[n].attrs.update(freq_bounds=[1.0e9 + k * 1e8, 1.1e9 + k * 1e8], time_bounds=[10.0 + k, 20.0 + k])
