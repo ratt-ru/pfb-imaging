@@ -92,8 +92,8 @@ class PFBSolver:
         update: Initial forward estimate of the same shape. Use zeros
             for a cold start.
         gamma: PFB step size for ``xtilde = model + gamma * update``.
-        hessnorm: Spectral norm of ``hess``. If omitted, the solver multiplies
-            a power-method estimate by 1.05.
+        hessnorm: Spectral norm of ``hess``. If omitted, the solver starts the
+            power method from a fixed Gaussian vector and multiplies the estimate by 1.05.
         l1_reweight_from: Arm reweighting after this many major cycles
             (negative disables).
         maxreweight: Cap for ``ReweightOnConverge``.

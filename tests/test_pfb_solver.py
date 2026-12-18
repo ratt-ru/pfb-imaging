@@ -85,24 +85,19 @@ def test_one_major_cycle_diagonal_hess():
     assert solver.reweight_active is True
 
 
-def test_power_method_when_hessnorm_none():
+def test_power_method_when_hessnorm_none() -> None:
+    """Estimate the norm reproducibly without touching NumPy's global random stream."""
     b = np.zeros((1, 8, 8))
-    from pfb_imaging.deconv.pfb import PFBSolver
+    solver = _solver(b, hessnorm=None, pm_verbose=0)
+    # The identity has norm one, so only the safety factor remains.
+    assert solver.hess_norm == pytest.approx(1.05)
 
-    reg = L1(IdentityPsi(1, 8, 8))
-    solver = PFBSolver(
-        IdOp(),
-        PCG(verbosity=0),
-        ForwardBackward(verbosity=0),
-        reg,
-        model=b.copy(),
-        update=b.copy(),
-        hessnorm=None,
-        pm_verbose=0,
-        l1_reweight_from=-1,
-    )
-    # spectral norm of I is 1; the 1.05 safety factor is applied
-    assert solver.hess_norm == pytest.approx(1.05, rel=1e-2)
+    # One iteration on a nonconstant diagonal exposes the choice of starting vector.
+    hess = DiagOp(np.linspace(1.0, 2.0, b.size).reshape(b.shape))
+    state = np.random.get_state()
+    first, second = [_solver(b, hess=hess, hessnorm=None, pm_maxit=1, pm_verbose=0).hess_norm for _ in range(2)]
+    assert first == pytest.approx(second, rel=1e-13)
+    np.testing.assert_equal(np.random.get_state(), state)
 
 
 def test_reweight_on_converge_counter():
