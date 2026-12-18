@@ -11,7 +11,6 @@ from pfb_imaging.operators.psi import IdentityPsi, Psi, PsiNocopyt
 from pfb_imaging.prox import l21 as l21_mod
 from pfb_imaging.prox.l1 import L1
 from pfb_imaging.prox.l21 import L21, mad_rms
-from pfb_imaging.prox.prox_21m import dual_update_numba_fast, prox_21m_numba
 
 
 def test_l1_is_soft_threshold():
@@ -65,26 +64,21 @@ def _l21_reg(nband=2, nx=8, ny=8, nbasis=2, npad=4, **kwargs):
     return L21(psi, bases=("self", "db1"), rmsfactor=1.0, alpha=2.0, **kwargs), psi
 
 
-def test_l21_prox_matches_kernel():
-    reg, psi = _l21_reg()
-    rng = np.random.default_rng(2)
-    v = rng.standard_normal((psi.nband, psi.nbasis, psi.nymax, psi.nxmax))
-    got = np.zeros_like(v)
-    want = np.zeros_like(v)
-    reg.prox(v, got, 0.7, sigma=1.5)
-    prox_21m_numba(v, want, 0.7, sigma=1.5, weight=reg.l1weight)
-    assert_allclose(got, want, rtol=1e-14)
+def test_l21_shrinks_by_absolute_band_sum() -> None:
+    """Absolute band sums cancel, exceed the threshold or equal it, respectively."""
+    reg = L21(IdentityPsi(2, 1, 3), bases=("self",))
+    reg.l1weight[...] = [2.0, 4.0, 2.0]
+    lam, sigma = 0.5, 2.0
+    # Signed sums [0, -4, 1] against thresholds [1, 2, 1].
+    trial = np.array([[1.0, -5.0, 2.0], [-1.0, 1.0, -1.0]])[:, None, None, :]
+    primal = np.empty_like(trial)
+    reg.prox(trial, primal, lam, sigma=sigma)
+    assert_allclose(primal[:, 0, 0], [[0, -1.25, 0], [0, 0.25, 0]])
 
-
-def test_l21_dual_update_matches_kernel():
-    reg, psi = _l21_reg()
-    rng = np.random.default_rng(3)
-    shape = (psi.nband, psi.nbasis, psi.nymax, psi.nxmax)
-    vp, v = rng.standard_normal(shape), rng.standard_normal(shape)
-    vp2, v2 = vp.copy(), v.copy()
-    reg.dual_update(vp, v, 0.4, sigma=2.0)
-    dual_update_numba_fast(vp2, v2, 0.4, sigma=2.0, weight=reg.l1weight)
-    assert_allclose(v, v2, rtol=1e-14)
+    dual = np.ones_like(trial)
+    previous = trial - sigma * dual
+    reg.dual_update(previous, dual, lam, sigma=sigma)
+    assert_allclose(dual[:, 0, 0], [[1, -2.5, 2], [-1, 0.5, -1]])
 
 
 def test_l21_reweighting_lifecycle():

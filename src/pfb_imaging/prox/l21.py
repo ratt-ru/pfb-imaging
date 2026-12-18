@@ -1,4 +1,4 @@
-"""Weighted l21 regulariser over a wavelet dictionary (the SARA prior)."""
+"""SARA regularisation using the magnitude of each coefficient's signed band sum."""
 
 from functools import partial
 
@@ -73,7 +73,10 @@ class L21:
     """Apply shared shrinkage across bands and manage coefficient reweighting.
 
     For each coefficient, the magnitude of its signed sum over bands
-    determines a common shrinkage factor. Opposite signs can cancel.
+    determines a common shrinkage factor. This differs from the Euclidean
+    norm in the conventional mixed L2,1 penalty. For example, bands
+    ``[1, -1]`` cancel, so the primal output is zero and the dual update
+    leaves that trial pair unchanged.
 
     Args:
         psi: Dictionary implementing the analysis and synthesis operations.

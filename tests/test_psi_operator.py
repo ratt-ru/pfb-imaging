@@ -3,7 +3,6 @@ import pytest
 from numpy.testing import assert_array_almost_equal
 
 from pfb_imaging.operators.psi import Psi, psi_band_maker_nocopyt
-from pfb_imaging.prox.prox_21 import prox_21
 from pfb_imaging.prox.prox_21m import (
     dual_update,
     dual_update_numba,
@@ -39,14 +38,16 @@ def test_psi(nx, ny, nband, nlevels):
     assert_array_almost_equal(psi.nbasis * image, recovered, decimal=12)
 
 
-@pmp("prox", [prox_21, prox_21m])
 @pmp("nx,ny,nband,nlevels", DICTIONARIES)
-def test_zero_step_preserves_reconstruction(prox, nx, ny, nband, nlevels):
+def test_zero_step_preserves_reconstruction(nx: int, ny: int, nband: int, nlevels: int) -> None:
+    """Without band cancellation, a zero threshold preserves every coefficient."""
     rng = np.random.default_rng(420)
     psi, image, coeffs = _analysis(rng, nx, ny, nband, nlevels)
     weights = rng.random(coeffs.shape[1:])
+    shrunk = np.empty_like(coeffs)
+    prox_21m_numba(coeffs, shrunk, 0.0, weight=weights)
     recovered = np.empty_like(image)
-    psi.hdot(prox(coeffs, 0.0, weights), recovered)
+    psi.hdot(shrunk, recovered)
     assert_array_almost_equal(psi.nbasis * image, recovered, decimal=12)
 
 
