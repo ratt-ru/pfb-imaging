@@ -103,53 +103,65 @@ def test_imager_precision_is_uniform(precision_trees, precision):
     assert (band.ds.WSUM.values > 0).all()
 
 
-@pytest.mark.parametrize("precision", list(PRECISIONS))
-def test_deconv_preserves_tree_precision(
-    precision_trees: dict, precision: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Deconv warns only on single-precision input and writes at the original precision (#439)."""
-    # Deconv writes in place. Copy one band to exercise the in-process worker.
-    src = xr.open_datatree(precision_trees[precision] + "_I.dt", engine="zarr", chunks=None)
-    name = sorted(n for n in src.children if n.startswith("band"))[0]
+def _deconvolve_band(source: str, tmp_path: Path, *, diagnostics: bool) -> xr.Dataset:
+    """Copy one band to exercise the in-process worker without changing the shared tree."""
     base = str(tmp_path / "deconv")
     store = base + "_I.dt"
-    xr.DataTree(children={name: src[name]}).to_zarr(store)
+    with xr.open_datatree(source + "_I.dt", engine="zarr", chunks=None) as src:
+        name = sorted(n for n in src.children if n.startswith("band"))[0]
+        xr.DataTree(children={name: src[name]}).to_zarr(store)
 
-    # Also exercise the on-demand VIS reads and mopped products on the upcast path.
-    single = precision == "single"
-    warnings = []
-    monkeypatch.setattr(deconv_mod.log, "warning", warnings.append)
     deconv_mod.deconv(
         base,
         niter=1,
+        epsilon=1e-7,  # Below the single-precision gridder floor, even on a single-precision tree (D27).
         nthreads=1,
         bases=["self"],
         nlevels=1,
         pd_maxit=10,
         cg_maxit=10,
         pm_maxit=10,
-        mop=single,
-        debug=single,
-        fits_per_partition=single,
+        mop=diagnostics,
+        debug=diagnostics,
+        fits_per_partition=diagnostics,
         fits_cubes=False,
         fits_mfs=False,
         verbosity=0,
     )
+    return xr.open_zarr(store, group=name, chunks=None)
+
+
+@pytest.mark.parametrize("precision", list(PRECISIONS))
+def test_deconv_preserves_tree_precision(
+    precision_trees: dict, precision: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deconv warns only on single-precision input and writes at the original precision (#439)."""
+    warnings = []
+    monkeypatch.setattr(deconv_mod.log, "warning", warnings.append)
+    with _deconvolve_band(precision_trees[precision], tmp_path, diagnostics=False) as band:
+        assert band.attrs["niters"] == 1
+        assert np.any(band.MODEL.values != 0)
+        for var in ("MODEL", "MODEL_BEST", "UPDATE", "RESIDUAL", "BRESIDUAL"):
+            assert band[var].dtype == PRECISIONS[precision][0]
+            assert np.isfinite(band[var].values).all()
 
     messages = [msg for msg in warnings if "single precision" in msg]
-    if single:
+    if precision == "single":
         assert len(messages) == 1 and "memory" in messages[0]
     else:
         assert not messages
-    band = xr.open_datatree(store, engine="zarr", chunks=None)[name].ds
-    assert band.attrs["niters"] == 1
-    assert np.any(band.MODEL.values != 0)
-    products = ["MODEL", "MODEL_BEST", "UPDATE", "RESIDUAL", "BRESIDUAL"]
-    if single:
-        products.extend(["MODEL_MOPPED", "RESIDUAL_MOPPED"])
-    for var in products:
-        assert band[var].dtype == PRECISIONS[precision][0]
-        assert np.isfinite(band[var].values).all()
+
+
+@pytest.mark.slow
+def test_deconv_single_precision_mop_and_diagnostics(precision_trees: dict, tmp_path: Path) -> None:
+    """Exercise the mop and the diagnostic paths that read complex64 VIS on demand."""
+    with _deconvolve_band(precision_trees["single"], tmp_path, diagnostics=True) as band:
+        for var in ("MODEL_MOPPED", "RESIDUAL_MOPPED"):
+            assert band[var].dtype == np.float32
+            assert np.isfinite(band[var].values).all()
+    fits_dir = tmp_path / "fits"
+    assert (fits_dir / "deconv_I_main_debug.json").is_file()
+    assert any((fits_dir / "deconv_I_main_partitions").glob("residual_*.fits"))
 
 
 def test_single_precision_matches_double(precision_trees):
