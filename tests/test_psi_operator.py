@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_almost_equal
 
-from pfb_imaging.operators.psi import PsiNocopyt, psi_band_maker_nocopyt
+from pfb_imaging.operators.psi import WaveletDictionary, make_band_dictionary
 from pfb_imaging.prox.prox_21m import (
     dual_update,
     dual_update_numba,
@@ -23,7 +23,7 @@ DICTIONARIES = [(64, 78, 1, 1), (90, 64, 6, 2)]
 
 
 def _analysis(rng, nx, ny, nband, nlevels):
-    psi = PsiNocopyt(nband, nx, ny, BASES, nlevels, nthreads=1)
+    psi = WaveletDictionary(nband, nx, ny, BASES, nlevels, nthreads=1)
     spectrum = (1.0 + 0.1 * np.arange(nband)) ** (-0.7)
     image = rng.standard_normal((ny, nx)) * spectrum[:, None, None]
     coeffs = rng.standard_normal((nband, psi.nbasis, psi.nymax, psi.nxmax))
@@ -42,16 +42,18 @@ def test_psi_threads_are_local_to_each_transform(nband: int) -> None:
     caller = min(2, numba.config.NUMBA_NUM_THREADS)
     try:
         numba.set_num_threads(caller)
-        psi = PsiNocopyt(nband, 6, 4, ("self",), 1, nthreads=1)
-        assert numba.get_num_threads() == caller
-        psi.psib = [SimpleNamespace(dot=record_mask, hdot=record_mask) for _ in range(nband)]
-        image = np.zeros((nband, 4, 6))
-        coeffs = np.zeros((nband, 1, psi.nymax, psi.nxmax))
-        psi.dot(image, coeffs)
-        np.testing.assert_array_equal(coeffs, 1)
-        psi.hdot(coeffs, image)
-        np.testing.assert_array_equal(image, 1)
-        assert numba.get_num_threads() == caller
+        with WaveletDictionary(nband, 6, 4, ("self",), 1, nthreads=1) as psi:
+            assert numba.get_num_threads() == caller
+            psi.psib = [SimpleNamespace(dot=record_mask, hdot=record_mask) for _ in range(nband)]
+            image = np.zeros((nband, 4, 6))
+            coeffs = np.zeros((nband, 1, psi.nymax, psi.nxmax))
+            psi.dot(image, coeffs)
+            np.testing.assert_array_equal(coeffs, 1)
+            psi.hdot(coeffs, image)
+            np.testing.assert_array_equal(image, 1)
+            assert numba.get_num_threads() == caller
+        with pytest.raises(RuntimeError, match="closed"):
+            psi.dot(image, coeffs)
     finally:
         numba.set_num_threads(original)
 
@@ -118,8 +120,8 @@ def test_hdot_inplace_matches_hdot_without_a_working_copy():
     """The consuming synthesis equals the copying one, and a scratch-free band refuses hdot."""
     nx, ny, bases, nlevel = 48, 40, ("self", "db1", "db2", "db3"), 2
     rng = np.random.default_rng(13)
-    full = psi_band_maker_nocopyt(nx, ny, bases, nlevel)
-    lean = psi_band_maker_nocopyt(nx, ny, bases, nlevel, synthesis_scratch=False)
+    full = make_band_dictionary(nx, ny, bases, nlevel)
+    lean = make_band_dictionary(nx, ny, bases, nlevel, synthesis_scratch=False)
     assert (full.nx, full.ny) == (nx, ny)
     alpha = np.zeros((full.nbasis, full.nymax, full.nxmax))
     full.dot(rng.standard_normal((ny, nx)), alpha)

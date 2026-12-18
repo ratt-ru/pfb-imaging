@@ -17,7 +17,7 @@ import pywt
 from _common import setup_threads
 
 from pfb_imaging.operators.band_worker import BandWorkerPool
-from pfb_imaging.operators.psi import PsiNocopyt, PsiNocopytRay
+from pfb_imaging.operators.psi import WaveletDictionary, WaveletDictionaryRay
 
 
 def profile_psi(psi, data, warmup, repeats):
@@ -72,7 +72,7 @@ def main():
     parser.add_argument("--repeats", type=int, default=10, help="Timed iterations")
     parser.add_argument("--nlevel", type=int, default=3, help="Maximum wavelet decomposition levels")
     parser.add_argument("--psi-nthreads", type=int, default=1, help="Threads per band")
-    parser.add_argument("--no-ray", action="store_true", help="Skip PsiNocopytRay benchmark")
+    parser.add_argument("--no-ray", action="store_true", help="Skip WaveletDictionaryRay benchmark")
     parser.add_argument("--nthreads", type=int, default=None, help="Numba threads (default: all cores)")
     args = parser.parse_args()
     nx, ny, nband = args.nx, args.ny, args.nband
@@ -95,15 +95,14 @@ def main():
     print(
         f"Numba threads={nthreads}, threads per band={args.psi_nthreads}, warmup={args.warmup}, repeats={args.repeats}"
     )
-    local = PsiNocopyt(nband, nx, ny, bases, nlevel, nthreads=args.psi_nthreads)
-    local_time = profile_psi(local, data, args.warmup, args.repeats)
-    del local
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, nthreads=args.psi_nthreads) as local:
+        local_time = profile_psi(local, data, args.warmup, args.repeats)
 
     if args.no_ray:
         return
     workers = BandWorkerPool(nband, args.psi_nthreads)
     try:
-        pooled = PsiNocopytRay(nband, nx, ny, bases, nlevel, nthreads=args.psi_nthreads, workers=workers)
+        pooled = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, nthreads=args.psi_nthreads, workers=workers)
         pooled_time = profile_psi(pooled, data, args.warmup, args.repeats)
         print(f"\nMedian round-trip time ratio (worker pool / threaded) {pooled_time / local_time:.2f}")
         if workers.actors:

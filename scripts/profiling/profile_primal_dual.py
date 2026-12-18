@@ -6,7 +6,7 @@ Compares the two loops that solve deconv's backward step:
   - ``PrimalDual`` + ``L21``: the composable solver `pfb deconv` runs.
 
 The smooth term is ``0.5 ||D x - dirty||^2`` with a positive diagonal ``D``; the
-regulariser is the weighted l21 norm over a SARA dictionary (``PsiNocopyt``,
+regulariser is the weighted l21 norm over a SARA dictionary (``WaveletDictionary``,
 in-process). Wavelet and gradient time are reported separately, so "solver"
 time is the dual update, extrapolation, primal step and convergence test.
 
@@ -39,7 +39,7 @@ def main():
     # deferred: after setup_threads, which sets the BLAS/numba thread environment
     import numpy as np
 
-    from pfb_imaging.operators.psi import PsiNocopyt
+    from pfb_imaging.operators.psi import WaveletDictionary
     from pfb_imaging.opt.primal_dual import PrimalDual, primal_dual_numba
     from pfb_imaging.prox.l21 import L21
     from pfb_imaging.prox.positivity import positivity
@@ -48,7 +48,7 @@ def main():
     nband, ny, nx = shape_x
     bases = tuple(args.bases.split(","))
     nbasis = len(bases)
-    psi = PsiNocopyt(nband, nx, ny, bases, args.nlevel, nthreads)
+    psi = WaveletDictionary(nband, nx, ny, bases, args.nlevel, nthreads)
     shape_v = (nband, nbasis, psi.nymax, psi.nxmax)
     gb = (int(np.prod(shape_x)) * 4 + int(np.prod(shape_v)) * 2) * 8 / 1e9
     print(f"Image {shape_x}, dual {shape_v}, bases {bases}, {nthreads} numba threads, ~{gb:.1f} GB")
@@ -100,8 +100,9 @@ def main():
         pd.set_grad(grad)
         return pd.solve(np.zeros(shape_x), lam), pd._v
 
-    legacy = timed(run_legacy, "primal_dual_numba (legacy oracle)", args.maxit, args.warmup, ops)
-    composed = timed(run_composed, "PrimalDual + L21 (pfb deconv)", args.maxit, args.warmup, ops)
+    with psi:
+        legacy = timed(run_legacy, "primal_dual_numba (legacy oracle)", args.maxit, args.warmup, ops)
+        composed = timed(run_composed, "PrimalDual + L21 (pfb deconv)", args.maxit, args.warmup, ops)
 
     section("Agreement")
     d_x = rdiff(legacy[0][0], composed[0][0])

@@ -239,12 +239,12 @@ class _BandWorkerImpl:
     @_timed
     def init_psi(self, nx, ny, bases, nlevel):
         # deferred: import cycle with operators.psi
-        from pfb_imaging.operators.psi import psi_band_maker_nocopyt
+        from pfb_imaging.operators.psi import make_band_dictionary
 
         # rasters are (Y, X)-ordered end to end (wiki D19): axis 0 = ny
         # every synthesis here consumes its coefficients (hdot_inplace), so
         # the jitclass needs no coefficient-sized working copy
-        self._psib = psi_band_maker_nocopyt(nx, ny, bases, nlevel, synthesis_scratch=False)
+        self._psib = make_band_dictionary(nx, ny, bases, nlevel, synthesis_scratch=False)
         # pre-allocate output buffers (reused every call; the jitclass zeros
         # them internally) and trigger JIT compilation
         self._alphao = np.empty((self._psib.nbasis, self._psib.nymax, self._psib.nxmax))
@@ -265,7 +265,7 @@ class _BandWorkerImpl:
         self._psib.hdot_inplace(self._alphao, self._xo)
         return self._xo
 
-    # --- worker-held l21 dual (PsiNocopytRay.dual_begin/dual_finish) ---
+    # --- worker-held l21 dual (WaveletDictionaryRay.dual_begin/dual_finish) ---
 
     def init_dual(self, dtype=np.float64):
         """Allocate this band's dual at zero; it persists across solves (warm start).
@@ -703,7 +703,7 @@ class BandWorkerPool:
             ``(nymax, nxmax)`` on the cube operator.
         """
         shapes = self._map("init_psi", [(nx, ny, bases, nlevel)] * self.nband)
-        return shapes[0]  # (nxmax, nymax), identical across bands
+        return shapes[0]  # Identical across bands.
 
     def psi_dot(self, x, alphao):
         """Analyse all bands into the supplied coefficient buffer.

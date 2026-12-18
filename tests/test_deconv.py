@@ -177,7 +177,7 @@ def test_deconv_two_band_smoke(tmp_path):
 
     Builds a synthetic 2-band .dt store directly (no MS/imager needed) and
     runs the deconv driver with default-ish worker settings (nworkers=1):
-    this MUST NOT hang (see the HessTreeRay/PsiNocopytRay actor-pool CPU
+    this MUST NOT hang (see the HessTreeRay/WaveletDictionaryRay actor-pool CPU
     claim fix -- previously the aggregate actor CPU claim could exceed the
     driver's Ray cluster capacity for nband > 1).
     """

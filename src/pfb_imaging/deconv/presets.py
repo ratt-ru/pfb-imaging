@@ -17,7 +17,7 @@ import numpy as np
 from pfb_imaging.deconv.pfb import PFBSolver
 from pfb_imaging.operators.band_worker import BandWorkerPool
 from pfb_imaging.operators.hessian import HessTreeRay, freq_correlation, freq_precision
-from pfb_imaging.operators.psi import IdentityPsi, PsiNocopytRay
+from pfb_imaging.operators.psi import IdentityPsi, WaveletDictionaryRay
 from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
 from pfb_imaging.opt.primal_dual import PrimalDual
@@ -167,7 +167,7 @@ def make_sara(partitions_per_band, geometry, model, update, opts, workers=None, 
     if opts.get("coefficient_rms_per") == "level" and opts["l1_reweight_from"] < 0:
         log.warning("l1 reweighting is disabled; coefficient_rms_per is ignored.")
     bases = tuple(opts["bases"]) if not isinstance(opts["bases"], str) else tuple(opts["bases"].split(","))
-    psi = PsiNocopytRay(
+    psi = WaveletDictionaryRay(
         nband,
         geometry["nx"],
         geometry["ny"],

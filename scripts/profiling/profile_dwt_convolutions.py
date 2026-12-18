@@ -103,7 +103,7 @@ new_upsampling_convolution_valid_sf = numba.njit(nogil=True, fastmath=True)(upsa
 
 # ── Row-loop wrappers (simulate how DWT calls the convolutions) ────────
 # These apply the convolution to every row of a 2D array, which is the
-# actual hot loop pattern in dwt2d_level_nocopyt / idwt2d_level_nocopyt.
+# actual hot loop pattern in dwt2d_level / idwt2d_level.
 
 
 @numba.njit(nogil=True, cache=False)

@@ -168,19 +168,23 @@ def test_driver_work_overlapping_dual_begin_is_not_its_round_trip(band_pool):
             lines.append(msg)
 
     pool = band_pool(2)
-    nxmax, nymax = pool.init_psi(16, 16, ("self", "db1"), 1)
+    nx, ny = 16, 12
+    nymax, nxmax = pool.init_psi(nx, ny, ("self", "db1"), 1)
+    image = np.ones((2, ny, nx))
+    scale = np.ones((2, nymax, nxmax))
+    out = np.empty_like(image)
     pool.init_dual()
     pool.call_stats()
     t0 = time.perf_counter()
-    pending = pool.dual_begin(np.ones((2, 16, 16)), 1.0)
+    pending = pool.dual_begin(image, 1.0)
     time.sleep(0.5)  # stands in for the driver's own analysis
-    pool.dual_finish(pending, np.ones((2, nxmax, nymax)), np.empty((2, 16, 16)))
+    pool.dual_finish(pending, scale, out)
     wall = time.perf_counter() - t0
     db = pool.call_stats()["dual_begin"]
     assert db["overlap_s"] >= 0.5
     assert db["roundtrip_s"] + db["overlap_s"] <= wall
-    pending = pool.dual_begin(np.ones((2, 16, 16)), 1.0)
-    pool.dual_finish(pending, np.ones((2, nxmax, nymax)), np.empty((2, 16, 16)))
+    pending = pool.dual_begin(image, 1.0)
+    pool.dual_finish(pending, scale, out)
     pool.log_telemetry(Log())
     (line,) = [line for line in lines if line.startswith("band workers dual_begin:")]
     assert "driver work overlapped" in line and "Ray overhead" not in line

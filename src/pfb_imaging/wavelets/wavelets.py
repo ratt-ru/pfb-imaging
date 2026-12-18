@@ -54,7 +54,7 @@ def _check_synthesis_shape(image, sy, sx, filter_length):
 
 
 @numba.njit(nogil=True, cache=True, parallel=True)
-def dwt2d_level_nocopyt(image, coeffs, cbuff, dec_lo, dec_hi):
+def dwt2d_level(image, coeffs, cbuff, dec_lo, dec_hi):
     """Analyse one wavelet level in image axis order.
 
     Args:
@@ -80,7 +80,7 @@ def dwt2d_level_nocopyt(image, coeffs, cbuff, dec_lo, dec_hi):
 
 
 @numba.njit(nogil=True, cache=True)
-def dwt2d_nocopyt(image, coeffs, cbuff, iy, ix, sy, sx, dec_lo, dec_hi, nlevel):
+def dwt2d(image, coeffs, cbuff, iy, ix, sy, sx, dec_lo, dec_hi, nlevel):
     """Analyse an image over several wavelet levels in image axis order.
 
     Args:
@@ -104,7 +104,7 @@ def dwt2d_nocopyt(image, coeffs, cbuff, iy, ix, sy, sx, dec_lo, dec_hi, nlevel):
         highx = ix[i, 1]
         lowx = highx - nax
         ny_in = approx_in.shape[0]
-        dwt2d_level_nocopyt(
+        dwt2d_level(
             approx_in,
             coeffs[lowy:highy, lowx:highx],
             cbuff[0:ny_in, 0:nax],
@@ -117,7 +117,7 @@ def dwt2d_nocopyt(image, coeffs, cbuff, iy, ix, sy, sx, dec_lo, dec_hi, nlevel):
 
 
 @numba.njit(nogil=True, cache=True, parallel=True)
-def idwt2d_level_nocopyt(coeffs, image, cbuff, rec_lo, rec_hi):
+def idwt2d_level(coeffs, image, cbuff, rec_lo, rec_hi):
     """Reconstruct one wavelet level in image axis order.
 
     Args:
@@ -145,8 +145,8 @@ def idwt2d_level_nocopyt(coeffs, image, cbuff, rec_lo, rec_hi):
 
 
 @numba.njit(nogil=True, cache=True)
-def idwt2d_nocopyt(coeffs, image, alpha, cbuff, iy, ix, sy, sx, spy, spx, rec_lo, rec_hi, nlevel):
-    """Reconstruct an image over several wavelet levels in image axis order.
+def idwt2d(coeffs, image, alpha, cbuff, iy, ix, sy, sx, spy, spx, rec_lo, rec_hi, nlevel):
+    """Reconstruct an image from packed coefficients, preserving the input.
 
     Args:
         coeffs: Packed input in image axis order.
@@ -164,15 +164,15 @@ def idwt2d_nocopyt(coeffs, image, alpha, cbuff, iy, ix, sy, sx, spy, spx, rec_lo
         nlevel: Number of wavelet levels.
     """
     alpha[...] = coeffs
-    idwt2d_nocopyt_inplace(alpha, image, cbuff, iy, ix, sy, sx, spy, spx, rec_lo, rec_hi, nlevel)
+    idwt2d_inplace(alpha, image, cbuff, iy, ix, sy, sx, spy, spx, rec_lo, rec_hi, nlevel)
 
 
 @numba.njit(nogil=True, cache=True)
-def idwt2d_nocopyt_inplace(alpha, image, cbuff, iy, ix, sy, sx, spy, spx, rec_lo, rec_hi, nlevel):
-    """Reconstruct an image over several wavelet levels in image axis order.
+def idwt2d_inplace(alpha, image, cbuff, iy, ix, sy, sx, spy, spx, rec_lo, rec_hi, nlevel):
+    """Reconstruct an image using the packed coefficients as scratch.
 
     Args:
-        alpha: Writable coefficients from ``dwt2d_nocopyt``. Reconstruction overwrites approximation blocks.
+        alpha: Writable coefficients from ``dwt2d``. Reconstruction may overwrite approximation blocks.
         image: Output with both dimensions even, also used for intermediate reconstructions.
         cbuff: Scratch with room for all image rows and twice the largest ``sx``.
         iy: Start and stop indices of first-axis details at each level.
@@ -199,7 +199,7 @@ def idwt2d_nocopyt_inplace(alpha, image, cbuff, iy, ix, sy, sx, spy, spx, rec_lo
             # Copy inner reconstruction into LL slot (plain copy, no transpose)
             alpha[lowy : lowy + nay, lowx : lowx + nax] = image[0:nay, 0:nax]
 
-        idwt2d_level_nocopyt(
+        idwt2d_level(
             alpha[lowy : lowy + 2 * nay, lowx : lowx + 2 * nax],
             image[0:nyo, 0:nxo],
             cbuff[0:nyo, 0 : 2 * nax],

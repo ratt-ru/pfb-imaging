@@ -149,7 +149,7 @@ def dual_update_numba_fast(vp, v, lam, sigma=1.0, weight=None):
 
 
 # The l21 dual update split for a dual held per band in the band workers
-# (PsiNocopytRay.dual_begin/dual_finish). The bands couple only through the
+# (WaveletDictionaryRay.dual_begin/dual_finish). The bands couple only through the
 # band sum of vtilde = vp + sigma * Psi^T x, and Psi is the same linear map for
 # every band, so that sum is sum_b vp_b + sigma * Psi^T(sum_b x_b): the driver
 # needs one analysis of the band-summed image and the band-summed dual, never a

@@ -7,7 +7,7 @@ from numpy.testing import assert_allclose
 from scipy.ndimage import gaussian_filter
 
 from pfb_imaging.deconv import Regulariser
-from pfb_imaging.operators.psi import IdentityPsi, PsiNocopyt
+from pfb_imaging.operators.psi import IdentityPsi, WaveletDictionary
 from pfb_imaging.prox import l21 as l21_mod
 from pfb_imaging.prox.l1 import L1
 from pfb_imaging.prox.l21 import L21, mad_rms
@@ -183,7 +183,7 @@ def test_l21_image_rms_matches_every_bases_coefficient_std_on_psf_correlated_noi
     n, bases = 128, ("self", "db1", "db2")
     rng = np.random.default_rng(13)
     update = gaussian_filter(rng.standard_normal((n, n)), 2.0)[None]
-    psi = PsiNocopyt(1, n, n, bases, 2, 1)
+    psi = WaveletDictionary(1, n, n, bases, 2, 1)
     coeffs = np.zeros((1, psi.nbasis, psi.nymax, psi.nxmax))
     psi.dot(update, coeffs)
     per_basis_std = [np.std(c[c != 0]) for c in coeffs[0]]
@@ -221,7 +221,7 @@ def test_level_rms_weights_match_independent_wavelet_groups(robust: bool) -> Non
     nband, ny, nx = shape
     update = gaussian_filter(rng.normal(size=shape), sigma=(0, 2, 0.8))
     model = rng.normal(size=shape)
-    psi = PsiNocopyt(nband, nx, ny, bases, 2, 1)
+    psi = WaveletDictionary(nband, nx, ny, bases, 2, 1)
     reg = L21(psi, bases, alpha=4, robust_rms=robust, coefficient_rms_per="level")
     reg.init_reweighting(update)
     reg.update_weights(model)
@@ -255,7 +255,7 @@ def test_level_rms_weights_match_independent_wavelet_groups(robust: bool) -> Non
 
 
 def test_level_rms_zero_groups_and_refresh():
-    psi = PsiNocopyt(1, 24, 16, ("db1",), 2, 1)
+    psi = WaveletDictionary(1, 24, 16, ("db1",), 2, 1)
     reg = L21(psi, ("db1",), coefficient_rms_per="level", robust_rms=True)
     model = np.random.default_rng(440).normal(size=(1, 16, 24))
     reg.init_reweighting(np.zeros_like(model))

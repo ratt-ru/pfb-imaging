@@ -77,7 +77,7 @@ number.
 3. **`profile_dwt2d.py`** — forward, inverse and round-trip timings for the
    production 2D DWT kernels, using the band's filters and scratch buffers.
    The report includes the maximum reconstruction error for each wavelet.
-4. **`profile_wavelets.py`** — `PsiNocopyt` and `PsiNocopytRay` on the same
+4. **`profile_wavelets.py`** — `WaveletDictionary` and `WaveletDictionaryRay` on the same
    cube, with `dot` and `hdot` timings. A single band runs in process. Multiple
    bands use Ray actors for the worker pool and report each actor's RSS and
    USS. Pass `--no-ray` to run only the threaded dictionary.
@@ -89,7 +89,7 @@ Both scripts take `--nx` for columns and `--ny` for rows. For example,
 
 `--simd-only` looks at the 1D kernels only. The polyphase kernels (strided
 access, which may vectorise differently), the `prange` wrappers and the
-composed `dwt2d_nocopyt` and dictionary operators are not inspected, and nothing in CI
+composed `dwt2d` and dictionary operators are not inspected, and nothing in CI
 would catch a numba or LLVM upgrade that silently dropped vectorisation.
 
 ## Writing a new one

@@ -6,7 +6,7 @@ import pytest
 from pfb_imaging.deconv import DeconvSolver, Regulariser
 from pfb_imaging.operators import LinearOperator, PsiOperator
 from pfb_imaging.operators.hessian import HessianTree, HessPSF
-from pfb_imaging.operators.psi import IdentityPsi, PsiNocopyt
+from pfb_imaging.operators.psi import IdentityPsi, WaveletDictionary
 from pfb_imaging.opt import BackwardSolver, ForwardSolver
 
 
@@ -53,7 +53,7 @@ def test_structural_regulariser_conformance():
 def test_psi_cube_layout(nbasis: int) -> None:
     """Cube transforms require rows before columns for inputs and outputs."""
     nband, nx, ny = 2, 16, 12
-    psi = IdentityPsi(nband, nx, ny) if nbasis == 1 else PsiNocopyt(nband, nx, ny, ("self", "db1"), 2, 1)
+    psi = IdentityPsi(nband, nx, ny) if nbasis == 1 else WaveletDictionary(nband, nx, ny, ("self", "db1"), 2, 1)
     assert isinstance(psi, PsiOperator)
     assert (psi.nx, psi.ny) == (nx, ny)
     assert (psi.nbasis, psi.nymax, psi.nxmax) == (nbasis, ny, nx)

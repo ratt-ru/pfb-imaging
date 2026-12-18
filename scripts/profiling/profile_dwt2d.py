@@ -12,20 +12,20 @@ import numpy as np
 import pywt
 from _common import setup_threads
 
-from pfb_imaging.operators.psi import psi_band_maker_nocopyt
-from pfb_imaging.wavelets import dwt2d_nocopyt, idwt2d_nocopyt
+from pfb_imaging.operators.psi import make_band_dictionary
+from pfb_imaging.wavelets import dwt2d, idwt2d
 
 
 def profile_dwt2d(data, wavelet, nlevel, warmup, repeats):
     """Use the production band's filters, packing indices and scratch outside the timed region."""
     ny, nx = data.shape
-    band = psi_band_maker_nocopyt(nx, ny, (wavelet,), nlevel)
+    band = make_band_dictionary(nx, ny, (wavelet,), nlevel)
     coeffs = np.zeros((band.nymax, band.nxmax))
     recovered = band.image
     layout = (band.cbuff, band.iy[0], band.ix[0], band.sy[0], band.sx[0])
-    forward = partial(dwt2d_nocopyt, data, coeffs, *layout, band.dec_lo[0], band.dec_hi[0], nlevel)
+    forward = partial(dwt2d, data, coeffs, *layout, band.dec_lo[0], band.dec_hi[0], nlevel)
     inverse = partial(
-        idwt2d_nocopyt,
+        idwt2d,
         coeffs,
         recovered,
         band.alpha,

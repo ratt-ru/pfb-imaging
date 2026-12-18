@@ -21,10 +21,10 @@ have shape ``(nband, ny, nx)``. All bases preserve the image axis order.
    * - Dictionary
      - Execution
      - Coefficients per basis
-   * - :class:`PsiNocopytRay`
+   * - :class:`WaveletDictionaryRay`
      - Deconvolution, with a worker pool shared with the Hessian
      - Packed wavelet planes or the identity image
-   * - :class:`PsiNocopyt`
+   * - :class:`WaveletDictionary`
      - Local transforms with a Numba thread budget per band
      - Same packing as the worker pool
    * - :class:`IdentityPsi`
@@ -32,7 +32,7 @@ have shape ``(nband, ny, nx)``. All bases preserve the image axis order.
      - One image plane per band
 
 To migrate from the removed transposing ``Psi`` dictionary, use
-:class:`PsiNocopyt` and swap the last two axes of saved coefficients
+:class:`WaveletDictionary` and swap the last two axes of saved coefficients
 once, even for square images. Coefficients from the previous
 ``PsiNocopyt`` and ``PsiNocopytRay`` already have the current layout.
 """
@@ -48,13 +48,13 @@ import pywt
 from numba import typed, types
 from numba.experimental import jitclass
 
-from pfb_imaging import set_numba_threads
+from pfb_imaging import scoped_numba_threads, set_numba_threads
 from pfb_imaging.operators import CoefficientGroups, PsiOperator
 from pfb_imaging.wavelets import (
     coeff_size,
-    dwt2d_nocopyt,
-    idwt2d_nocopyt,
-    idwt2d_nocopyt_inplace,
+    dwt2d,
+    idwt2d,
+    idwt2d_inplace,
     signal_size,
 )
 
@@ -173,7 +173,7 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
     }
 
 
-def _coefficient_groups(band: PsiBandNocopyt) -> CoefficientGroups:
+def _coefficient_groups(band: _BandDictionary) -> CoefficientGroups:
     """Yield (basis/row/column index, group name) from the analysis buffer layout.
 
     The low-pass quadrant feeds the next level. Only its final approximation
@@ -197,13 +197,13 @@ def _coefficient_groups(band: PsiBandNocopyt) -> CoefficientGroups:
 
 
 def compile_band_dictionary() -> None:
-    """Compile ``PsiBandNocopyt``'s constructor and methods on a small band.
+    """Compile the single-band dictionary and its transforms on a small image.
 
     Call this before allocating large image cubes. Numba may retain the
     caller frames of the first compilation, including any arrays they
     reference, for the lifetime of the process.
     """
-    band = psi_band_maker_nocopyt(64, 64, ("self", "db1"), 1)
+    band = make_band_dictionary(64, 64, ("self", "db1"), 1)
     alpha = np.zeros((band.nbasis, band.nymax, band.nxmax))
     image = np.zeros((64, 64))
     band.dot(image, alpha)
@@ -211,9 +211,9 @@ def compile_band_dictionary() -> None:
     band.hdot_inplace(alpha, image)
 
 
-def psi_band_maker_nocopyt(
+def make_band_dictionary(
     nx: int, ny: int, bases: Sequence[str], nlevel: int, synthesis_scratch: bool = True
-) -> PsiBandNocopyt:
+) -> _BandDictionary:
     """Build a single-band dictionary with coefficients in image axis order.
 
     Args:
@@ -225,7 +225,15 @@ def psi_band_maker_nocopyt(
             Disable for analysis alone or synthesis with ``hdot_inplace``.
 
     Returns:
-        A ``PsiBandNocopyt`` with reusable scratch buffers.
+        ``Single-band dictionary``: Allocate ``image`` with shape
+        ``(ny, nx)`` and ``coeffs`` with shape ``(nbasis, nymax, nxmax)`` using
+        the dictionary's attributes. Each method returns its output buffer.
+
+        * ``dot(image, coeffs)`` writes the coefficients and clears unused slots.
+        * ``hdot(coeffs, image)`` sums the basis reconstructions into ``image``
+          and preserves ``coeffs``. It requires ``synthesis_scratch=True``.
+        * ``hdot_inplace(coeffs, image)`` produces the same image but may
+          overwrite approximation blocks in ``coeffs``.
 
     Raises:
         ValueError: A wavelet basis has an odd image dimension or a requested
@@ -235,11 +243,11 @@ def psi_band_maker_nocopyt(
 
     sxmax = int(np.max(bk["sx"])) if bk["sx"].size else nx
     cbuff = np.zeros((bk["nymax"], 2 * sxmax))
-    # alpha working copy for idwt2d_nocopyt
+    # alpha working copy for idwt2d
     alpha = np.zeros((bk["nymax"], bk["nxmax"]) if synthesis_scratch else (0, 0))
     image = np.zeros((ny, nx))
 
-    return PsiBandNocopyt(
+    return _BandDictionary(
         cbuff,
         alpha,
         image,
@@ -293,11 +301,11 @@ _spec["ny"] = numba.int64
 
 
 @jitclass(_spec)
-class PsiBandNocopyt(object):
+class _BandDictionary(object):
     """Single-band dictionary with coefficients in image axis order.
 
     Wavelet bases require both image dimensions to be even.
-    Use :func:`psi_band_maker_nocopyt` to allocate the filters and scratch buffers.
+    Use :func:`make_band_dictionary` to allocate the filters and scratch buffers.
     """
 
     def __init__(
@@ -377,7 +385,7 @@ class PsiBandNocopyt(object):
             ntoty = self.ntoty[wi]
             ntotx = self.ntotx[wi]
 
-            dwt2d_nocopyt(
+            dwt2d(
                 x,
                 alphao[i, 0:ntoty, 0:ntotx],
                 self.cbuff,
@@ -417,7 +425,7 @@ class PsiBandNocopyt(object):
             ntoty = self.ntoty[wi]
             ntotx = self.ntotx[wi]
 
-            idwt2d_nocopyt(
+            idwt2d(
                 alpha[i, 0:ntoty, 0:ntotx],
                 self.image,
                 self.alpha[0:ntoty, 0:ntotx],
@@ -458,7 +466,7 @@ class PsiBandNocopyt(object):
             ntoty = self.ntoty[wi]
             ntotx = self.ntotx[wi]
 
-            idwt2d_nocopyt_inplace(
+            idwt2d_inplace(
                 alpha[i, 0:ntoty, 0:ntotx],
                 self.image,
                 self.cbuff,
@@ -488,8 +496,11 @@ def _check_buffers(psi: PsiOperator, image: np.ndarray, coeffs: np.ndarray | Non
         raise ValueError(f"Expected coefficient shape {coeff_shape}, got {coeffs.shape}")
 
 
-class PsiNocopyt:
+class WaveletDictionary:
     """Threaded wavelet dictionary preserving the image axis order.
+
+    Use as a context manager or call :meth:`close` after the last transform
+    to join the band threads. Reuse the dictionary across iterations.
 
     Args:
         nband: Number of image bands.
@@ -509,29 +520,40 @@ class PsiNocopyt:
         self.ny = ny
         self.nbasis = len(bases)
         self.nthreads = nthreads
-        self.psib = [psi_band_maker_nocopyt(nx, ny, bases, nlevel) for _ in range(nband)]
+        self.psib = [make_band_dictionary(nx, ny, bases, nlevel) for _ in range(nband)]
         band = self.psib[0]
         self.nymax, self.nxmax = band.nymax, band.nxmax
+        self._closed = False
         self._executor = None
         if nband > 1:
             self._executor = cf.ThreadPoolExecutor(
                 max_workers=nband, initializer=set_numba_threads, initargs=(nthreads,)
             )
 
+    def __enter__(self) -> WaveletDictionary:
+        return self
+
+    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Finish pending work and release worker threads. Further transforms raise RuntimeError."""
+        self._closed = True
+        if self._executor is not None:
+            self._executor.shutdown()
+
     def _apply(self, source: np.ndarray, out: np.ndarray, *, adjoint: bool) -> None:
+        if self._closed:
+            raise RuntimeError("WaveletDictionary is closed")
+
         def transform(b: int) -> None:
             band = self.psib[b]
             method = band.hdot if adjoint else band.dot
             method(source[b], out[b])
 
         if self._executor is None:
-            # Single-band calls run on the caller's thread. Restore its mask even on failure.
-            previous = numba.get_num_threads()
-            try:
-                set_numba_threads(self.nthreads)
+            with scoped_numba_threads(self.nthreads):
                 transform(0)
-            finally:
-                numba.set_num_threads(previous)
             return
 
         futures = [self._executor.submit(transform, b) for b in range(self.nband)]
@@ -568,7 +590,7 @@ class PsiNocopyt:
         self._apply(alpha, xo, adjoint=True)
 
 
-class PsiNocopytRay:
+class WaveletDictionaryRay:
     """Distribute analysis and synthesis over a band worker pool.
 
     The pool runs a single band in process. With multiple bands, the driver
@@ -580,7 +602,8 @@ class PsiNocopytRay:
         ny: Number of rows, even for wavelet bases.
         bases: Ordered basis names, optionally including ``self`` for the identity.
         nlevel: Number of wavelet levels.
-        nthreads: Thread budget when creating a new pool.
+        nthreads: Compute threads per band when creating a pool. A shared
+            pool keeps its own thread budget.
         workers: Existing ``BandWorkerPool`` to share with other operators.
         dual_dtype: Storage dtype for each persistent dual. Updates use float64.
 
@@ -646,9 +669,7 @@ class PsiNocopytRay:
         """The driver's own dictionary, for the band-summed analysis."""
         if self._psib_sum is None:
             # analysis only: no synthesis scratch (one coefficient plane, ~0.6 GB at 8748^2)
-            self._psib_sum = psi_band_maker_nocopyt(
-                self.nx, self.ny, self._bases, self._nlevel, synthesis_scratch=False
-            )
+            self._psib_sum = make_band_dictionary(self.nx, self.ny, self._bases, self._nlevel, synthesis_scratch=False)
             self._csum = np.empty((self.nbasis, self.nymax, self.nxmax))
             self._xsum = np.empty((self.ny, self.nx))
             self._psib_sum.dot(np.zeros((self.ny, self.nx)), self._csum)  # JIT warm-up
