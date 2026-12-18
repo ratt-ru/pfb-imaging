@@ -5,6 +5,10 @@ caller-owned buffers. For the cube operators allocate coefficients
 with shape ``(nband, nbasis, nymax, nxmax)`` using the dimensions on the
 operator. Synthesis adds the basis images without normalisation, so
 reconstructing a complete analysis yields ``nbasis`` times the input.
+
+Wavelet synthesis reconstructs pairs of samples. Both image dimensions
+must be even for any wavelet basis. An identity-only dictionary accepts
+odd dimensions.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
     """
     nbasis = len(bases)
     wavelet_bases = [b for b in bases if b != "self"]
+    if wavelet_bases and (nxi % 2 or nyi % 2):
+        raise ValueError(f"Wavelet synthesis requires even image dimensions, got {nxi} x {nyi}")
     nwavelet = len(wavelet_bases)
 
     is_self = np.zeros(nbasis, dtype=np.bool_)
@@ -80,18 +86,14 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
         if nlevel > max_level:
             raise ValueError(f"The requested decomposition level {nlevel} is not possible")
 
-        n2cx = {}
-        n2cy = {}
         nx = nxi
         ny = nyi
         nxm = 0
         nym = 0
-        filter_length = int(wavelet[-1]) * 2
+        filter_length = wvlt.dec_len
         for k in range(nlevel):
             cx = coeff_size(nx, filter_length)
             cy = coeff_size(ny, filter_length)
-            n2cx[k] = (signal_size(cx, filter_length), cx)
-            n2cy[k] = (signal_size(cy, filter_length), cy)
             nxm += cx
             nym += cy
             sx_arr[wi_idx, k] = cx
@@ -107,8 +109,8 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
         nxmax = max(nxmax, nxm)
         nymax = max(nymax, nym)
 
-        lowx = n2cx[nlevel - 1][1]
-        lowy = n2cy[nlevel - 1][1]
+        lowx = sx_arr[wi_idx, -1]
+        lowy = sy_arr[wi_idx, -1]
         ix_arr[wi_idx, nlevel - 1, 0] = lowx
         ix_arr[wi_idx, nlevel - 1, 1] = 2 * lowx
         iy_arr[wi_idx, nlevel - 1, 0] = lowy
@@ -116,8 +118,8 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
         lowx *= 2
         lowy *= 2
         for k in reversed(range(nlevel - 1)):
-            highx = n2cx[k][1]
-            highy = n2cy[k][1]
+            highx = sx_arr[wi_idx, k]
+            highy = sy_arr[wi_idx, k]
             ix_arr[wi_idx, k, 0] = lowx
             ix_arr[wi_idx, k, 1] = lowx + highx
             iy_arr[wi_idx, k, 0] = lowy
@@ -184,8 +186,8 @@ def psi_band_maker(nxi, nyi, bases, nlevel):
     """Build a single-band dictionary with coefficients in transposed axis order.
 
     Args:
-        nxi: First image dimension.
-        nyi: Second image dimension.
+        nxi: First image dimension, even for wavelet bases.
+        nyi: Second image dimension, even for wavelet bases.
         bases: Ordered basis names, including ``self`` for the identity if desired.
         nlevel: Number of levels per wavelet basis.
 
@@ -193,7 +195,8 @@ def psi_band_maker(nxi, nyi, bases, nlevel):
         A ``PsiBand`` with reusable scratch buffers.
 
     Raises:
-        ValueError: A requested level exceeds the maximum for the image and wavelet.
+        ValueError: A wavelet basis has an odd image dimension or a requested
+            level exceeds the maximum for the image and wavelet.
     """
     bk = _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel)
 
@@ -270,6 +273,7 @@ spec["ny"] = numba.int64
 class PsiBand(object):
     """Single-band dictionary with coefficients in transposed axis order.
 
+    Wavelet bases require both image dimensions to be even.
     Use :func:`psi_band_maker` to allocate the filters and scratch buffers.
     """
 
@@ -430,8 +434,8 @@ def psi_band_maker_nocopyt(nxi, nyi, bases, nlevel, synthesis_scratch=True):
     """Build a single-band dictionary with coefficients in image axis order.
 
     Args:
-        nxi: First image dimension.
-        nyi: Second image dimension.
+        nxi: First image dimension, even for wavelet bases.
+        nyi: Second image dimension, even for wavelet bases.
         bases: Ordered basis names, including ``self`` for the identity if desired.
         nlevel: Number of levels per wavelet basis.
         synthesis_scratch: Allocate the coefficient copy used by ``hdot``.
@@ -441,7 +445,8 @@ def psi_band_maker_nocopyt(nxi, nyi, bases, nlevel, synthesis_scratch=True):
         A ``PsiBandNocopyt`` with reusable scratch buffers.
 
     Raises:
-        ValueError: A requested level exceeds the maximum for the image and wavelet.
+        ValueError: A wavelet basis has an odd image dimension or a requested
+            level exceeds the maximum for the image and wavelet.
     """
     bk = _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel)
 
@@ -509,6 +514,7 @@ spec_nocopyt["ny"] = numba.int64
 class PsiBandNocopyt(object):
     """Single-band dictionary with coefficients in image axis order.
 
+    Wavelet bases require both image dimensions to be even.
     Use :func:`psi_band_maker_nocopyt` to allocate the filters and scratch buffers.
     """
 
@@ -702,8 +708,8 @@ class Psi(object):
 
     Args:
         nband: Number of image bands.
-        nx: First dimension of each image plane.
-        ny: Second dimension of each image plane.
+        nx: First dimension of each image plane, even for wavelet bases.
+        ny: Second dimension of each image plane, even for wavelet bases.
         bases: Ordered basis names, optionally including ``self`` for the identity.
         nlevel: Number of wavelet levels.
         nthreads: Requested Numba thread count, capped by ``NUMBA_NUM_THREADS``.
@@ -787,8 +793,8 @@ class PsiNocopyt(object):
 
     Args:
         nband: Number of image bands.
-        nx: First dimension of each image plane.
-        ny: Second dimension of each image plane.
+        nx: First dimension of each image plane, even for wavelet bases.
+        ny: Second dimension of each image plane, even for wavelet bases.
         bases: Ordered basis names, optionally including ``self`` for the identity.
         nlevel: Number of wavelet levels.
         nthreads: Requested Numba thread count, capped by ``NUMBA_NUM_THREADS``.
@@ -879,8 +885,8 @@ class PsiNocopytRay:
 
     Args:
         nband: Number of image bands.
-        nx: Number of columns.
-        ny: Number of rows.
+        nx: Number of columns, even for wavelet bases.
+        ny: Number of rows, even for wavelet bases.
         bases: Ordered basis names, optionally including ``self`` for the identity.
         nlevel: Number of wavelet levels.
         nthreads: Thread budget when creating a new pool.

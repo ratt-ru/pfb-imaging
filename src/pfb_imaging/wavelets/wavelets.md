@@ -1,5 +1,11 @@
 # Wavelet coefficient layouts
 
+Use even image dimensions for wavelet bases. Synthesis emits pairs of
+samples, so an odd-length input would need one more output sample. The
+dictionary checks the image dimensions before allocating its buffers.
+Intermediate approximation blocks may have odd lengths. Synthesis crops
+their padded reconstructions when placing them back into the next level.
+
 The dictionaries in [operators/psi.py](../operators/psi.py) share filter banks
 and per-level sizes. Each band reuses its own scratch buffers across bases.
 The two implementations in [wavelets.py](wavelets.py) differ in how they

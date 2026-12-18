@@ -149,6 +149,8 @@ def upsampling_convolution_valid_sf(input, filter, output):
     input_size = input.shape[0]
     filter_size = filter.shape[0]
     output_size = output.shape[0]
+    if output_size % 2:
+        raise ValueError("Wavelet synthesis requires an even output length")
 
     o = 0
     i = (filter_size // 2) - 1
@@ -244,6 +246,8 @@ def upsampling_convolution_valid_sf_set(input, filter, output):
     input_size = input.shape[0]
     filter_size = filter.shape[0]
     output_size = output.shape[0]
+    if output_size % 2:
+        raise ValueError("Wavelet synthesis requires an even output length")
 
     o = 0
     i = (filter_size // 2) - 1

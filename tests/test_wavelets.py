@@ -6,6 +6,7 @@ import pywt
 from numpy.testing import assert_array_almost_equal
 
 from pfb_imaging.operators.psi import Psi, PsiNocopyt
+from pfb_imaging.wavelets.convolutions import upsampling_convolution_valid_sf, upsampling_convolution_valid_sf_set
 
 
 def _packed_reference(image, wavelet, nlevel):
@@ -26,9 +27,35 @@ def _packed_reference(image, wavelet, nlevel):
     return packed
 
 
-@pytest.mark.parametrize("wavelet", ["db1", "db4", "db5"])
+def test_wavelet_dictionary_rejects_odd_dimensions() -> None:
+    for operator, shape in ((Psi, (31, 48)), (PsiNocopyt, (32, 47))):
+        with pytest.raises(ValueError, match="even image dimensions"):
+            operator(1, *shape, ("self", "db1"), 1, nthreads=1)
+
+
+def test_synthesis_rejects_an_unpaired_output_sample() -> None:
+    # Keep a spare element in the allocation even if the guard regresses.
+    buffer = np.zeros(4)
+    for kernel in (upsampling_convolution_valid_sf_set, upsampling_convolution_valid_sf):
+        with pytest.raises(ValueError, match="even output length"):
+            kernel(np.ones(2), np.ones(2), buffer[:3])
+
+
+# Short unrolled filters, the longest unrolled filter, and the generic path.
+@pytest.mark.parametrize(
+    "wavelet,nlevel",
+    [
+        ("db1", 1),
+        ("db1", 3),
+        ("db4", 1),
+        ("db4", 2),
+        ("db4", 3),
+        ("db5", 1),
+        ("db5", 3),
+        ("db10", 2),
+    ],
+)
 @pytest.mark.parametrize("shape", [(128, 256), (512, 128)])
-@pytest.mark.parametrize("nlevel", [1, 2, 3])
 def test_wavelet_layout_and_reconstruction(wavelet, shape, nlevel):
     rng = np.random.default_rng(42)
     image = rng.standard_normal((1, *shape))

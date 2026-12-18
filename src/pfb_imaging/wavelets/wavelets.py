@@ -74,7 +74,7 @@ def dwt2d_level(image, coeffs, cbuff, cbufft, dec_lo, dec_hi, approx):
 
     Args:
         image: Input plane of shape ``(nx, ny)``.
-        coeffs: Zero-initialised output of shape ``(2 * sy, 2 * sx)``.
+        coeffs: Output of shape ``(2 * sy, 2 * sx)``.
         cbuff: Scratch of shape ``(2 * sx, 2 * sy)``.
         cbufft: Scratch with the axes of ``cbuff`` reversed.
         dec_lo: Low-pass analysis filter.
@@ -144,13 +144,20 @@ def dwt2d(image, coeffs, cbuff, cbufft, ix, iy, sx, sy, dec_lo, dec_hi, nlevel, 
         approx_in = approx[0 : sx[i], 0 : sy[i]]
 
 
+@numba.njit(cache=True)
+def _check_synthesis_shape(image, sx, sy, filter_length):
+    """Each coefficient pair emits an even number of samples per axis."""
+    if image.shape != (signal_size(sx, filter_length), signal_size(sy, filter_length)):
+        raise ValueError("Wavelet synthesis requires even image dimensions matching the coefficient grid")
+
+
 @numba.njit(nogil=True, cache=True, parallel=True)
 def idwt2d_level(coeffs, image, cbuff, cbufft, rec_lo, rec_hi):
     """Reconstruct one wavelet level from transposed coefficients.
 
     Args:
         coeffs: Packed input of shape ``(2 * sy, 2 * sx)``.
-        image: Reconstructed output of shape ``(nx, ny)``.
+        image: Output of shape ``(nx, ny)`` with both dimensions even.
         cbuff: Scratch of shape ``(2 * sx, 2 * sy)``.
         cbufft: Scratch with the axes of ``cbuff`` reversed.
         rec_lo: Low-pass synthesis filter.
@@ -160,6 +167,7 @@ def idwt2d_level(coeffs, image, cbuff, cbufft, rec_lo, rec_hi):
     nx, ny = image.shape
 
     midx = nax // 2
+    _check_synthesis_shape(image, midx, nay // 2, rec_lo.size)
     for i in numba.prange(nay):
         # _set writes (=) instead of accumulating, so no zeroing needed
         upsampling_convolution_valid_sf_set(coeffs[i, 0:midx], rec_lo, cbufft[i, :])
@@ -179,7 +187,7 @@ def idwt2d(coeffs, image, alpha, cbuff, cbufft, ix, iy, sx, sy, spx, spy, rec_lo
 
     Args:
         coeffs: Packed input with the two image axes reversed.
-        image: Output image, also used for intermediate reconstructions.
+        image: Output with both dimensions even, also used for intermediate reconstructions.
         alpha: Scratch with the same shape as ``coeffs``. The input is preserved.
         cbuff: Scratch large enough for the largest level in image axis order.
         cbufft: Scratch with the axes of ``cbuff`` reversed.
@@ -233,7 +241,7 @@ def dwt2d_level_nocopyt(image, coeffs, cbuff, dec_lo, dec_hi):
 
     Args:
         image: Input plane of shape ``(nx, ny)``.
-        coeffs: Zero-initialised output of shape ``(2 * sx, 2 * sy)``.
+        coeffs: Output of shape ``(2 * sx, 2 * sy)``.
         cbuff: Scratch of shape ``(nx, 2 * sy)``.
         dec_lo: Low-pass analysis filter.
         dec_hi: High-pass analysis filter.
@@ -296,7 +304,7 @@ def idwt2d_level_nocopyt(coeffs, image, cbuff, rec_lo, rec_hi):
 
     Args:
         coeffs: Packed input of shape ``(2 * sx, 2 * sy)``.
-        image: Reconstructed output of shape ``(nx, ny)``.
+        image: Output of shape ``(nx, ny)`` with both dimensions even.
         cbuff: Scratch of shape ``(nx, 2 * sy)``.
         rec_lo: Low-pass synthesis filter.
         rec_hi: High-pass synthesis filter.
@@ -305,6 +313,8 @@ def idwt2d_level_nocopyt(coeffs, image, cbuff, rec_lo, rec_hi):
     nx, ny = image.shape
     sx = nax // 2
     sy = nay // 2
+
+    _check_synthesis_shape(image, sx, sy, rec_lo.size)
 
     # Phase 1: upsample+convolve along axis 0 via polyphase
     # X0 = lo_x rows (LL|LH), X1 = hi_x rows (HL|HH)
@@ -322,7 +332,7 @@ def idwt2d_nocopyt(coeffs, image, alpha, cbuff, ix, iy, sx, sy, spx, spy, rec_lo
 
     Args:
         coeffs: Packed input in image axis order.
-        image: Output image, also used for intermediate reconstructions.
+        image: Output with both dimensions even, also used for intermediate reconstructions.
         alpha: Scratch with the same shape as ``coeffs``. The input is preserved.
         cbuff: Scratch with room for all image rows and twice the largest ``sy``.
         ix: Start and stop indices of first-axis details at each level.
@@ -345,7 +355,7 @@ def idwt2d_nocopyt_inplace(alpha, image, cbuff, ix, iy, sx, sy, spx, spy, rec_lo
 
     Args:
         alpha: Writable coefficients from ``dwt2d_nocopyt``. Reconstruction overwrites approximation blocks.
-        image: Output image, also used for intermediate reconstructions.
+        image: Output with both dimensions even, also used for intermediate reconstructions.
         cbuff: Scratch with room for all image rows and twice the largest ``sy``.
         ix: Start and stop indices of first-axis details at each level.
         iy: Start and stop indices of second-axis details at each level.
