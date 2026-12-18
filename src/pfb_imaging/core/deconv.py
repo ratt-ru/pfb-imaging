@@ -18,6 +18,7 @@ from pfb_imaging.operators.band_worker import BandWorkerPool
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.operators.hessian import ETA_MODES
 from pfb_imaging.operators.psi import compile_band_dictionary
+from pfb_imaging.prox.airi import read_shelf
 from pfb_imaging.utils import inplace
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.fits import dt2fits, save_fits, set_wcs
@@ -177,6 +178,10 @@ def deconv(
     fb_verbose: int = 1,
     fb_report_freq: int = 100,
     acceleration: bool = True,
+    airi_shelf: str | None = None,
+    airi_device: str = "cpu",
+    airi_tile_size: int | None = None,
+    airi_tile_margin: int = 16,
     pm_tol: float = 0.001,
     pm_maxit: int = 500,
     pm_verbose: int = 1,
@@ -387,6 +392,12 @@ def deconv(
 
     if minor_cycle not in PRESETS:
         log.error_and_raise(f"Unknown minor_cycle '{minor_cycle}'", ValueError)
+    if minor_cycle == "airi":
+        # checked before Ray starts; the preset reads the shelf again
+        if airi_shelf is None:
+            log.error_and_raise("--minor-cycle airi needs a denoiser shelf; pass --airi-shelf", ValueError)
+        opts_dict["airi_shelf"] = str(airi_shelf)
+        read_shelf(opts_dict["airi_shelf"])
 
     # one worker process per band co-locating all per-band state:
     # the Hessian and Psi (initialised by the preset's facades) and the exact residual.

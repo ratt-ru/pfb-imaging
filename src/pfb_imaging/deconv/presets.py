@@ -1,14 +1,14 @@
 """Build a deconvolution solver from the options used by ``pfb deconv``.
 
-The ``PRESETS`` mapping selects :func:`make_sara` for a wavelet dictionary
-or :func:`make_ista` for image-domain sparsity. Both use conjugate gradients
-for the forward step and normalise the Hessian by the total weight sum
-across bands.
+The ``PRESETS`` mapping selects :func:`make_sara` for a wavelet dictionary,
+:func:`make_ista` for image-domain sparsity or :func:`make_airi` for a shelf
+of learned denoisers. All use conjugate gradients for the forward step and
+normalise the Hessian by the total weight sum across bands.
 
 Supply one list of partition dictionaries per band, each dictionary
 containing ``psfhat``, ``beam`` and ``wsum``. Alternatively, pass
 ``partitions_per_band=None`` with a pool prepared by ``load_bands`` and
-the per-band weight sums. Both presets take ownership of the model and
+the per-band weight sums. The presets take ownership of the model and
 update buffers.
 """
 
@@ -21,6 +21,7 @@ from pfb_imaging.operators.psi import IdentityPsi, WaveletDictionaryRay
 from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
 from pfb_imaging.opt.primal_dual import PrimalDual
+from pfb_imaging.prox.airi import AIRI
 from pfb_imaging.prox.l1 import L1
 from pfb_imaging.prox.l21 import L21
 from pfb_imaging.prox.positivity import positivity_prox
@@ -251,4 +252,69 @@ def make_ista(partitions_per_band, geometry, model, update, opts, workers=None, 
     return PFBSolver(hess, fwd, bwd, reg, **_common_kwargs(model, update, opts))
 
 
-PRESETS = {"sara": make_sara, "ista": make_ista}
+def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, wsums=None):
+    """Build a solver whose backward step uses an AIRI denoiser as its prox.
+
+    The backward step is solved by unaccelerated forward-backward against the
+    Hessian metric, with each band denoised on its own. FISTA is not used: a
+    learned denoiser is not an exact prox, and momentum can make it diverge.
+    The denoiser's noise level comes from the update, so the residual-based
+    ``lam`` the driver passes is ignored.
+
+    Args:
+        partitions_per_band: Partition lists, or None for preloaded bands.
+        geometry: Image and PSF dimensions as in :func:`make_sara`, plus
+            ``freq_out`` in Hz for a frequency prior.
+        model: Initial model cube of shape ``(nband, ny, nx)``.
+        update: Initial forward estimate of the same shape.
+        opts: Deconvolution options including the ``fb_`` solver controls,
+            ``positivity``, ``rmsfactor``, ``gamma`` and the ``airi_`` options.
+            ``airi_shelf`` is required. The ``opt_backend`` option is ignored.
+        workers: Optional shared ``BandWorkerPool`` matching the band count.
+        wsums: Raw weight sum per band, required for preloaded bands.
+
+    Returns:
+        A configured :class:`~pfb_imaging.deconv.pfb.PFBSolver`.
+
+    Raises:
+        ValueError: ``airi_shelf`` is missing, the pool is missing for
+            preloaded bands, or its size differs from the band count.
+    """
+    if opts.get("airi_shelf") is None:
+        raise ValueError("algo='airi' needs a denoiser shelf; pass --airi-shelf")
+    if opts.get("opt_backend") == "primal-dual":
+        log.warning("airi always uses forward-backward; opt_backend='primal-dual' is ignored.")
+    if opts.get("single_precision_dual", False):
+        log.warning("airi holds no l21 dual; single_precision_dual is ignored.")
+    if opts.get("robust_rms", False) or opts.get("coefficient_rms_per") == "level":
+        log.warning("airi does no l1 reweighting; robust_rms and coefficient_rms_per are ignored.")
+    if partitions_per_band is None and workers is None:
+        raise ValueError("partitions_per_band=None requires a workers pool with loaded bands")
+    nband = workers.nband if partitions_per_band is None else len(partitions_per_band)
+    reg = AIRI(
+        IdentityPsi(nband, geometry["nx"], geometry["ny"]),
+        opts["airi_shelf"],
+        rmsfactor=opts["rmsfactor"],
+        gamma=opts["gamma"],
+        device=opts.get("airi_device", "cpu"),
+        tile_size=opts.get("airi_tile_size"),
+        tile_margin=opts.get("airi_tile_margin", 16),
+        nthreads=opts["nthreads"],
+    )
+    hess = _build_hess(partitions_per_band, geometry, opts, workers=workers, wsums=wsums)
+    fwd = PCG(
+        tol=opts["cg_tol"], maxit=opts["cg_maxit"], verbosity=opts["cg_verbose"], report_freq=opts["cg_report_freq"]
+    )
+    bwd = ForwardBackward(
+        tol=opts["fb_tol"],
+        maxit=opts["fb_maxit"],
+        verbosity=opts["fb_verbose"],
+        report_freq=opts["fb_report_freq"],
+        gamma=opts["gamma"],
+        acceleration=False,
+        primal_prox=positivity_prox(opts["positivity"]),
+    )
+    return PFBSolver(hess, fwd, bwd, reg, **_common_kwargs(model, update, opts))
+
+
+PRESETS = {"sara": make_sara, "ista": make_ista, "airi": make_airi}

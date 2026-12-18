@@ -170,6 +170,15 @@ class PFBSolver:
 
         backward_alg.setup(prox, hessnorm)
 
+        # a regulariser that sets its own strength from the step's inputs (AIRI)
+        # needs the backward step size, which only a gradient-step solver has
+        self._calibrate = getattr(prox, "calibrate", None)
+        if self._calibrate is not None and getattr(backward_alg, "step", None) is None:
+            raise TypeError(
+                f"prox {type(prox).__name__} calibrates from the backward step size, "
+                f"which {type(backward_alg).__name__} does not expose as `step`"
+            )
+
         self._reweight_cb = None
         if hasattr(prox, "update_weights") and hasattr(prox, "reweight_active"):
             self._reweight_cb = ReweightOnConverge(prox, maxreweight=maxreweight, verbosity=verbosity)
@@ -251,6 +260,9 @@ class PFBSolver:
     def backward(self, lam: float) -> np.ndarray:
         """Apply the proximal step to ``model + gamma * update``.
 
+        A regulariser with ``calibrate`` is calibrated first, from the step's
+        target, the update and the backward step in units of ``gamma / hessnorm``.
+
         Args:
             lam: Regularisation strength for this major cycle.
 
@@ -263,6 +275,9 @@ class PFBSolver:
         self._solved_reweighted = self._armed
         self._install_grad()
         xtilde = self._form_xtilde()
+        if self._calibrate is not None:
+            # the step in units of 1/L, with L = hessnorm / gamma the gradient's Lipschitz constant
+            self._calibrate(xtilde, self._update, self.backward_alg.step * self.hess_norm / self._gamma)
         try:
             self._model = self.backward_alg.solve(self._model, lam)
             self.model_change = inplace.rel_diff(self._model, xtilde, self._update, -self._gamma)

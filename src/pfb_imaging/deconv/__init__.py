@@ -28,8 +28,9 @@
 
 """Interfaces for a deconvolution major cycle and its coefficient penalty.
 
-Use :func:`~pfb_imaging.deconv.presets.make_sara` or
-:func:`~pfb_imaging.deconv.presets.make_ista` for a configured solver.
+Use :func:`~pfb_imaging.deconv.presets.make_sara`,
+:func:`~pfb_imaging.deconv.presets.make_ista` or
+:func:`~pfb_imaging.deconv.presets.make_airi` for a configured solver.
 To combine a custom regulariser with the existing optimisation algorithms,
 construct :class:`~pfb_imaging.deconv.pfb.PFBSolver` directly.
 """
@@ -110,6 +111,11 @@ class Regulariser(Protocol):
       and runs the whole dual half of a primal-dual iteration
     - ``init_reweighting(update)`` / ``update_weights(x)`` /
       ``reweight_active``: iterative reweighting state
+    - ``calibrate(xtilde, update, step)``: sets the regulariser's own strength
+      before each backward solve, from the step's target, the update and the
+      backward step in units of ``gamma / hessnorm``. ``PFBSolver`` calls it
+      and requires a backward solver with a ``step``. A calibrating
+      regulariser such as AIRI ignores ``lam``.
     """
 
     psi: Any  # PsiOperator; identity implementation for image-domain regularisers
