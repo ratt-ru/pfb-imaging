@@ -74,7 +74,7 @@ number.
 2. **`profile_polyphase.py`** — axis-0 polyphase convolutions against plain
    row-wise ones. The no-transpose DWT depends on the strided access being
    competitive.
-3. **`profile_dwt2d.py`** — forward, inverse and round-trip timings for the
+3. **`profile_dwt2d.py`** — forward, in-place inverse and round-trip timings for the
    production 2D DWT kernels, using the band's filters and scratch buffers.
    The report includes the maximum reconstruction error for each wavelet.
 4. **`profile_wavelets.py`** — `WaveletDictionary` and `WaveletDictionaryRay` on the same
@@ -82,7 +82,7 @@ number.
    bands use Ray actors for the worker pool and report each actor's RSS and
    USS. Pass `--no-ray` to run only the threaded dictionary.
 
-Both scripts take `--nx` for columns and `--ny` for rows. For example,
+The two image benchmarks (3 and 4) take `--nx` for columns and `--ny` for rows. For example,
 `--nx 512 --ny 256` produces image planes with shape `(256, 512)`.
 
 ### What the SIMD check does not cover

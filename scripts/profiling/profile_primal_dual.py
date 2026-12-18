@@ -12,8 +12,8 @@ time is the dual update, extrapolation, primal step and convergence test.
 
 The two solvers take different primal steps unless the dictionary has a single
 basis (the legacy one squares ``nu``, D57), so their iterates are only expected
-to agree with ``--bases self``. ``PrimalDual`` also logs its own per-section
-clock, which splits its time further.
+to agree with ``--bases self``. Both solvers run with logging disabled to keep
+logger setup out of the timed region.
 
 Usage:
     uv run python scripts/profiling/profile_primal_dual.py [--shape 4,2048,2048] [--maxit 50] [--nthreads N]
@@ -95,7 +95,7 @@ def main():
     def run_composed(niter):
         reg = L21(clocked_psi, bases=bases, nu=nu)
         reg.l1weight = l1weight
-        pd = PrimalDual(tol=0.0, maxit=niter, verbosity=1 if niter > 3 else 0, primal_prox=positivity)
+        pd = PrimalDual(tol=0.0, maxit=niter, verbosity=0, primal_prox=positivity)
         pd.setup(reg, hessnorm)
         pd.set_grad(grad)
         return pd.solve(np.zeros(shape_x), lam), pd._v

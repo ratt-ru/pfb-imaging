@@ -13,7 +13,7 @@ import pywt
 from _common import setup_threads
 
 from pfb_imaging.operators.psi import make_band_dictionary
-from pfb_imaging.wavelets import dwt2d, idwt2d
+from pfb_imaging.wavelets import dwt2d, idwt2d_inplace
 
 
 def profile_dwt2d(data, wavelet, nlevel, warmup, repeats):
@@ -25,10 +25,9 @@ def profile_dwt2d(data, wavelet, nlevel, warmup, repeats):
     layout = (band.cbuff, band.iy[0], band.ix[0], band.sy[0], band.sx[0])
     forward = partial(dwt2d, data, coeffs, *layout, band.dec_lo[0], band.dec_hi[0], nlevel)
     inverse = partial(
-        idwt2d,
+        idwt2d_inplace,
         coeffs,
         recovered,
-        band.alpha,
         *layout,
         band.spy[0],
         band.spx[0],
@@ -44,9 +43,14 @@ def profile_dwt2d(data, wavelet, nlevel, warmup, repeats):
     for _ in range(max(1, warmup)):
         round_trip()
     print(f"\n{wavelet}, {nlevel} levels, max round-trip error {np.max(np.abs(data - recovered)):.2e}")
-    for name, operation in (("forward", forward), ("inverse", inverse), ("round trip", round_trip)):
-        times = np.asarray(repeat(operation, repeat=repeats, number=1)) * 1e3
-        print(f"  {name:12s} median {np.median(times):8.3f} ms, best {times.min():8.3f} ms")
+    # Synthesis consumes the approximation blocks. Refresh them outside the timer.
+    for name, operation, setup in (
+        ("forward", forward, "pass"),
+        ("in-place inverse", inverse, forward),
+        ("round trip", round_trip, "pass"),
+    ):
+        times = np.asarray(repeat(operation, setup=setup, repeat=repeats, number=1)) * 1e3
+        print(f"  {name:16s} median {np.median(times):8.3f} ms, best {times.min():8.3f} ms")
 
 
 def main():
