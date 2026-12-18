@@ -72,8 +72,7 @@ number.
    Daubechies filter length. `--simd-only` inspects the generated ASM and LLVM
    IR for packed SSE/AVX and FMA instructions.
 2. **`profile_polyphase.py`** — axis-0 polyphase convolutions against plain
-   row-wise ones. The no-transpose DWT depends on the strided access being
-   competitive.
+   row-wise ones. The 2D DWT uses strided reads to filter each column.
 3. **`profile_dwt2d.py`** — forward, in-place inverse and round-trip timings for the
    production 2D DWT kernels, using the band's filters and scratch buffers.
    The report includes the maximum reconstruction error for each wavelet.

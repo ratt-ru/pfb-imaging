@@ -7,20 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Generate the command, Python API and glossary reference from the installed
+  package and repository sources. The command reference includes implicit
+  Stimela outputs.
+
 ### Fixed
 
+- Resolve named targets at MeerKAT's longitude and latitude (#459).
+- Preserve the full image when convolving to a Gaussian resolution without padding.
+- Load the optional TBB wheel for direct Python calls before Numba starts.
 - `pfb deconv --bases` now sizes wavelet buffers from the actual filter length.
   Some bases, including `db10`, `coif1` and `bior2.2`, could corrupt memory and crash the process.
 - Local multiband transforms honour the requested Numba thread count per band.
-  Single-band workers restore the caller's Numba settings, including on errors.
+  Single-band workers restore the caller's Numba settings, including on errors,
+  and leave the driver's DUCC thread pool size unchanged.
 - Fresh Hessian norm estimates use the same initial vector for a given shape.
   Existing cached norms and explicit `--hess-norm` values still take precedence.
 
 ### Changed
 
+- **Breaking** Replace imports from `pfb_imaging.utils.misc` with
+  `utils.coordinates` for time and sky coordinates, `utils.grid` for image
+  sizing and gridder checks, and `utils.gaussian` for beam fitting and
+  convolution. High-cadence imaging now lives under `pfb_imaging.hci`,
+  including `actors`, `cube`, `beam`, `weights`, `stokes2im`, `transients`
+  and `xradio`.
 - **Breaking** Use `WaveletDictionary` for local transforms and
   `WaveletDictionaryRay` for worker pools. These replace `PsiNocopyt` and
-  `PsiNocopytRay`. Build a single band with `make_band_dictionary`.
+  `PsiNocopytRay`. For a single band, replace `psi_band_maker_nocopyt`
+  with `make_band_dictionary`.
   The transposing `Psi`, both public band classes, their old factories and
   `copyt` have been removed.
 - **Breaking** All dictionary constructors take `nx` columns then `ny` rows.

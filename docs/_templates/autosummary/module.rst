@@ -32,6 +32,7 @@
    .. rubric:: {{ _('Classes') }}
 
    .. autosummary::
+      :signatures: none
    {% for item in classes %}
       {{ item }}
    {%- endfor %}

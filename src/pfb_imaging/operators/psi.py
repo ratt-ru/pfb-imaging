@@ -595,6 +595,9 @@ class WaveletDictionaryRay:
 
     The pool runs a single band in process. With multiple bands, the driver
     can analyse the band sum locally while each actor updates its own dual.
+    The pool owns the actors and can serve several operators. For explicit
+    cleanup, pass a pool as ``workers`` and call its ``shutdown()`` once all
+    operators have finished with it.
 
     Args:
         nband: Number of image bands.

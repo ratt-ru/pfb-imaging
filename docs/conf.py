@@ -5,6 +5,7 @@ import re
 import sys
 from importlib.metadata import version as package_version
 from pathlib import Path
+from typing import Protocol
 
 from docutils import nodes
 from sphinx import addnodes
@@ -167,7 +168,23 @@ def _link_source(
     return nodes.reference("", "", content, refuri=url) if url else None
 
 
+def _protocol_signature(
+    app: Sphinx,
+    what: str,
+    name: str,
+    obj: object,
+    options: object,
+    signature: str | None,
+    return_annotation: str | None,
+) -> tuple[str, None] | None:
+    """Show protocols as interfaces without the inherited variadic constructor."""
+    if what == "class" and Protocol in getattr(obj, "__bases__", ()):
+        return "", None
+    return None
+
+
 def setup(app: Sphinx) -> None:
+    app.connect("autodoc-process-signature", _protocol_signature)
     app.connect("missing-reference", _link_source, priority=900)
     # Run after field_tables turns docstring fields into table cells.
     app.connect("doctree-resolved", _link_issues)
