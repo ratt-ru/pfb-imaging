@@ -79,7 +79,8 @@ class L21:
         psi: Dictionary implementing the analysis and synthesis operations.
         bases: Basis names in dictionary order.
         nu: Squared frame bound. Use the number of concatenated orthonormal bases.
-        rmsfactor: Sets the maximum coefficient weight to ``1 + rmsfactor``.
+        rmsfactor: Sets the maximum coefficient weight to ``1 + rmsfactor``
+            after reweighting. All weights start at one.
         alpha: Exponent governing how weights decrease with coefficient magnitude.
         robust_rms: Estimate coefficient rms using the Gaussian-consistent MAD.
         coefficient_rms_per: Use ``basis`` to share an image estimate across bases

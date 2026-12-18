@@ -122,7 +122,7 @@ def primal_dual_numba(
         prox: Unused compatibility argument. The dual update uses band sums.
         l1weight: Coefficient weights shared across bands.
         reweighter: Optional callable returning new weights from the current image at convergence.
-        grad: Gradient of the smooth term at the previous primal iterate.
+        grad: Callable returning the smooth-term gradient at a given primal iterate.
         nu: Squared frame bound, equal to the number of concatenated orthonormal bases.
         sigma: Dual step size, defaulting to ``hessnorm / (2 * gamma * nu)``.
         mask: Unused compatibility argument.

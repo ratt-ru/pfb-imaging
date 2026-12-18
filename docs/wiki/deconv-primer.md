@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-17T16:42:31Z
-last_verified_commit: 5cb5d46
+timestamp: 2026-12-18T06:30:06Z
+last_verified_commit: 86ef1c8
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -151,9 +151,15 @@ iterates as the driver-held path to rounding
   (`tests/test_primal_dual.py::test_worker_held_dual_matches_the_driver_held_dual`); the
   `(nband, nbasis, nymax, nxmax)` dual cubes never exist on the driver or in the object
   store.
-- **`ForwardBackward`** (`opt/forward_backward.py`): generic tight-frame primal prox
-  written ONCE against the Regulariser Protocol:
-  `x + (1/ν)·Ψ(prox_g(Ψᵀx) − Ψᵀx)`.
+- **`ForwardBackward`** (`opt/forward_backward.py`) applies the tight-frame
+  primal prox `x + (1/ν)·Ψ(prox_g(Ψᵀx) − Ψᵀx)` through the Regulariser Protocol.
+  **Step-size caveat (#460).** With the exact Hessian norm, the PFB gradient
+  has Lipschitz constant `L = hessnorm / γ`. The step `2γ / hessnorm = 2/L`
+  is at the unaccelerated stability boundary and twice the standard FISTA
+  bound. Changing γ in the preset scales the gradient and step reciprocally.
+  FISTA is enabled by default when selecting the forward-backward backend
+  for SARA. SARA defaults to primal-dual, and the ISTA preset disables
+  acceleration.
 - **Positivity** is a plain in-place callable (`prox/positivity.positivity_prox(mode)`,
   modes 0/1/2 → None/`positivity`/`positivity_band`) passed as `primal_prox` to the
   backward solver's constructor.

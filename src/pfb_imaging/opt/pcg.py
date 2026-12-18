@@ -189,7 +189,8 @@ def cg_inplace(aop, b, x0=None, tol=1e-5, maxit=500, minit=100, verbosity=1, rep
             Omit to start from zeros. Copy read-only Ray results before use.
         tol: Tolerance on the relative change of the solution.
         maxit: Upper limit on iterations.
-        minit: Minimum iterations before a small step can stop the solve.
+        minit: Minimum iterations before the tolerance test can stop the solve.
+            A zero initial residual, stalling or the iteration limit can stop it earlier.
         verbosity: Zero suppresses progress, one logs status, two adds progress.
         report_freq: Positive interval between progress messages.
         info: Optional dictionary to receive ``iters``, ``eps``, ``status`` and
@@ -254,7 +255,9 @@ def pcg_numba(
         precond: Approximate inverse applied to the residual. Defaults to the identity.
         tol: Tolerance on the relative change of the solution.
         maxit: Upper limit on iterations.
-        minit: Minimum iterations before a small step can stop the solve.
+        minit: Minimum iterations before the tolerance test can stop the solve.
+            A zero initial preconditioned residual, stalling or the iteration
+            limit can stop it earlier.
         verbosity: Zero suppresses progress, one logs status, two adds progress.
         report_freq: Positive interval between progress messages.
         backtrack: Unused compatibility argument.
@@ -263,7 +266,8 @@ def pcg_numba(
             elapsed ``time`` in seconds instead of a final log message.
 
     Returns:
-        The solution or, when requested, the pair ``(x, aop(x) - b)``.
+        The solution or, when requested, the pair ``(x, r)``. The recurrence
+        residual ``r`` approximates ``aop(x) - b`` up to rounding error.
         A zero initial preconditioned residual returns just the starting array,
         even when ``return_resid`` is true.
 
@@ -358,7 +362,7 @@ class PCG:
     Args:
         tol: CG convergence tolerance.
         maxit: Maximum CG iterations.
-        minit: Minimum CG iterations.
+        minit: Minimum iterations for the tolerance test. A stalled solve may stop earlier.
         verbosity: 0 silent, > 1 per-iteration reporting.
         report_freq: Reporting cadence at verbosity > 1.
     """

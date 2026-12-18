@@ -20,15 +20,24 @@ log = pfb_logging.get_logger("FB")
 class ForwardBackward:
     """Forward-backward solver for ``min_x f(x) + lam * R(x)``.
 
-    At each iteration computes ``x = tight_frame_prox(y - step * grad(y), lam)``
-    with optional FISTA momentum on ``y``.
+    Each iteration takes a gradient step from ``y``, then applies the
+    tight-frame proximal operator with strength ``step * lam``.
+
+    Warning:
+        This class defaults to FISTA acceleration. If the gradient has
+        Lipschitz bound ``L = hessnorm / gamma``, the implemented step
+        ``2 * gamma / hessnorm`` equals ``2 / L``, twice the standard FISTA
+        step bound of ``1 / L``. The usual FISTA convergence guarantee
+        therefore does not apply with that bound. In the PFB presets,
+        the same positive ``gamma`` also divides the gradient, so reducing
+        it alone leaves the ratio of the step to the bound unchanged.
 
     Args:
         tol: Convergence tolerance on relative primal change.
         maxit: Maximum iterations, at least 1.
         report_freq: Log every this many iterations at verbosity > 1.
         verbosity: 0 silent, 1 convergence message, 2 per-iter logging.
-        gamma: Step-size safety factor; ``step = 2 * gamma / hessnorm``.
+        gamma: Positive factor in the gradient step ``2 * gamma / hessnorm``.
         acceleration: Enable FISTA momentum (ISTA when False).
         on_converge: Optional ``cb(x, k, eps) -> bool`` fired when
             ``eps < tol``; return False to continue iterating.
