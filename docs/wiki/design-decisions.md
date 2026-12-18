@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T16:18:45Z
-last_verified_commit: e9efa13
+timestamp: 2026-12-18T16:24:33Z
+last_verified_commit: d6370ee
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -1168,9 +1168,13 @@ update it (and this page's `last_verified_commit`) in the same session.
   fit settings as the regular model. The update includes noise, so use the regular model
   for self-calibration. Export is opt-in because a dense fit keeps one component per pixel,
   with a value and slope per fitted band in the multiband tent case, then renders the cube
-  again. The driver releases the solver before this fit. It clears any previous export for
-  this suffix before the major cycle, including when skipping the export, and removes a
-  partial store if the fit fails. Both fits are outputs only (D49).
+  again. The driver releases the solver before this fit. Before the major cycle it clears
+  only exports with the `pfb-mopped` root attribute, including when skipping the export.
+  A regular model with suffix `main_mopped` occupies the same path as a mopped export
+  with suffix `main`, so deconv refuses symlinks and unmarked stores. It fits to a temporary
+  store and publishes the marked result only on success. Object-store moves can be
+  non-atomic, so publication failures stop the run for inspection. Both fits are outputs
+  only (D49).
   **The mop right-hand side is the pure data gradient, never the `--eta-in-grad`-corrected
   one.** "Near perfect residual" means the *data* residual is near zero, so the direction
   wanted is `M⁻¹r_data`. Solving against `r_data − K⁻¹m` instead collapses the mop to nothing
