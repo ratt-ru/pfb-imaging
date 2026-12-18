@@ -243,14 +243,14 @@ class _BandWorkerImpl:
         # rasters are (Y, X)-ordered end to end (wiki D19): axis 0 = ny
         # every synthesis here consumes its coefficients (hdot_inplace), so
         # the jitclass needs no coefficient-sized working copy
-        self._psib = psi_band_maker_nocopyt(ny, nx, bases, nlevel, synthesis_scratch=False)
+        self._psib = psi_band_maker_nocopyt(nx, ny, bases, nlevel, synthesis_scratch=False)
         # pre-allocate output buffers (reused every call; the jitclass zeros
         # them internally) and trigger JIT compilation
-        self._alphao = np.empty((self._psib.nbasis, self._psib.nxmax, self._psib.nymax))
+        self._alphao = np.empty((self._psib.nbasis, self._psib.nymax, self._psib.nxmax))
         self._xo = self._image_out(1, ny, nx)[0]
         self._psib.dot(np.zeros((ny, nx)), self._alphao)
         self._psib.hdot_inplace(self._alphao, self._xo)
-        return int(self._psib.nxmax), int(self._psib.nymax)
+        return int(self._psib.nymax), int(self._psib.nxmax)
 
     @_timed
     def psi_dot(self, x):

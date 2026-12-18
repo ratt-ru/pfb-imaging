@@ -7,7 +7,7 @@ from numpy.testing import assert_allclose
 from scipy.ndimage import gaussian_filter
 
 from pfb_imaging.deconv import Regulariser
-from pfb_imaging.operators.psi import IdentityPsi, Psi, PsiNocopyt
+from pfb_imaging.operators.psi import IdentityPsi, PsiNocopyt
 from pfb_imaging.prox import l21 as l21_mod
 from pfb_imaging.prox.l1 import L1
 from pfb_imaging.prox.l21 import L21, mad_rms
@@ -19,7 +19,7 @@ def test_l1_is_soft_threshold():
     assert isinstance(reg, Regulariser)
 
     rng = np.random.default_rng(1)
-    v = rng.standard_normal((nband, 1, nx, ny))
+    v = rng.standard_normal((nband, 1, ny, nx))
     vout = np.zeros_like(v)
     lam, sigma = 0.3, 2.0
     reg.prox(v, vout, lam, sigma=sigma)
@@ -53,20 +53,20 @@ class SlicePsi:
     def dot(self, x, v):
         v[:] = 0.0
         for b in range(self.nbasis):
-            v[:, b, : self.nx, : self.ny] = x
+            v[:, b, : self.ny, : self.nx] = x
 
     def hdot(self, v, xout):
-        xout[:] = v[:, :, : self.nx, : self.ny].sum(axis=1)
+        xout[:] = v[:, :, : self.ny, : self.nx].sum(axis=1)
 
 
 def _l21_reg(nband=2, nx=8, ny=8, nbasis=2, npad=4, **kwargs):
-    psi = SlicePsi(nband, nx, ny, nbasis, nx + npad, ny + npad)
+    psi = SlicePsi(nband, nx, ny, nbasis, ny + npad, nx + npad)
     return L21(psi, bases=("self", "db1"), rmsfactor=1.0, alpha=2.0, **kwargs), psi
 
 
 def test_l21_shrinks_by_absolute_band_sum() -> None:
     """Absolute band sums cancel, exceed the threshold or equal it, respectively."""
-    reg = L21(IdentityPsi(2, 1, 3), bases=("self",))
+    reg = L21(IdentityPsi(2, 3, 1), bases=("self",))
     reg.l1weight[...] = [2.0, 4.0, 2.0]
     lam, sigma = 0.5, 2.0
     # Signed sums [0, -4, 1] against thresholds [1, 2, 1].
@@ -83,7 +83,7 @@ def test_l21_shrinks_by_absolute_band_sum() -> None:
 
 def test_l21_reweighting_lifecycle():
     """Broadcast the image scale across both bases, including a very bright coefficient."""
-    reg, _ = _l21_reg(nx=1, ny=4, npad=0)
+    reg, _ = _l21_reg(nx=4, ny=1, npad=0)
     assert not reg.reweight_active
 
     # The band sum has two nonzero entries, 1 and 5, giving an rms of 2.
@@ -99,11 +99,11 @@ def test_l21_reweighting_lifecycle():
 def test_l21_reweighting_survives_zero_update():
     """All-zero update (empty per-basis coefficients) must not poison the weights with NaN."""
     reg, psi = _l21_reg()
-    reg.init_reweighting(np.zeros((psi.nband, psi.nx, psi.ny)))
+    reg.init_reweighting(np.zeros((psi.nband, psi.ny, psi.nx)))
     assert reg.reweight_active
 
     rng = np.random.default_rng(7)
-    model = np.abs(rng.standard_normal((psi.nband, psi.nx, psi.ny)))
+    model = np.abs(rng.standard_normal((psi.nband, psi.ny, psi.nx)))
     reg.update_weights(model)
     assert np.isfinite(reg.l1weight).all()
 
@@ -124,7 +124,7 @@ def _rms_comps(reg):
 
 def _noisy_update_with_bright_source(psi, seed=12):
     rng = np.random.default_rng(seed)
-    update = rng.standard_normal((psi.nband, psi.nx, psi.ny))
+    update = rng.standard_normal((psi.nband, psi.ny, psi.nx))
     update[:, :4, :4] += 200.0  # unsubtracted bright structure
     return update
 
@@ -161,8 +161,8 @@ def test_l21_robust_rms_falls_back_to_the_std_when_the_mad_is_zero(monkeypatch):
     warnings = []
     monkeypatch.setattr(l21_mod.log, "warning", lambda msg, *a, **k: warnings.append(msg))
     reg, psi = _l21_reg(robust_rms=True)
-    update = np.full((psi.nband, psi.nx, psi.ny), 0.5)  # band sum 1.0 everywhere ...
-    update[:, 0, :] = np.arange(psi.ny)[None, :] + 2.0  # ... except one row: MAD is 0
+    update = np.full((psi.nband, psi.ny, psi.nx), 0.5)  # band sum 1.0 everywhere ...
+    update[:, 0, :] = np.arange(psi.nx)[None, :] + 2.0  # ... except one row: MAD is 0
     reg.init_reweighting(update)
     assert_allclose(_rms_comps(reg), np.std(update.sum(axis=0)), rtol=1e-12)
     assert sum("MAD" in w for w in warnings) == 1
@@ -183,7 +183,7 @@ def test_l21_image_rms_matches_every_bases_coefficient_std_on_psf_correlated_noi
     n, bases = 128, ("self", "db1", "db2")
     rng = np.random.default_rng(13)
     update = gaussian_filter(rng.standard_normal((n, n)), 2.0)[None]
-    psi = Psi(1, n, n, bases, 2, 1)
+    psi = PsiNocopyt(1, n, n, bases, 2, 1)
     coeffs = np.zeros((1, psi.nbasis, psi.nymax, psi.nxmax))
     psi.dot(update, coeffs)
     per_basis_std = [np.std(c[c != 0]) for c in coeffs[0]]
@@ -202,7 +202,7 @@ def test_l21_zero_scale_falls_back_to_unit_rms_comps(robust_rms, monkeypatch):
     warnings = []
     monkeypatch.setattr(l21_mod.log, "warning", lambda msg, *a, **k: warnings.append(msg))
     reg, psi = _l21_reg(robust_rms=robust_rms)
-    update = np.zeros((psi.nband, psi.nx, psi.ny))
+    update = np.zeros((psi.nband, psi.ny, psi.nx))
     update[:, 3, 3] = 1.0
     reg.init_reweighting(update)
     assert_allclose(_rms_comps(reg), 1.0)
@@ -212,16 +212,16 @@ def test_l21_zero_scale_falls_back_to_unit_rms_comps(robust_rms, monkeypatch):
 
 
 @pytest.mark.parametrize("robust", [False, True])
-@pytest.mark.parametrize("transposed", [False, True])
-def test_level_rms_weights_match_independent_wavelet_groups(robust, transposed):
+def test_level_rms_weights_match_independent_wavelet_groups(robust: bool) -> None:
     """Compare every packed weight to an independent PyWavelets decomposition."""
 
     rng = np.random.default_rng(440)
     bases = ("db2", "self", "db1")
     shape = (2, 32, 44)
+    nband, ny, nx = shape
     update = gaussian_filter(rng.normal(size=shape), sigma=(0, 2, 0.8))
     model = rng.normal(size=shape)
-    psi = (Psi if transposed else PsiNocopyt)(*shape, bases, 2, 1)
+    psi = PsiNocopyt(nband, nx, ny, bases, 2, 1)
     reg = L21(psi, bases, alpha=4, robust_rms=robust, coefficient_rms_per="level")
     reg.init_reweighting(update)
     reg.update_weights(model)
@@ -247,7 +247,7 @@ def test_level_rms_weights_match_independent_wavelet_groups(robust, transposed):
         c = updates.pop(key)
         scale = (mad_rms if robust else np.std)(c[c != 0])
         expected = 2.0 / (1 + (np.abs(models[key]) / scale) ** 4)
-        assert_allclose(reg.l1weight[idx], expected.T if transposed else expected, atol=1e-12)
+        assert_allclose(reg.l1weight[idx], expected, atol=1e-12)
         assert not covered[idx].any()
         covered[idx] = True
     assert not updates
@@ -255,7 +255,7 @@ def test_level_rms_weights_match_independent_wavelet_groups(robust, transposed):
 
 
 def test_level_rms_zero_groups_and_refresh():
-    psi = PsiNocopyt(1, 16, 24, ("db1",), 2, 1)
+    psi = PsiNocopyt(1, 24, 16, ("db1",), 2, 1)
     reg = L21(psi, ("db1",), coefficient_rms_per="level", robust_rms=True)
     model = np.random.default_rng(440).normal(size=(1, 16, 24))
     reg.init_reweighting(np.zeros_like(model))
@@ -272,7 +272,8 @@ def test_level_rms_zero_groups_and_refresh():
 @pytest.mark.parametrize("mode", ["basis", "level"])
 def test_constant_nonzero_image_uses_unit_scale(robust: bool, mode: str) -> None:
     update = np.full((1, 128, 128), 3e-6)
-    reg = L21(IdentityPsi(*update.shape), ("self",), coefficient_rms_per=mode, robust_rms=robust)
+    nband, ny, nx = update.shape
+    reg = L21(IdentityPsi(nband, nx, ny), ("self",), coefficient_rms_per=mode, robust_rms=robust)
     reg.init_reweighting(update)
     reg.update_weights(update)
     assert_allclose(reg.l1weight, 2 / (1 + update**2), rtol=1e-14)
@@ -281,7 +282,8 @@ def test_constant_nonzero_image_uses_unit_scale(robust: bool, mode: str) -> None
 @pytest.mark.parametrize("robust", [False, True])
 def test_identity_level_weights_use_full_band_sum(robust: bool) -> None:
     update = np.arange(24.0).reshape(2, 3, 4)
-    reg = L21(IdentityPsi(*update.shape), ("self",), coefficient_rms_per="level", robust_rms=robust)
+    nband, ny, nx = update.shape
+    reg = L21(IdentityPsi(nband, nx, ny), ("self",), coefficient_rms_per="level", robust_rms=robust)
     reg.init_reweighting(update)
     reg.update_weights(update)
     summed = update.sum(axis=0)

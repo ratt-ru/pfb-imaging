@@ -34,22 +34,16 @@ For a dictionary of bases acting across image bands, see
 
 from pfb_imaging.wavelets.wavelets import (
     coeff_size,
-    copyt,
-    dwt2d,
     dwt2d_nocopyt,
-    idwt2d,
     idwt2d_nocopyt,
     idwt2d_nocopyt_inplace,
     signal_size,
 )
 
 __all__ = [
-    "dwt2d",
     "dwt2d_nocopyt",
-    "idwt2d",
     "idwt2d_nocopyt",
     "idwt2d_nocopyt_inplace",
     "signal_size",
     "coeff_size",
-    "copyt",
 ]

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_almost_equal
 
-from pfb_imaging.operators.psi import Psi, PsiNocopyt, psi_band_maker_nocopyt
+from pfb_imaging.operators.psi import PsiNocopyt, psi_band_maker_nocopyt
 from pfb_imaging.prox.prox_21m import (
     dual_update,
     dual_update_numba,
@@ -23,16 +23,16 @@ DICTIONARIES = [(64, 78, 1, 1), (90, 64, 6, 2)]
 
 
 def _analysis(rng, nx, ny, nband, nlevels):
-    psi = Psi(nband, nx, ny, BASES, nlevels, nthreads=1)
+    psi = PsiNocopyt(nband, nx, ny, BASES, nlevels, nthreads=1)
     spectrum = (1.0 + 0.1 * np.arange(nband)) ** (-0.7)
-    image = rng.standard_normal((nx, ny)) * spectrum[:, None, None]
+    image = rng.standard_normal((ny, nx)) * spectrum[:, None, None]
     coeffs = rng.standard_normal((nband, psi.nbasis, psi.nymax, psi.nxmax))
     psi.dot(image, coeffs)
     return psi, image, coeffs
 
 
-@pmp("operator,nband", [(Psi, 1), (PsiNocopyt, 2)])
-def test_psi_threads_are_local_to_each_transform(operator: type[Psi] | type[PsiNocopyt], nband: int) -> None:
+@pmp("nband", [1, 2])
+def test_psi_threads_are_local_to_each_transform(nband: int) -> None:
     """Read the actual Numba mask where each band runs, without timing kernels."""
 
     def record_mask(source: np.ndarray, out: np.ndarray) -> None:
@@ -42,7 +42,7 @@ def test_psi_threads_are_local_to_each_transform(operator: type[Psi] | type[PsiN
     caller = min(2, numba.config.NUMBA_NUM_THREADS)
     try:
         numba.set_num_threads(caller)
-        psi = operator(nband, 4, 6, ("self",), 1, nthreads=1)
+        psi = PsiNocopyt(nband, 6, 4, ("self",), 1, nthreads=1)
         assert numba.get_num_threads() == caller
         psi.psib = [SimpleNamespace(dot=record_mask, hdot=record_mask) for _ in range(nband)]
         image = np.zeros((nband, 4, 6))
@@ -120,11 +120,12 @@ def test_hdot_inplace_matches_hdot_without_a_working_copy():
     rng = np.random.default_rng(13)
     full = psi_band_maker_nocopyt(nx, ny, bases, nlevel)
     lean = psi_band_maker_nocopyt(nx, ny, bases, nlevel, synthesis_scratch=False)
-    alpha = np.zeros((full.nbasis, full.nxmax, full.nymax))
-    full.dot(rng.standard_normal((nx, ny)), alpha)
-    want = np.zeros((nx, ny))
+    assert (full.nx, full.ny) == (nx, ny)
+    alpha = np.zeros((full.nbasis, full.nymax, full.nxmax))
+    full.dot(rng.standard_normal((ny, nx)), alpha)
+    want = np.zeros((ny, nx))
     full.hdot(alpha, want)
-    got = np.zeros((nx, ny))
+    got = np.zeros((ny, nx))
     lean.hdot_inplace(alpha.copy(), got)
     np.testing.assert_allclose(got, want, rtol=1e-13, atol=1e-13)
     with pytest.raises(ValueError, match="hdot_inplace"):

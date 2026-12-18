@@ -1,4 +1,3 @@
-# ruff: noqa
 """
 Profile downsampling and upsampling convolutions in isolation.
 
@@ -17,7 +16,10 @@ from time import time
 import numba
 import numpy as np
 
-# ── OLD convolutions: generic loop, no fastmath, no unrolling, inlined ──────────
+from pfb_imaging.wavelets import coeff_size, signal_size
+from pfb_imaging.wavelets.convolutions import downsampling_convolution, upsampling_convolution_valid_sf
+
+# ── OLD convolutions: generic loop, no fastmath, no unrolling ──────────
 
 
 @numba.njit(nogil=True, cache=False, inline="never", fastmath=False)
@@ -93,203 +95,15 @@ def old_upsampling_convolution_valid_sf(input, filter, output):
         o += 2
 
 
-# ── NEW convolutions: unrolled + fastmath (copy from wavelets.py) ──────
-
-
-@numba.njit(nogil=True, cache=False, inline="never", fastmath=True)
-def new_downsampling_convolution(input, output, filter, step):
-    i = step - 1
-    o = 0
-    input_size = input.shape[0]
-    filter_size = filter.shape[0]
-
-    # left boundary overhang
-    while i < filter_size and i < input_size:
-        fsum = input.dtype.type(0)
-        j = 0
-        while j <= i:
-            fsum += filter[j] * input[i - j]
-            j += 1
-        output[o] = fsum
-        i += step
-        o += 1
-
-    # center — unrolled for common filter sizes
-    if filter_size == 2:
-        f0, f1 = filter[0], filter[1]
-        while i < input_size:
-            output[o] = f0 * input[i] + f1 * input[i - 1]
-            i += step
-            o += 1
-    elif filter_size == 4:
-        f0, f1, f2, f3 = filter[0], filter[1], filter[2], filter[3]
-        while i < input_size:
-            output[o] = f0 * input[i] + f1 * input[i - 1] + f2 * input[i - 2] + f3 * input[i - 3]
-            i += step
-            o += 1
-    elif filter_size == 6:
-        f0, f1, f2, f3, f4, f5 = filter[0], filter[1], filter[2], filter[3], filter[4], filter[5]
-        while i < input_size:
-            output[o] = (
-                f0 * input[i]
-                + f1 * input[i - 1]
-                + f2 * input[i - 2]
-                + f3 * input[i - 3]
-                + f4 * input[i - 4]
-                + f5 * input[i - 5]
-            )
-            i += step
-            o += 1
-    elif filter_size == 8:
-        f0, f1, f2, f3 = filter[0], filter[1], filter[2], filter[3]
-        f4, f5, f6, f7 = filter[4], filter[5], filter[6], filter[7]
-        while i < input_size:
-            output[o] = (
-                f0 * input[i]
-                + f1 * input[i - 1]
-                + f2 * input[i - 2]
-                + f3 * input[i - 3]
-                + f4 * input[i - 4]
-                + f5 * input[i - 5]
-                + f6 * input[i - 6]
-                + f7 * input[i - 7]
-            )
-            i += step
-            o += 1
-    elif filter_size == 10:
-        f0, f1, f2, f3, f4 = filter[0], filter[1], filter[2], filter[3], filter[4]
-        f5, f6, f7, f8, f9 = filter[5], filter[6], filter[7], filter[8], filter[9]
-        while i < input_size:
-            output[o] = (
-                f0 * input[i]
-                + f1 * input[i - 1]
-                + f2 * input[i - 2]
-                + f3 * input[i - 3]
-                + f4 * input[i - 4]
-                + f5 * input[i - 5]
-                + f6 * input[i - 6]
-                + f7 * input[i - 7]
-                + f8 * input[i - 8]
-                + f9 * input[i - 9]
-            )
-            i += step
-            o += 1
-    else:
-        while i < input_size:
-            fsum = input.dtype.type(0)
-            j = 0
-            while j < filter_size:
-                fsum += input[i - j] * filter[j]
-                j += 1
-            output[o] = fsum
-            i += step
-            o += 1
-
-    # center (filter wider than input)
-    while i < filter_size:
-        fsum = input.dtype.type(0)
-        j = i - input_size + 1
-        while j <= i:
-            fsum += filter[j] * input[i - j]
-            j += 1
-        output[o] = fsum
-        i += step
-        o += 1
-
-    # right boundary overhang
-    while i < input_size + filter_size - 1:
-        fsum = input.dtype.type(0)
-        j = i - input_size + 1
-        while j < filter_size:
-            fsum += filter[j] * input[i - j]
-            j += 1
-        output[o] = fsum
-        i += step
-        o += 1
-
-
-@numba.njit(nogil=True, cache=False, inline="never", fastmath=True)
-def new_upsampling_convolution_valid_sf(input, filter, output):
-    input_size = input.shape[0]
-    filter_size = filter.shape[0]
-    output_size = output.shape[0]
-    o = 0
-    i = (filter_size // 2) - 1
-
-    if filter_size == 2:
-        f0, f1 = filter[0], filter[1]
-        while i < input_size and o < output_size:
-            x0 = input[i]
-            output[o] += f0 * x0
-            output[o + 1] += f1 * x0
-            i += 1
-            o += 2
-    elif filter_size == 4:
-        f0, f1, f2, f3 = filter[0], filter[1], filter[2], filter[3]
-        while i < input_size and o < output_size:
-            x0 = input[i]
-            x1 = input[i - 1]
-            output[o] += f0 * x0 + f2 * x1
-            output[o + 1] += f1 * x0 + f3 * x1
-            i += 1
-            o += 2
-    elif filter_size == 6:
-        f0, f1, f2, f3, f4, f5 = filter[0], filter[1], filter[2], filter[3], filter[4], filter[5]
-        while i < input_size and o < output_size:
-            x0 = input[i]
-            x1 = input[i - 1]
-            x2 = input[i - 2]
-            output[o] += f0 * x0 + f2 * x1 + f4 * x2
-            output[o + 1] += f1 * x0 + f3 * x1 + f5 * x2
-            i += 1
-            o += 2
-    elif filter_size == 8:
-        f0, f1, f2, f3 = filter[0], filter[1], filter[2], filter[3]
-        f4, f5, f6, f7 = filter[4], filter[5], filter[6], filter[7]
-        while i < input_size and o < output_size:
-            x0 = input[i]
-            x1 = input[i - 1]
-            x2 = input[i - 2]
-            x3 = input[i - 3]
-            output[o] += f0 * x0 + f2 * x1 + f4 * x2 + f6 * x3
-            output[o + 1] += f1 * x0 + f3 * x1 + f5 * x2 + f7 * x3
-            i += 1
-            o += 2
-    elif filter_size == 10:
-        f0, f1, f2, f3, f4 = filter[0], filter[1], filter[2], filter[3], filter[4]
-        f5, f6, f7, f8, f9 = filter[5], filter[6], filter[7], filter[8], filter[9]
-        while i < input_size and o < output_size:
-            x0 = input[i]
-            x1 = input[i - 1]
-            x2 = input[i - 2]
-            x3 = input[i - 3]
-            x4 = input[i - 4]
-            output[o] += f0 * x0 + f2 * x1 + f4 * x2 + f6 * x3 + f8 * x4
-            output[o + 1] += f1 * x0 + f3 * x1 + f5 * x2 + f7 * x3 + f9 * x4
-            i += 1
-            o += 2
-    else:
-        stopping_criteria = filter_size // 2
-        while i < input_size and o < output_size:
-            sum_even = input.dtype.type(0)
-            sum_odd = input.dtype.type(0)
-            j = 0
-            j2 = 0
-            while j < stopping_criteria:
-                input_element = input[i - j]
-                sum_even += filter[j2] * input_element
-                sum_odd += filter[j2 + 1] * input_element
-                j += 1
-                j2 += 2
-            output[o] += sum_even
-            output[o + 1] += sum_odd
-            i += 1
-            o += 2
+# Numba cannot inspect ASM or LLVM for cached code. Compile the production
+# functions without a disk cache so the SIMD report also works on repeat runs.
+new_downsampling_convolution = numba.njit(nogil=True, fastmath=True)(downsampling_convolution.py_func)
+new_upsampling_convolution_valid_sf = numba.njit(nogil=True, fastmath=True)(upsampling_convolution_valid_sf.py_func)
 
 
 # ── Row-loop wrappers (simulate how DWT calls the convolutions) ────────
 # These apply the convolution to every row of a 2D array, which is the
-# actual hot loop pattern in dwt2d_level / idwt2d_level.
+# actual hot loop pattern in dwt2d_level_nocopyt / idwt2d_level_nocopyt.
 
 
 @numba.njit(nogil=True, cache=False)
@@ -309,10 +123,6 @@ def apply_upsample_rows(input_2d, filt, output_2d, func):
 
 
 # ── Profiling ──────────────────────────────────────────────────────────
-
-
-def coeff_size(nsignal, nfilter):
-    return (nsignal + nfilter - 1) // 2
 
 
 def profile_downsampling(size, wavelet, warmup, repeats):
@@ -375,8 +185,7 @@ def profile_upsampling(size, wavelet, warmup, repeats):
     rng = np.random.default_rng(42)
     input_2d = rng.standard_normal((size, ncols_in))
 
-    # output size: 2*ncols_in - filter_length + 2
-    ncols_out = 2 * ncols_in - filter_length + 2
+    ncols_out = signal_size(ncols_in, filter_length)
     out_old = np.zeros((size, ncols_out))
     out_new = np.zeros((size, ncols_out))
 
@@ -422,8 +231,6 @@ def profile_upsampling(size, wavelet, warmup, repeats):
 def print_result(label, times_old, times_new, max_diff):
     med_old = np.median(times_old) * 1000
     med_new = np.median(times_new) * 1000
-    min_old = np.min(times_old) * 1000
-    min_new = np.min(times_new) * 1000
     speedup = np.median(times_old) / np.median(times_new)
 
     print(f"  {label:40s}  {med_old:7.2f}ms  {med_new:7.2f}ms  {speedup:5.2f}x  {max_diff:.1e}")
@@ -508,25 +315,6 @@ def inspect_simd(func, sig, label):
 def print_simd_report():
     """Compile all key convolution functions and report SIMD usage."""
     f64_1d = numba.types.Array(numba.float64, 1, "C")
-
-    # trigger compilation with real data
-    n = 64
-    arr1d = np.zeros(n)
-    out1d = np.zeros(n)
-    filt = np.array([0.5, 0.5])
-
-    new_downsampling_convolution(arr1d, out1d[:32], filt, 2)
-    new_upsampling_convolution_valid_sf(arr1d[:32], filt, out1d)
-    old_downsampling_convolution(arr1d, out1d[:32], filt, 2)
-    old_upsampling_convolution_valid_sf(arr1d[:32], filt, out1d)
-
-    # also compile with longer filters to see if vectorization kicks in
-    filt8 = np.zeros(8)  # db4 filter length
-    filt10 = np.zeros(10)  # db5 filter length
-    new_downsampling_convolution(arr1d, out1d[:32], filt8, 2)
-    old_downsampling_convolution(arr1d, out1d[:32], filt8, 2)
-    new_downsampling_convolution(arr1d, out1d[:32], filt10, 2)
-    old_downsampling_convolution(arr1d, out1d[:32], filt10, 2)
 
     functions_to_inspect = [
         (
@@ -619,10 +407,12 @@ def print_simd_report():
     old_packed = old_asm_results.get("SSE (packed double)", 0) + old_asm_results.get("AVX (v-prefix double)", 0)
 
     print(
-        f"    FMA instructions:  OLD={old_fma}  NEW={new_fma}  {'✓ fastmath enables FMA' if new_fma > old_fma else '✗ no FMA difference'}"
+        f"    FMA instructions:  OLD={old_fma}  NEW={new_fma}  "
+        f"{'✓ fastmath enables FMA' if new_fma > old_fma else '✗ no FMA difference'}"
     )
     print(
-        f"    Packed SIMD ops:   OLD={old_packed}  NEW={new_packed}  {'✓ vectorized' if new_packed > 0 else '✗ scalar only'}"
+        f"    Packed SIMD ops:   OLD={old_packed}  NEW={new_packed}  "
+        f"{'✓ vectorized' if new_packed > 0 else '✗ scalar only'}"
     )
     print(f"    YMM (256-bit) use: OLD={old_ymm}  NEW={new_ymm}  {'✓ AVX width' if new_ymm > old_ymm else '—'}")
     print()

@@ -18,7 +18,7 @@ def test_lasso_analytic(acceleration, lam):
     """min 0.5||x - b||^2 + lam||x||_1 -> soft threshold of b."""
     nband, nx, ny = 1, 50, 4
     rng = np.random.default_rng(0)
-    b = rng.standard_normal((nband, nx, ny))
+    b = rng.standard_normal((nband, ny, nx))
 
     reg = L1(IdentityPsi(nband, nx, ny))
     fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0, gamma=0.45, acceleration=acceleration)
@@ -37,8 +37,8 @@ def test_generic_tight_frame_matches_handcoded_l21():
     from pfb_imaging.prox.prox_21m import prox_21m_numba
     from tests.test_regularisers import SlicePsi
 
-    nband, nx, ny, nbasis = 2, 8, 8, 2
-    psi = SlicePsi(nband, nx, ny, nbasis, nx + 4, ny + 4)
+    nband, nx, ny, nbasis = 2, 8, 6, 2
+    psi = SlicePsi(nband, nx, ny, nbasis, ny + 4, nx + 4)
     reg = L21(psi, bases=("self", "db1"))
     nu = 2.0
     reg.nu = nu
@@ -47,7 +47,7 @@ def test_generic_tight_frame_matches_handcoded_l21():
     fb.setup(reg, hessnorm=1.0)
 
     rng = np.random.default_rng(5)
-    x = rng.standard_normal((nband, nx, ny))
+    x = rng.standard_normal((nband, ny, nx))
     lam = 0.3
 
     # reference: the deleted L21ForwardBackward.prox, hand-coded
@@ -72,7 +72,7 @@ def test_on_converge_continues_iteration():
         return len(calls) >= 3  # keep going twice, stop on the third event
 
     nband, nx, ny = 1, 10, 1
-    b = np.ones((nband, nx, ny))
+    b = np.ones((nband, ny, nx))
     reg = L1(IdentityPsi(nband, nx, ny))
     fb = ForwardBackward(tol=1e-6, maxit=1000, verbosity=0, gamma=0.45, on_converge=cb)
     fb.setup(reg, hessnorm=1.0)
@@ -85,7 +85,7 @@ def test_primal_prox_applied():
     from pfb_imaging.prox.positivity import positivity
 
     nband, nx, ny = 1, 20, 1
-    b = np.linspace(-1, 1, nx).reshape(nband, nx, ny)
+    b = np.linspace(-1, 1, nx).reshape(nband, ny, nx)
     reg = L1(IdentityPsi(nband, nx, ny))
     fb = ForwardBackward(tol=1e-10, maxit=2000, verbosity=0, gamma=0.45, primal_prox=positivity)
     fb.setup(reg, hessnorm=1.0)
@@ -113,7 +113,7 @@ def test_solve_raises_without_setup_or_grad():
 def test_section_clock_covers_every_iteration_section():
     """Every section of the loop is charged, and the total is the loop's time."""
     nband, nx, ny = 1, 16, 4
-    b = np.random.default_rng(1).standard_normal((nband, nx, ny))
+    b = np.random.default_rng(1).standard_normal((nband, ny, nx))
     fb = ForwardBackward(tol=0.0, maxit=5, verbosity=0, gamma=0.45)
     fb.setup(L1(IdentityPsi(nband, nx, ny)), hessnorm=1.0)
     fb.set_grad(lambda x: x - b)

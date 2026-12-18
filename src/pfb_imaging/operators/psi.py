@@ -8,17 +8,38 @@ reconstructing a complete analysis yields ``nbasis`` times the input.
 
 Wavelet synthesis reconstructs pairs of samples. Both image dimensions
 must be even for any wavelet basis. An identity-only dictionary accepts
-odd dimensions.
+odd dimensions. An intermediate approximation can have an odd length.
+Synthesis crops its padded reconstruction before placing it back into
+the next level.
 
-Use ``Psi`` and ``PsiNocopyt`` for local comparisons of dictionary layouts.
-Each band runs with its own Numba thread budget. The deconvolution driver
-uses ``PsiNocopytRay`` to share a pool with the Hessian.
+Each constructor takes the width ``nx`` and height ``ny``. Image cubes
+have shape ``(nband, ny, nx)``. All bases preserve the image axis order.
+
+.. list-table:: Dictionary layouts
+   :header-rows: 1
+
+   * - Dictionary
+     - Execution
+     - Coefficients per basis
+   * - :class:`PsiNocopytRay`
+     - Deconvolution, with a worker pool shared with the Hessian
+     - Packed wavelet planes or the identity image
+   * - :class:`PsiNocopyt`
+     - Local transforms with a Numba thread budget per band
+     - Same packing as the worker pool
+   * - :class:`IdentityPsi`
+     - Image-domain regularisation
+     - One image plane per band
+
+To migrate from the removed transposing ``Psi`` dictionary, use
+:class:`PsiNocopyt` and swap the last two axes of saved coefficients
+once, even for square images. Coefficients from the previous
+``PsiNocopyt`` and ``PsiNocopytRay`` already have the current layout.
 """
 
 from __future__ import annotations
 
 import concurrent.futures as cf
-from collections import OrderedDict
 from collections.abc import Sequence
 
 import numba
@@ -28,30 +49,26 @@ from numba import typed, types
 from numba.experimental import jitclass
 
 from pfb_imaging import set_numba_threads
-from pfb_imaging.operators import CoefficientGroups
+from pfb_imaging.operators import CoefficientGroups, PsiOperator
 from pfb_imaging.wavelets import (
     coeff_size,
-    copyt,
-    dwt2d,
     dwt2d_nocopyt,
-    idwt2d,
     idwt2d_nocopyt,
     idwt2d_nocopyt_inplace,
     signal_size,
 )
 
-# ── Bookkeeping (shared by old and nocopyt factories) ────────────────
+_FILTER_TYPE = types.Array(numba.float64, 1, "C")
 
 
 def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
-    """Build per-wavelet, per-level bookkeeping arrays and filter lists.
-
-    Returns a dict with all arrays needed by both PsiBand and PsiBandNocopyt.
-    """
+    """Build the filters, packing offsets and scratch sizes for one band."""
     nbasis = len(bases)
     wavelet_bases = [b for b in bases if b != "self"]
     if wavelet_bases and (nxi % 2 or nyi % 2):
         raise ValueError(f"Wavelet synthesis requires even image dimensions, got {nxi} x {nyi}")
+    if wavelet_bases and nlevel < 1:
+        raise ValueError("Wavelet bases require at least one decomposition level")
     nwavelet = len(wavelet_bases)
 
     is_self = np.zeros(nbasis, dtype=np.bool_)
@@ -64,11 +81,10 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
             wavelet_map[i] = wi
             wi += 1
 
-    arr_type = types.Array(types.float64, 1, "C")
-    dec_lo_list = typed.List.empty_list(arr_type)
-    dec_hi_list = typed.List.empty_list(arr_type)
-    rec_lo_list = typed.List.empty_list(arr_type)
-    rec_hi_list = typed.List.empty_list(arr_type)
+    dec_lo_list = typed.List.empty_list(_FILTER_TYPE)
+    dec_hi_list = typed.List.empty_list(_FILTER_TYPE)
+    rec_lo_list = typed.List.empty_list(_FILTER_TYPE)
+    rec_hi_list = typed.List.empty_list(_FILTER_TYPE)
 
     ix_arr = np.zeros((nwavelet, nlevel, 2), dtype=np.int64)
     iy_arr = np.zeros((nwavelet, nlevel, 2), dtype=np.int64)
@@ -138,7 +154,6 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
 
     return {
         "nbasis": nbasis,
-        "nwavelet": nwavelet,
         "is_self": is_self,
         "wavelet_map": wavelet_map,
         "dec_lo": dec_lo_list,
@@ -158,7 +173,7 @@ def _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel):
     }
 
 
-def _coefficient_groups(band: PsiBand | PsiBandNocopyt, *, transposed: bool = False) -> CoefficientGroups:
+def _coefficient_groups(band: PsiBandNocopyt) -> CoefficientGroups:
     """Yield (basis/row/column index, group name) from the analysis buffer layout.
 
     The low-pass quadrant feeds the next level. Only its final approximation
@@ -166,8 +181,7 @@ def _coefficient_groups(band: PsiBand | PsiBandNocopyt, *, transposed: bool = Fa
     """
     for i in range(band.nbasis):
         if band.is_self[i]:
-            shape = (band.ny, band.nx) if transposed else (band.nx, band.ny)
-            yield (i, slice(0, shape[0]), slice(0, shape[1])), "image"
+            yield (i, slice(0, band.ny), slice(0, band.nx)), "image"
             continue
         w = band.wavelet_map[i]
         for k in range(band.nlevel):
@@ -175,253 +189,14 @@ def _coefficient_groups(band: PsiBand | PsiBandNocopyt, *, transposed: bool = Fa
             ym, ye = band.iy[w, k]
             xl, xh = slice(xm - band.sx[w, k], xm), slice(xm, xe)
             yl, yh = slice(ym - band.sy[w, k], ym), slice(ym, ye)
-            groups = [("horizontal", xh, yl), ("vertical", xl, yh), ("diagonal", xh, yh)]
+            groups = [("horizontal", yh, xl), ("vertical", yl, xh), ("diagonal", yh, xh)]
             if k == band.nlevel - 1:
-                groups.append(("approximation", xl, yl))
-            for name, x, y in groups:
-                index = (i, y, x) if transposed else (i, x, y)
-                yield index, f"L{k + 1} {name}"
+                groups.append(("approximation", yl, xl))
+            for name, rows, cols in groups:
+                yield (i, rows, cols), f"L{k + 1} {name}"
 
 
-# ══════════════════════════════════════════════════════════════════════
-# Old (copyt) PsiBand
-# ══════════════════════════════════════════════════════════════════════
-
-
-def psi_band_maker(nxi, nyi, bases, nlevel):
-    """Build a single-band dictionary with coefficients in transposed axis order.
-
-    Args:
-        nxi: First image dimension, even for wavelet bases.
-        nyi: Second image dimension, even for wavelet bases.
-        bases: Ordered basis names, including ``self`` for the identity if desired.
-        nlevel: Number of levels per wavelet basis.
-
-    Returns:
-        A ``PsiBand`` with reusable scratch buffers.
-
-    Raises:
-        ValueError: A wavelet basis has an odd image dimension or a requested
-            level exceeds the maximum for the image and wavelet.
-    """
-    bk = _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel)
-
-    cbuff = np.zeros((bk["nxmax"], bk["nymax"]))
-    cbufft = np.zeros((bk["nymax"], bk["nxmax"]))
-    alpha = np.zeros((bk["nymax"], bk["nxmax"]))
-    image = np.zeros((nxi, nyi))
-    approx = np.zeros((bk["nxmax"], bk["nymax"]))
-
-    return PsiBand(
-        cbuff,
-        cbufft,
-        alpha,
-        image,
-        approx,
-        bk["ix"],
-        bk["iy"],
-        bk["sx"],
-        bk["sy"],
-        bk["spx"],
-        bk["spy"],
-        bk["dec_lo"],
-        bk["dec_hi"],
-        bk["rec_lo"],
-        bk["rec_hi"],
-        bk["ntotx"],
-        bk["ntoty"],
-        bk["nxmax"],
-        bk["nymax"],
-        bk["nbasis"],
-        bk["is_self"],
-        bk["wavelet_map"],
-        nlevel,
-        nxi,
-        nyi,
-    )
-
-
-arr1d_type = types.Array(numba.float64, 1, "C")
-spec = OrderedDict()
-spec["cbuff"] = numba.float64[:, :]
-spec["cbufft"] = numba.float64[:, :]
-spec["alpha"] = numba.float64[:, :]
-spec["image"] = numba.float64[:, :]
-spec["approx"] = numba.float64[:, :]
-# per-wavelet, per-level arrays
-spec["ix"] = numba.int64[:, :, :]
-spec["iy"] = numba.int64[:, :, :]
-spec["sx"] = numba.int64[:, :]
-spec["sy"] = numba.int64[:, :]
-spec["spx"] = numba.int64[:, :]
-spec["spy"] = numba.int64[:, :]
-# per-wavelet filter lists
-spec["dec_lo"] = types.ListType(arr1d_type)
-spec["dec_hi"] = types.ListType(arr1d_type)
-spec["rec_lo"] = types.ListType(arr1d_type)
-spec["rec_hi"] = types.ListType(arr1d_type)
-# per-wavelet totals
-spec["ntotx"] = numba.int64[:]
-spec["ntoty"] = numba.int64[:]
-# scalars
-spec["nxmax"] = numba.int64
-spec["nymax"] = numba.int64
-spec["nbasis"] = numba.int64
-# basis mapping
-spec["is_self"] = numba.boolean[:]
-spec["wavelet_map"] = numba.int64[:]
-spec["nlevel"] = numba.int64
-spec["nx"] = numba.int64
-spec["ny"] = numba.int64
-
-
-@jitclass(spec)
-class PsiBand(object):
-    """Single-band dictionary with coefficients in transposed axis order.
-
-    Wavelet bases require both image dimensions to be even.
-    Use :func:`psi_band_maker` to allocate the filters and scratch buffers.
-    """
-
-    def __init__(
-        self,
-        cbuff,
-        cbufft,
-        alpha,
-        image,
-        approx,
-        ix,
-        iy,
-        sx,
-        sy,
-        spx,
-        spy,
-        dec_lo,
-        dec_hi,
-        rec_lo,
-        rec_hi,
-        ntotx,
-        ntoty,
-        nxmax,
-        nymax,
-        nbasis,
-        is_self,
-        wavelet_map,
-        nlevel,
-        nx,
-        ny,
-    ):
-        self.cbuff = cbuff
-        self.cbufft = cbufft
-        self.alpha = alpha
-        self.image = image
-        self.approx = approx
-        self.ix = ix
-        self.iy = iy
-        self.sx = sx
-        self.sy = sy
-        self.spx = spx
-        self.spy = spy
-        self.dec_lo = dec_lo
-        self.dec_hi = dec_hi
-        self.rec_lo = rec_lo
-        self.rec_hi = rec_hi
-        self.ntotx = ntotx
-        self.ntoty = ntoty
-        self.nxmax = nxmax
-        self.nymax = nymax
-        self.nbasis = nbasis
-        self.is_self = is_self
-        self.wavelet_map = wavelet_map
-        self.nlevel = nlevel
-        self.nx = nx
-        self.ny = ny
-
-    def dot(self, x, alphao):
-        """Analyse an image and clear unused coefficient slots.
-
-        Args:
-            x: Input plane of shape ``(nx, ny)``.
-            alphao: Writable coefficient array of shape ``(nbasis, nymax, nxmax)``.
-
-        Returns:
-            The populated ``alphao`` array.
-        """
-
-        alphao[...] = 0.0
-
-        for i in range(self.nbasis):
-            if self.is_self[i]:
-                copyt(x, alphao[i, 0 : self.ny, 0 : self.nx])
-                continue
-            wi = self.wavelet_map[i]
-            ntotx = self.ntotx[wi]
-            ntoty = self.ntoty[wi]
-
-            dwt2d(
-                x,
-                alphao[i, 0:ntoty, 0:ntotx],
-                self.cbuff,
-                self.cbufft,
-                self.ix[wi],
-                self.iy[wi],
-                self.sx[wi],
-                self.sy[wi],
-                self.dec_lo[wi],
-                self.dec_hi[wi],
-                self.nlevel,
-                self.approx,
-            )
-
-        return alphao
-
-    def hdot(self, alpha, xo):
-        """Sum the basis reconstructions while preserving the input coefficients.
-
-        Args:
-            alpha: Packed coefficients of shape ``(nbasis, nymax, nxmax)``.
-            xo: Image buffer of shape ``(nx, ny)`` to overwrite.
-
-        Returns:
-            The reconstructed image in ``xo``.
-        """
-        xo[...] = 0.0  # accumulated
-        for i in range(self.nbasis):
-            if self.is_self[i]:
-                copyt(alpha[i, 0 : self.ny, 0 : self.nx], self.image)
-                xo += self.image
-                continue
-            wi = self.wavelet_map[i]
-            ntotx = self.ntotx[wi]
-            ntoty = self.ntoty[wi]
-            idwt2d(
-                alpha[i, 0:ntoty, 0:ntotx],
-                self.image,
-                self.alpha[0:ntoty, 0:ntotx],
-                self.cbuff,
-                self.cbufft,
-                self.ix[wi],
-                self.iy[wi],
-                self.sx[wi],
-                self.sy[wi],
-                self.spx[wi],
-                self.spy[wi],
-                self.rec_lo[wi],
-                self.rec_hi[wi],
-                self.nlevel,
-            )
-
-            xo += self.image
-
-        return xo
-
-
-# ══════════════════════════════════════════════════════════════════════
-# Nocopyt PsiBand — polyphase axis-0 convolutions, no transpose
-# ══════════════════════════════════════════════════════════════════════
-
-
-def compile_band_dictionary():
+def compile_band_dictionary() -> None:
     """Compile ``PsiBandNocopyt``'s constructor and methods on a small band.
 
     Call this before allocating large image cubes. Numba may retain the
@@ -429,19 +204,21 @@ def compile_band_dictionary():
     reference, for the lifetime of the process.
     """
     band = psi_band_maker_nocopyt(64, 64, ("self", "db1"), 1)
-    alpha = np.zeros((band.nbasis, band.nxmax, band.nymax))
+    alpha = np.zeros((band.nbasis, band.nymax, band.nxmax))
     image = np.zeros((64, 64))
     band.dot(image, alpha)
     band.hdot(alpha, image)
     band.hdot_inplace(alpha, image)
 
 
-def psi_band_maker_nocopyt(nxi, nyi, bases, nlevel, synthesis_scratch=True):
+def psi_band_maker_nocopyt(
+    nx: int, ny: int, bases: Sequence[str], nlevel: int, synthesis_scratch: bool = True
+) -> PsiBandNocopyt:
     """Build a single-band dictionary with coefficients in image axis order.
 
     Args:
-        nxi: First image dimension, even for wavelet bases.
-        nyi: Second image dimension, even for wavelet bases.
+        nx: Number of columns, even for wavelet bases.
+        ny: Number of rows, even for wavelet bases.
         bases: Ordered basis names, including ``self`` for the identity if desired.
         nlevel: Number of levels per wavelet basis.
         synthesis_scratch: Allocate the coefficient copy used by ``hdot``.
@@ -452,16 +229,15 @@ def psi_band_maker_nocopyt(nxi, nyi, bases, nlevel, synthesis_scratch=True):
 
     Raises:
         ValueError: A wavelet basis has an odd image dimension or a requested
-            level exceeds the maximum for the image and wavelet.
+            level is outside the valid range for the image and wavelet.
     """
-    bk = _build_wavelet_bookkeeping(nxi, nyi, bases, nlevel)
+    bk = _build_wavelet_bookkeeping(nx, ny, bases, nlevel)
 
-    # cbuff only needs (nxmax, 2*symax) — no cbufft or approx needed
-    symax = int(np.max(bk["sy"])) if bk["sy"].size > 0 else nyi
-    cbuff = np.zeros((bk["nxmax"], 2 * symax))
+    sxmax = int(np.max(bk["sx"])) if bk["sx"].size else nx
+    cbuff = np.zeros((bk["nymax"], 2 * sxmax))
     # alpha working copy for idwt2d_nocopyt
-    alpha = np.zeros((bk["nxmax"], bk["nymax"]) if synthesis_scratch else (0, 0))
-    image = np.zeros((nxi, nyi))
+    alpha = np.zeros((bk["nymax"], bk["nxmax"]) if synthesis_scratch else (0, 0))
+    image = np.zeros((ny, nx))
 
     return PsiBandNocopyt(
         cbuff,
@@ -485,38 +261,38 @@ def psi_band_maker_nocopyt(nxi, nyi, bases, nlevel, synthesis_scratch=True):
         bk["is_self"],
         bk["wavelet_map"],
         nlevel,
-        nxi,
-        nyi,
+        nx,
+        ny,
     )
 
 
-spec_nocopyt = OrderedDict()
-spec_nocopyt["cbuff"] = numba.float64[:, :]
-spec_nocopyt["alpha"] = numba.float64[:, :]
-spec_nocopyt["image"] = numba.float64[:, :]
-spec_nocopyt["ix"] = numba.int64[:, :, :]
-spec_nocopyt["iy"] = numba.int64[:, :, :]
-spec_nocopyt["sx"] = numba.int64[:, :]
-spec_nocopyt["sy"] = numba.int64[:, :]
-spec_nocopyt["spx"] = numba.int64[:, :]
-spec_nocopyt["spy"] = numba.int64[:, :]
-spec_nocopyt["dec_lo"] = types.ListType(arr1d_type)
-spec_nocopyt["dec_hi"] = types.ListType(arr1d_type)
-spec_nocopyt["rec_lo"] = types.ListType(arr1d_type)
-spec_nocopyt["rec_hi"] = types.ListType(arr1d_type)
-spec_nocopyt["ntotx"] = numba.int64[:]
-spec_nocopyt["ntoty"] = numba.int64[:]
-spec_nocopyt["nxmax"] = numba.int64
-spec_nocopyt["nymax"] = numba.int64
-spec_nocopyt["nbasis"] = numba.int64
-spec_nocopyt["is_self"] = numba.boolean[:]
-spec_nocopyt["wavelet_map"] = numba.int64[:]
-spec_nocopyt["nlevel"] = numba.int64
-spec_nocopyt["nx"] = numba.int64
-spec_nocopyt["ny"] = numba.int64
+_spec = {}
+_spec["cbuff"] = numba.float64[:, :]
+_spec["alpha"] = numba.float64[:, :]
+_spec["image"] = numba.float64[:, :]
+_spec["ix"] = numba.int64[:, :, :]
+_spec["iy"] = numba.int64[:, :, :]
+_spec["sx"] = numba.int64[:, :]
+_spec["sy"] = numba.int64[:, :]
+_spec["spx"] = numba.int64[:, :]
+_spec["spy"] = numba.int64[:, :]
+_spec["dec_lo"] = types.ListType(_FILTER_TYPE)
+_spec["dec_hi"] = types.ListType(_FILTER_TYPE)
+_spec["rec_lo"] = types.ListType(_FILTER_TYPE)
+_spec["rec_hi"] = types.ListType(_FILTER_TYPE)
+_spec["ntotx"] = numba.int64[:]
+_spec["ntoty"] = numba.int64[:]
+_spec["nxmax"] = numba.int64
+_spec["nymax"] = numba.int64
+_spec["nbasis"] = numba.int64
+_spec["is_self"] = numba.boolean[:]
+_spec["wavelet_map"] = numba.int64[:]
+_spec["nlevel"] = numba.int64
+_spec["nx"] = numba.int64
+_spec["ny"] = numba.int64
 
 
-@jitclass(spec_nocopyt)
+@jitclass(_spec)
 class PsiBandNocopyt(object):
     """Single-band dictionary with coefficients in image axis order.
 
@@ -574,34 +350,41 @@ class PsiBandNocopyt(object):
         self.nx = nx
         self.ny = ny
 
+    def _check_buffers(self, image: np.ndarray, coeffs: np.ndarray) -> None:
+        if image.shape != (self.ny, self.nx):
+            raise ValueError("Expected image shape (ny, nx)")
+        if coeffs.shape != (self.nbasis, self.nymax, self.nxmax):
+            raise ValueError("Expected coefficient shape (nbasis, nymax, nxmax)")
+
     def dot(self, x, alphao):
         """Analyse an image and clear unused coefficient slots.
 
         Args:
-            x: Input plane of shape ``(nx, ny)``.
-            alphao: Writable coefficient array of shape ``(nbasis, nxmax, nymax)``.
+            x: Input plane of shape ``(ny, nx)``.
+            alphao: Writable coefficient array of shape ``(nbasis, nymax, nxmax)``.
 
         Returns:
             The populated ``alphao`` array.
         """
+        self._check_buffers(x, alphao)
         alphao[...] = 0.0
 
         for i in range(self.nbasis):
             if self.is_self[i]:
-                alphao[i, 0 : self.nx, 0 : self.ny] = x
+                alphao[i, 0 : self.ny, 0 : self.nx] = x
                 continue
             wi = self.wavelet_map[i]
-            ntotx = self.ntotx[wi]
             ntoty = self.ntoty[wi]
+            ntotx = self.ntotx[wi]
 
             dwt2d_nocopyt(
                 x,
-                alphao[i, 0:ntotx, 0:ntoty],
+                alphao[i, 0:ntoty, 0:ntotx],
                 self.cbuff,
-                self.ix[wi],
                 self.iy[wi],
-                self.sx[wi],
+                self.ix[wi],
                 self.sy[wi],
+                self.sx[wi],
                 self.dec_lo[wi],
                 self.dec_hi[wi],
                 self.nlevel,
@@ -613,8 +396,8 @@ class PsiBandNocopyt(object):
         """Sum the basis reconstructions while preserving the input coefficients.
 
         Args:
-            alpha: Packed coefficients of shape ``(nbasis, nxmax, nymax)``.
-            xo: Image buffer of shape ``(nx, ny)`` to overwrite.
+            alpha: Packed coefficients of shape ``(nbasis, nymax, nxmax)``.
+            xo: Image buffer of shape ``(ny, nx)`` to overwrite.
 
         Returns:
             The reconstructed image in ``xo``.
@@ -622,29 +405,29 @@ class PsiBandNocopyt(object):
         Raises:
             ValueError: The dictionary was built without synthesis scratch.
         """
-        if self.alpha.shape[0] < self.nxmax:
+        if self.alpha.shape[0] < self.nymax:
             raise ValueError("made without synthesis scratch: use hdot_inplace")
+        self._check_buffers(xo, alpha)
         xo[...] = 0.0
         for i in range(self.nbasis):
             if self.is_self[i]:
-                # nocopyt layout matches image layout — add directly
-                xo += alpha[i, 0 : self.nx, 0 : self.ny]
+                xo += alpha[i, 0 : self.ny, 0 : self.nx]
                 continue
             wi = self.wavelet_map[i]
-            ntotx = self.ntotx[wi]
             ntoty = self.ntoty[wi]
+            ntotx = self.ntotx[wi]
 
             idwt2d_nocopyt(
-                alpha[i, 0:ntotx, 0:ntoty],
+                alpha[i, 0:ntoty, 0:ntotx],
                 self.image,
-                self.alpha[0:ntotx, 0:ntoty],
+                self.alpha[0:ntoty, 0:ntotx],
                 self.cbuff,
-                self.ix[wi],
                 self.iy[wi],
-                self.sx[wi],
+                self.ix[wi],
                 self.sy[wi],
-                self.spx[wi],
+                self.sx[wi],
                 self.spy[wi],
+                self.spx[wi],
                 self.rec_lo[wi],
                 self.rec_hi[wi],
                 self.nlevel,
@@ -658,32 +441,33 @@ class PsiBandNocopyt(object):
         """Sum the basis reconstructions using the coefficients as scratch.
 
         Args:
-            alpha: Writable coefficients of shape ``(nbasis, nxmax, nymax)``.
+            alpha: Writable coefficients of shape ``(nbasis, nymax, nxmax)``.
                 Synthesis may overwrite the approximation blocks.
-            xo: Image buffer of shape ``(nx, ny)`` to overwrite.
+            xo: Image buffer of shape ``(ny, nx)`` to overwrite.
 
         Returns:
             The reconstructed image in ``xo``.
         """
+        self._check_buffers(xo, alpha)
         xo[...] = 0.0
         for i in range(self.nbasis):
             if self.is_self[i]:
-                xo += alpha[i, 0 : self.nx, 0 : self.ny]
+                xo += alpha[i, 0 : self.ny, 0 : self.nx]
                 continue
             wi = self.wavelet_map[i]
-            ntotx = self.ntotx[wi]
             ntoty = self.ntoty[wi]
+            ntotx = self.ntotx[wi]
 
             idwt2d_nocopyt_inplace(
-                alpha[i, 0:ntotx, 0:ntoty],
+                alpha[i, 0:ntoty, 0:ntotx],
                 self.image,
                 self.cbuff,
-                self.ix[wi],
                 self.iy[wi],
-                self.sx[wi],
+                self.ix[wi],
                 self.sy[wi],
-                self.spx[wi],
+                self.sx[wi],
                 self.spy[wi],
+                self.spx[wi],
                 self.rec_lo[wi],
                 self.rec_hi[wi],
                 self.nlevel,
@@ -694,17 +478,30 @@ class PsiBandNocopyt(object):
         return xo
 
 
-# ══════════════════════════════════════════════════════════════════════
-# Python wrappers with thread pool for multi-band processing
-# ══════════════════════════════════════════════════════════════════════
+def _check_buffers(psi: PsiOperator, image: np.ndarray, coeffs: np.ndarray | None = None) -> None:
+    """Reject crossed axes before passing unchecked buffers to Numba."""
+    image_shape = (psi.nband, psi.ny, psi.nx)
+    coeff_shape = (psi.nband, psi.nbasis, psi.nymax, psi.nxmax)
+    if image.shape != image_shape:
+        raise ValueError(f"Expected image shape {image_shape}, got {image.shape}")
+    if coeffs is not None and coeffs.shape != coeff_shape:
+        raise ValueError(f"Expected coefficient shape {coeff_shape}, got {coeffs.shape}")
 
 
-class _ThreadedPsi:
-    """Dispatch one transform per band with a thread-local Numba budget."""
+class PsiNocopyt:
+    """Threaded wavelet dictionary preserving the image axis order.
 
-    def __init__(
-        self, nband: int, nx: int, ny: int, bases: Sequence[str], nlevel: int, nthreads: int, *, transposed: bool
-    ) -> None:
+    Args:
+        nband: Number of image bands.
+        nx: Number of columns, even for wavelet bases.
+        ny: Number of rows, even for wavelet bases.
+        bases: Ordered basis names, optionally including ``self`` for the identity.
+        nlevel: Number of wavelet levels.
+        nthreads: Positive Numba thread count per band, capped by ``NUMBA_NUM_THREADS``.
+            A single band runs on the calling thread and restores its thread count.
+    """
+
+    def __init__(self, nband: int, nx: int, ny: int, bases: Sequence[str], nlevel: int, nthreads: int) -> None:
         if nthreads < 1:
             raise ValueError("nthreads must be positive")
         self.nband = nband
@@ -712,11 +509,9 @@ class _ThreadedPsi:
         self.ny = ny
         self.nbasis = len(bases)
         self.nthreads = nthreads
-        maker = psi_band_maker if transposed else psi_band_maker_nocopyt
-        self.psib = [maker(nx, ny, bases, nlevel) for _ in range(nband)]
-        # The cube interface always names its last two axes (nymax, nxmax).
+        self.psib = [psi_band_maker_nocopyt(nx, ny, bases, nlevel) for _ in range(nband)]
         band = self.psib[0]
-        self.nymax, self.nxmax = (band.nymax, band.nxmax) if transposed else (band.nxmax, band.nymax)
+        self.nymax, self.nxmax = band.nymax, band.nxmax
         self._executor = None
         if nband > 1:
             self._executor = cf.ThreadPoolExecutor(
@@ -743,67 +538,6 @@ class _ThreadedPsi:
         for future in cf.as_completed(futures):
             future.result()
 
-
-class Psi(_ThreadedPsi):
-    """Threaded wavelet dictionary with transposed coefficient axes.
-
-    Args:
-        nband: Number of image bands.
-        nx: First dimension of each image plane, even for wavelet bases.
-        ny: Second dimension of each image plane, even for wavelet bases.
-        bases: Ordered basis names, optionally including ``self`` for the identity.
-        nlevel: Number of wavelet levels.
-        nthreads: Positive Numba thread count per band, capped by ``NUMBA_NUM_THREADS``.
-            A single band runs on the calling thread and restores its thread count.
-    """
-
-    def __init__(self, nband: int, nx: int, ny: int, bases: Sequence[str], nlevel: int, nthreads: int) -> None:
-        super().__init__(nband, nx, ny, bases, nlevel, nthreads, transposed=True)
-
-    def coefficient_groups(self) -> CoefficientGroups:
-        """Locate coefficient groups for rms estimation, excluding padding.
-
-        Returns:
-            An iterator of ``(index, label)`` pairs. Each index selects one
-            group from a single band's packed coefficients.
-        """
-        return _coefficient_groups(self.psib[0], transposed=True)
-
-    def dot(self, x, alphao):
-        """Analyse each band into the supplied coefficient buffer.
-
-        Args:
-            x: Input image cube of shape ``(nband, nx, ny)``.
-            alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
-        """
-        self._apply(x, alphao, adjoint=False)
-
-    def hdot(self, alpha, xo):
-        """Sum the basis reconstructions separately for each band.
-
-        Args:
-            alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
-            xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
-        """
-        self._apply(alpha, xo, adjoint=True)
-
-
-class PsiNocopyt(_ThreadedPsi):
-    """Threaded wavelet dictionary preserving the image axis order.
-
-    Args:
-        nband: Number of image bands.
-        nx: First dimension of each image plane, even for wavelet bases.
-        ny: Second dimension of each image plane, even for wavelet bases.
-        bases: Ordered basis names, optionally including ``self`` for the identity.
-        nlevel: Number of wavelet levels.
-        nthreads: Positive Numba thread count per band, capped by ``NUMBA_NUM_THREADS``.
-            A single band runs on the calling thread and restores its thread count.
-    """
-
-    def __init__(self, nband: int, nx: int, ny: int, bases: Sequence[str], nlevel: int, nthreads: int) -> None:
-        super().__init__(nband, nx, ny, bases, nlevel, nthreads, transposed=False)
-
     def coefficient_groups(self) -> CoefficientGroups:
         """Locate coefficient groups for rms estimation, excluding padding.
 
@@ -817,9 +551,10 @@ class PsiNocopyt(_ThreadedPsi):
         """Analyse each band into the supplied coefficient buffer.
 
         Args:
-            x: Input image cube of shape ``(nband, nx, ny)``.
+            x: Input image cube of shape ``(nband, ny, nx)``.
             alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
         """
+        _check_buffers(self, x, alphao)
         self._apply(x, alphao, adjoint=False)
 
     def hdot(self, alpha, xo):
@@ -827,14 +562,10 @@ class PsiNocopyt(_ThreadedPsi):
 
         Args:
             alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
-            xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
+            xo: Image cube of shape ``(nband, ny, nx)`` to overwrite.
         """
+        _check_buffers(self, xo, alpha)
         self._apply(alpha, xo, adjoint=True)
-
-
-# ══════════════════════════════════════════════════════════════════════
-# Ray-parallelized PsiNocopyt — process pool via Ray actors
-# ══════════════════════════════════════════════════════════════════════
 
 
 class PsiNocopytRay:
@@ -858,7 +589,6 @@ class PsiNocopytRay:
     """
 
     def __init__(self, nband, nx, ny, bases, nlevel, nthreads, workers=None, dual_dtype=np.float64):
-        # deferred to break the import cycle (band_worker imports psi helpers)
         # deferred: band_worker imports operators.psi (import cycle)
         from pfb_imaging.operators.band_worker import BandWorkerPool
 
@@ -873,8 +603,6 @@ class PsiNocopytRay:
         elif workers.nband != nband:
             raise ValueError(f"workers pool has {workers.nband} bands, expected {nband}")
         self._pool = workers
-        # the workers' jitclass writes (nbasis, nxmax, nymax) in its own naming;
-        # a PsiOperator's (nymax, nxmax) are its coefficient buffer's axes (#376)
         self.nymax, self.nxmax = self._pool.init_psi(nx, ny, bases, nlevel)
         self._bases = tuple(bases)
         self._nlevel = nlevel
@@ -899,6 +627,7 @@ class PsiNocopytRay:
             x: Input image cube of shape ``(nband, ny, nx)``.
             alphao: Output array of shape ``(nband, nbasis, nymax, nxmax)``.
         """
+        _check_buffers(self, x, alphao)
         self._pool.psi_dot(x, alphao)
 
     def hdot(self, alpha, xo):
@@ -908,6 +637,7 @@ class PsiNocopytRay:
             alpha: Input coefficients of shape ``(nband, nbasis, nymax, nxmax)``.
             xo: Image cube of shape ``(nband, ny, nx)`` to overwrite.
         """
+        _check_buffers(self, xo, alpha)
         self._pool.psi_hdot(alpha, xo)
 
     # --- a dual held per band in the workers (L21.dual_step) ---
@@ -917,7 +647,7 @@ class PsiNocopytRay:
         if self._psib_sum is None:
             # analysis only: no synthesis scratch (one coefficient plane, ~0.6 GB at 8748^2)
             self._psib_sum = psi_band_maker_nocopyt(
-                self.ny, self.nx, self._bases, self._nlevel, synthesis_scratch=False
+                self.nx, self.ny, self._bases, self._nlevel, synthesis_scratch=False
             )
             self._csum = np.empty((self.nbasis, self.nymax, self.nxmax))
             self._xsum = np.empty((self.ny, self.nx))
@@ -933,6 +663,7 @@ class PsiNocopytRay:
             Driver scratch of shape ``(nbasis, nymax, nxmax)``. Copy the result
             before the next ``dot_sum`` or multiband ``dual_begin`` call.
         """
+        _check_buffers(self, x)
         self._init_sum()
         self._psib_sum.dot(np.sum(x, axis=0, out=self._xsum), self._csum)
         return self._csum
@@ -964,6 +695,7 @@ class PsiNocopytRay:
             Analysis of the band-summed image. The caller can replace these
             coefficients with the shrink factors for ``dual_finish``.
         """
+        _check_buffers(self, x)
         pending = self._pool.dual_begin(x, sigma)
         if self._pool.actors is None:
             # one band: its own coefficients are the band sum
@@ -980,6 +712,7 @@ class PsiNocopytRay:
             scale: Shrink factors of shape ``(nbasis, nymax, nxmax)`` shared across bands.
             xo: Output image cube of shape ``(nband, ny, nx)``.
         """
+        _check_buffers(self, xo)
         pending, self._pending = self._pending, None
         self._pool.dual_finish(pending, scale, xo)
 
@@ -989,8 +722,8 @@ class IdentityPsi:
 
     Args:
         nband: Number of image bands.
-        nx: First dimension of each image plane.
-        ny: Second dimension of each image plane.
+        nx: Number of columns.
+        ny: Number of rows.
     """
 
     def __init__(self, nband, nx, ny):
@@ -998,8 +731,8 @@ class IdentityPsi:
         self.nx = nx
         self.ny = ny
         self.nbasis = 1
-        self.nymax = nx
-        self.nxmax = ny
+        self.nymax = ny
+        self.nxmax = nx
 
     def coefficient_groups(self) -> CoefficientGroups:
         """Yield the single group covering the full image."""
@@ -1009,16 +742,18 @@ class IdentityPsi:
         """Copy each band into its sole coefficient plane.
 
         Args:
-            x: Input image cube of shape ``(nband, nx, ny)``.
-            alphao: Output array of shape ``(nband, 1, nx, ny)``.
+            x: Input image cube of shape ``(nband, ny, nx)``.
+            alphao: Output array of shape ``(nband, 1, ny, nx)``.
         """
+        _check_buffers(self, x, alphao)
         alphao[:, 0, :, :] = x
 
     def hdot(self, alpha, xo):
         """Copy each coefficient plane back into its image band.
 
         Args:
-            alpha: Input coefficients of shape ``(nband, 1, nx, ny)``.
-            xo: Image cube of shape ``(nband, nx, ny)`` to overwrite.
+            alpha: Input coefficients of shape ``(nband, 1, ny, nx)``.
+            xo: Image cube of shape ``(nband, ny, nx)`` to overwrite.
         """
+        _check_buffers(self, xo, alpha)
         xo[...] = alpha[:, 0, :, :]

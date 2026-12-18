@@ -39,7 +39,7 @@ class DiagOp:
 def _solver(b, hess=None, hessnorm=1.0, **kwargs):
     from pfb_imaging.deconv.pfb import PFBSolver
 
-    nband, nx, ny = b.shape
+    nband, ny, nx = b.shape
     reg = L1(IdentityPsi(nband, nx, ny))
     fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0, gamma=0.45)
     return PFBSolver(
@@ -280,17 +280,17 @@ def test_the_driver_contract_never_stops_before_a_weighted_solve(l1_reweight_fro
 
 def _delta_partitions(nband, nx, ny, wsum=1.0):
     """Delta-function psfhat partitions: the Hessian acts as (wsum_b/wsum_tot)*I + eta."""
-    psfhat = np.ones((1, 2 * nx, ny + 1))
-    beam = np.ones((1, nx, ny))
+    psfhat = np.ones((1, 2 * ny, nx + 1))
+    beam = np.ones((1, ny, nx))
     return [[{"psfhat": psfhat.copy(), "beam": beam.copy(), "wsum": np.array([wsum])}] for _ in range(nband)]
 
 
 def test_presets_registry_builds_deconv_solvers():
     from pfb_imaging.deconv.presets import PRESETS
 
-    nband, nx, ny = 1, 16, 16
+    nband, nx, ny = 1, 16, 12
     geometry = {"nx": nx, "ny": ny, "nx_psf": 2 * nx, "ny_psf": 2 * ny}
-    model = np.zeros((nband, nx, ny))
+    model = np.zeros((nband, ny, nx))
     opts = dict(
         bases=["self", "db1"],
         nlevels=2,
@@ -327,7 +327,7 @@ def test_presets_registry_builds_deconv_solvers():
         solver = PRESETS[name](_delta_partitions(nband, nx, ny), geometry, model.copy(), model.copy(), dict(opts))
         assert isinstance(solver, DeconvSolver), name
         rng = np.random.default_rng(0)
-        residual = rng.standard_normal((nband, nx, ny))
+        residual = rng.standard_normal((nband, ny, nx))
         solver.first(residual)
         update = solver.forward(residual)
         assert np.isfinite(update).all()

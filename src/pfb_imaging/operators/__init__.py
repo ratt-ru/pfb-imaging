@@ -107,8 +107,8 @@ class PsiOperator(Protocol):
     """Analysis and synthesis transforms with caller-owned outputs.
 
     Coefficient buffers have shape ``(nband, nbasis, nymax, nxmax)``.
-    Image buffers have a leading band axis followed by the two spatial
-    axes in the order expected by the implementation.
+    Image buffers have shape ``(nband, ny, nx)`` where ``nx`` is the number
+    of columns and ``ny`` is the number of rows.
     """
 
     nband: int

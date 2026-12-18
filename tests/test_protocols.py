@@ -1,11 +1,12 @@
 """Protocol conformance for the composable deconv framework (issue #185)."""
 
 import numpy as np
+import pytest
 
 from pfb_imaging.deconv import DeconvSolver, Regulariser
 from pfb_imaging.operators import LinearOperator, PsiOperator
 from pfb_imaging.operators.hessian import HessianTree, HessPSF
-from pfb_imaging.operators.psi import Psi
+from pfb_imaging.operators.psi import IdentityPsi, PsiNocopyt
 from pfb_imaging.opt import BackwardSolver, ForwardSolver
 
 
@@ -22,11 +23,6 @@ def test_hessians_satisfy_linear_operator():
     assert isinstance(hess, LinearOperator)
     abspsf = np.ones((1, 2 * nx, ny + 1))
     assert isinstance(HessPSF(nx, ny, abspsf, eta=1.0, taper_width=2), LinearOperator)
-
-
-def test_psi_satisfies_psi_operator():
-    psi = Psi(1, 32, 32, ("self", "db1"), 2, 1)
-    assert isinstance(psi, PsiOperator)
 
 
 def test_protocols_reject_nonconforming():
@@ -53,21 +49,33 @@ def test_structural_regulariser_conformance():
     assert isinstance(Toy(), Regulariser)
 
 
-def test_identity_psi_roundtrip():
-    from pfb_imaging.operators.psi import IdentityPsi
-
-    nband, nx, ny = 2, 8, 6
-    psi = IdentityPsi(nband, nx, ny)
+@pytest.mark.parametrize("nbasis", [1, 2], ids=["identity", "wavelet"])
+def test_psi_cube_layout(nbasis: int) -> None:
+    """Cube transforms require rows before columns for inputs and outputs."""
+    nband, nx, ny = 2, 16, 12
+    psi = IdentityPsi(nband, nx, ny) if nbasis == 1 else PsiNocopyt(nband, nx, ny, ("self", "db1"), 2, 1)
     assert isinstance(psi, PsiOperator)
-    assert (psi.nbasis, psi.nymax, psi.nxmax) == (1, nx, ny)
+    assert (psi.nx, psi.ny) == (nx, ny)
+    assert (psi.nbasis, psi.nymax, psi.nxmax) == (nbasis, ny, nx)
 
-    rng = np.random.default_rng(0)
-    x = rng.standard_normal((nband, nx, ny))
-    alpha = np.zeros((nband, 1, nx, ny))
+    x = np.random.default_rng(0).standard_normal((nband, ny, nx))
+    alpha = np.zeros((nband, nbasis, ny, nx))
     xo = np.zeros_like(x)
     psi.dot(x, alpha)
+    np.testing.assert_array_equal(alpha[:, 0], x)
     psi.hdot(alpha, xo)
-    np.testing.assert_array_equal(xo, x)
+    np.testing.assert_allclose(xo, nbasis * x, rtol=0, atol=0 if nbasis == 1 else 1e-14)
+
+    wrong_image = x.swapaxes(-2, -1).copy()
+    wrong_coeffs = alpha.swapaxes(-2, -1).copy()
+    with pytest.raises(ValueError, match="image shape"):
+        psi.dot(wrong_image, alpha)
+    with pytest.raises(ValueError, match="image shape"):
+        psi.hdot(alpha, wrong_image)
+    with pytest.raises(ValueError, match="coefficient shape"):
+        psi.dot(x, wrong_coeffs)
+    with pytest.raises(ValueError, match="coefficient shape"):
+        psi.hdot(wrong_coeffs, xo)
 
 
 def test_positivity_prox_modes():
@@ -98,21 +106,16 @@ class _Bad:
 
 
 def test_require_protocol_error_names_missing_members():
-    import pytest
-
     from pfb_imaging.operators import require_protocol
 
     with pytest.raises(TypeError, match=r"hess must satisfy the LinearOperator Protocol.*missing.*dot"):
         require_protocol(_Bad(), LinearOperator, "hess")
     # conforming objects pass silently
-    require_protocol(Psi(1, 32, 32, ("self",), 1, 1), PsiOperator, "psi")
+    require_protocol(IdentityPsi(1, 32, 32), PsiOperator, "psi")
 
 
 def test_pfb_solver_rejects_nonconforming_pieces():
-    import pytest
-
     from pfb_imaging.deconv.pfb import PFBSolver
-    from pfb_imaging.operators.psi import IdentityPsi
     from pfb_imaging.opt.forward_backward import ForwardBackward
     from pfb_imaging.opt.pcg import PCG
     from pfb_imaging.prox.l1 import L1
@@ -141,8 +144,6 @@ def test_pfb_solver_rejects_nonconforming_pieces():
 
 
 def test_backward_solvers_validate_regulariser_in_setup():
-    import pytest
-
     from pfb_imaging.opt.forward_backward import ForwardBackward
     from pfb_imaging.opt.primal_dual import PrimalDual
 
@@ -166,8 +167,6 @@ def test_backward_solvers_validate_regulariser_in_setup():
 
 
 def test_regularisers_validate_psi():
-    import pytest
-
     from pfb_imaging.prox.l1 import L1
     from pfb_imaging.prox.l21 import L21
 
@@ -178,8 +177,6 @@ def test_regularisers_validate_psi():
 
 
 def test_pcg_generic_path_validates_hess():
-    import pytest
-
     from pfb_imaging.opt.pcg import PCG
 
     with pytest.raises(TypeError, match="hess must satisfy the LinearOperator Protocol"):

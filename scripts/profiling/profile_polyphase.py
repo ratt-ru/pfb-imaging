@@ -1,11 +1,8 @@
-# ruff: noqa
+# ruff: noqa: N803, N806
 """
 Profile plain row-wise convolutions vs polyphase axis-0 convolutions.
 
 The polyphase functions convolve along axis 0 without transposing the array.
-If they are close to as fast as the plain row-wise convolutions, then the
-nocopyt DWT implementation will be faster than the old copyt version (since
-copyt was a significant fraction of compute time).
 
 Compares:
   - ROW:  prange over rows, calling downsampling/upsampling_convolution per row
@@ -20,8 +17,6 @@ Usage:
     uv run python scripts/profiling/profile_polyphase.py [--size 2048] [--warmup 5] [--repeats 30]
 """
 
-from _common import setup_threads
-
 import argparse
 import gc
 from time import time
@@ -29,7 +24,9 @@ from time import time
 import numba
 import numpy as np
 import pywt
+from _common import setup_threads
 
+from pfb_imaging.wavelets import coeff_size, signal_size
 from pfb_imaging.wavelets.convolutions import (
     conv_downsample_axis0_polyphase_pair,
     conv_upsample_axis0_polyphase_pair,
@@ -37,15 +34,6 @@ from pfb_imaging.wavelets.convolutions import (
     upsampling_convolution_valid_sf,
     upsampling_convolution_valid_sf_set,
 )
-
-
-def coeff_size(nsignal, nfilter):
-    return (nsignal + nfilter - 1) // 2
-
-
-def signal_size(ncoeff, nfilter):
-    return 2 * ncoeff - nfilter + 2
-
 
 # ── Row-based wrappers (axis-1, contiguous) ──────────────────────────
 
@@ -189,6 +177,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=30, help="Timed iterations")
     parser.add_argument("--nthreads", type=int, default=None, help="numba threads (default: all cores)")
     args = parser.parse_args()
+    if args.size % 2:
+        parser.error("--size must be even for wavelet synthesis")
     setup_threads(args.nthreads)
 
     size = args.size

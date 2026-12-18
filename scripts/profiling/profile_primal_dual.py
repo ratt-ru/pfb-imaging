@@ -27,7 +27,7 @@ from _common import ClockedOp, compare, parse_shape, rdiff, section, setup_threa
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--shape", default="4,2048,2048", help="Image cube (nband, nx, ny), comma separated")
+    parser.add_argument("--shape", default="4,2048,2048", help="Image cube (nband, ny, nx), comma separated")
     parser.add_argument("--bases", default="self,db1,db2,db3", help="Wavelet bases, comma separated")
     parser.add_argument("--nlevel", type=int, default=3, help="Wavelet decomposition levels")
     parser.add_argument("--maxit", type=int, default=50, help="Iterations of the timed run")
@@ -44,11 +44,11 @@ def main():
     from pfb_imaging.prox.l21 import L21
     from pfb_imaging.prox.positivity import positivity
 
-    nband, nx, ny = parse_shape(args.shape)
+    shape_x = parse_shape(args.shape)
+    nband, ny, nx = shape_x
     bases = tuple(args.bases.split(","))
     nbasis = len(bases)
-    psi = PsiNocopyt(nband, nx, ny, list(bases), args.nlevel, nthreads)
-    shape_x = (nband, nx, ny)
+    psi = PsiNocopyt(nband, nx, ny, bases, args.nlevel, nthreads)
     shape_v = (nband, nbasis, psi.nymax, psi.nxmax)
     gb = (int(np.prod(shape_x)) * 4 + int(np.prod(shape_v)) * 2) * 8 / 1e9
     print(f"Image {shape_x}, dual {shape_v}, bases {bases}, {nthreads} numba threads, ~{gb:.1f} GB")

@@ -17,12 +17,12 @@ pmp = pytest.mark.parametrize
 
 def _l21_problem(nband, nx, ny, nbasis=2, npad=0, seed=42):
     """Small diagonal-Hessian imaging problem (mirrors the old test helper)."""
-    nymax, nxmax = nx + npad, ny + npad
+    nymax, nxmax = ny + npad, nx + npad
     rng = np.random.default_rng(seed)
-    diag = rng.uniform(0.5, 2.0, size=(nband, nx, ny))
+    diag = rng.uniform(0.5, 2.0, size=(nband, ny, nx))
     diag_sq = diag * diag
     hessnorm = float(np.max(diag_sq))
-    dirty = rng.uniform(1.0, 5.0, size=(nband, nx, ny))
+    dirty = rng.uniform(1.0, 5.0, size=(nband, ny, nx))
     diag_dirty = diag * dirty
 
     def grad(x):
@@ -38,7 +38,7 @@ def _l21_problem(nband, nx, ny, nbasis=2, npad=0, seed=42):
 def test_lasso_identity_analytic(n, lam):
     """PD + L1 + IdentityPsi recovers the soft-threshold solution (Moreau path)."""
     rng = np.random.default_rng(0)
-    b = rng.standard_normal((1, n, 1))
+    b = rng.standard_normal((1, 1, n))
     x_star = np.sign(b) * np.maximum(np.abs(b) - lam, 0.0)
 
     reg = L1(IdentityPsi(1, n, 1))
@@ -55,7 +55,7 @@ def test_lasso_identity_analytic(n, lam):
 @pmp("positivity_mode", [0, 1])
 def test_l21_matches_primal_dual_numba(nband, nx, positivity_mode):
     """New PrimalDual + L21 reproduces the legacy primal_dual_numba trajectories."""
-    ny = nx
+    ny = 16
     psi, grad, l1weight, hessnorm = _l21_problem(nband, nx, ny)
     lam, tol, maxit = 0.05, 1e-8, 30
 
@@ -67,7 +67,7 @@ def test_l21_matches_primal_dual_numba(nband, nx, positivity_mode):
 
     shape_v = (nband, psi.nbasis, psi.nymax, psi.nxmax)
     x_ref, v_ref = primal_dual_numba(
-        np.zeros((nband, nx, ny)),
+        np.zeros((nband, ny, nx)),
         np.zeros(shape_v),
         lam,
         psih_func,  # 4th positional (named psih) is the SYNTHESIS op in the body
@@ -89,7 +89,7 @@ def test_l21_matches_primal_dual_numba(nband, nx, positivity_mode):
     pd = PrimalDual(tol=tol, maxit=maxit, verbosity=0, primal_prox=positivity if positivity_mode else None)
     pd.setup(reg, hessnorm)
     pd.set_grad(grad)
-    x_new = pd.solve(np.zeros((nband, nx, ny)), lam)
+    x_new = pd.solve(np.zeros((nband, ny, nx)), lam)
 
     def rdiff(a, b):
         return np.linalg.norm(a - b) / max(np.linalg.norm(a), 1e-12)
@@ -209,7 +209,7 @@ def test_worker_held_dual_matches_the_driver_held_dual(band_pool, nband, dual_dt
 
     hessnorm = float(np.max(diag * diag))
     held_psi = PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband), dual_dtype=dual_dtype)
-    psi = PsiNocopyt(nband, ny, nx, bases, nlevel, 1)
+    psi = PsiNocopyt(nband, nx, ny, bases, nlevel, 1)
     shape = (len(bases), held_psi.nymax, held_psi.nxmax)
     weights = [rng.uniform(0.01, 0.1, size=shape) for _ in range(2)]
 
@@ -287,7 +287,7 @@ def test_band_sum_reweighting_matches_the_coefficient_cube(band_pool, nband):
     weights = {}
     for name, p in (
         ("sum", PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))),
-        ("cube", PsiNocopyt(nband, ny, nx, bases, nlevel, 1)),
+        ("cube", PsiNocopyt(nband, nx, ny, bases, nlevel, 1)),
     ):
         reg = L21(p, bases, nu=len(bases), rmsfactor=0.5, alpha=4)
         assert hasattr(p, "dot_sum") == (name == "sum")
@@ -302,9 +302,8 @@ def test_band_sum_reweighting_matches_the_coefficient_cube(band_pool, nband):
 def test_deconv_psi_round_trips_a_non_square_image(band_pool, nband):
     """Both deconv dictionaries fill a (nbasis, nymax, nxmax) buffer and invert on (ny, nx) (#376).
 
-    Independent of how either class names its axes: a square image cannot tell
-    a transposed buffer from a correct one, and an agreement test between the
-    two cannot tell both being wrong.
+    A rectangular image exposes transposed buffers even if both implementations
+    make the same mistake.
     """
     from pfb_imaging.operators.psi import PsiNocopyt, PsiNocopytRay
 
@@ -312,7 +311,7 @@ def test_deconv_psi_round_trips_a_non_square_image(band_pool, nband):
     x = np.random.default_rng(17).standard_normal((nband, ny, nx))
     for psi in (
         PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband)),
-        PsiNocopyt(nband, ny, nx, bases, nlevel, 1),
+        PsiNocopyt(nband, nx, ny, bases, nlevel, 1),
     ):
         assert psi.nymax > psi.nxmax  # the y axis is the longer one
         alpha = np.zeros((nband, len(bases), psi.nymax, psi.nxmax))
@@ -333,7 +332,7 @@ def test_forward_backward_on_a_non_square_image(band_pool, nband):
     out = {}
     for name, psi in (
         ("held", PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))),
-        ("driver", PsiNocopyt(nband, ny, nx, bases, nlevel, 1)),
+        ("driver", PsiNocopyt(nband, nx, ny, bases, nlevel, 1)),
     ):
         fb = ForwardBackward(tol=0.0, maxit=5, verbosity=0)
         fb.setup(L21(psi, bases, nu=len(bases)), 1.0)
