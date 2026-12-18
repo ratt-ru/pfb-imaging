@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from pfb_imaging.core import imager as imager_mod
 from pfb_imaging.core.imager import imager as imager_core
 
 
@@ -64,8 +65,6 @@ def _write_mds(
 
 
 def _no_ray(monkeypatch):
-    import pfb_imaging.core.imager as imager_mod
-
     def _boom(*a, **kw):
         raise AssertionError("init_ray was called: the guard fired too late")
 
@@ -136,8 +135,6 @@ def test_l2_reads_the_fit_weighting_before_ray(ms_name, tmp_path, monkeypatch, f
 
     Captured off the module logger: the pfb root logger does not propagate, so caplog sees nothing.
     """
-    import pfb_imaging.core.imager as imager_mod
-
     _no_ray(monkeypatch)
     warnings, infos = [], []
     monkeypatch.setattr(imager_mod.log, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
@@ -199,6 +196,8 @@ def test_transfer_checks_an_apparent_model_before_ray(ms_name, tmp_path, monkeyp
 def test_transfer_accepts_an_intrinsic_or_legacy_model(ms_name, tmp_path, monkeypatch, flux_scale):
     """Reaching init_ray means every pre-Ray transfer check passed, the geometry included."""
     _no_ray(monkeypatch)
+    warnings = []
+    monkeypatch.setattr(imager_mod.log, "warning", warnings.append)
     # a model cell much finer than the run's: coarsening is no longer refused
     mds = _write_mds(tmp_path / "ok.mds", radec=_ms_radec(ms_name), cell_rad=1e-9, flux_scale=flux_scale)
     with pytest.raises(AssertionError, match="init_ray was called"):
@@ -212,6 +211,7 @@ def test_transfer_accepts_an_intrinsic_or_legacy_model(ms_name, tmp_path, monkey
             keep_ray_alive=True,
             log_directory=str(tmp_path / "logs"),
         )
+    assert sum("no primary beam" in w for w in warnings) == int(flux_scale == "intrinsic")
 
 
 def test_check_transfer_geometry(tmp_path):

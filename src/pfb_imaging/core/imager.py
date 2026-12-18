@@ -38,7 +38,7 @@ from pfb_imaging.utils.beam import (
     detect_beam_band,
 )
 from pfb_imaging.utils.coordinates import parse_sky_coords, radec_barycentre, radec_to_lm, target_offset
-from pfb_imaging.utils.degrid import check_stokes_subset
+from pfb_imaging.utils.degrid import check_stokes_subset, flux_scale_warning
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs, stokes_axis_warning
 from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
 from pfb_imaging.utils.gaussian import fitcleanbeam
@@ -1611,7 +1611,11 @@ def imager(
         except ValueError as e:
             log.error_and_raise(str(e), ValueError)
         # Without a primary beam pass 2 applies only the geometric 1/n (D22).
-        if model_sampling(transfer_ds)["flux_scale"] == "apparent" and beam_model is not None:
+        flux_scale = model_sampling(transfer_ds)["flux_scale"]
+        if beam_model is None:
+            if (msg := flux_scale_warning(flux_scale)) is not None:
+                log.warning(msg)
+        elif flux_scale == "apparent":
             log.error_and_raise(
                 f"{transfer_model_from} is an apparent-flux model. With --beam-model, --transfer-model-from "
                 "needs an intrinsic-flux model to avoid applying the primary beam twice.",
