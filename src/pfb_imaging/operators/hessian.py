@@ -967,6 +967,11 @@ class HessTreeRay:
         """
         return self.dot(x)
 
+    @property
+    def couples_bands(self) -> bool:
+        """Whether a frequency prior couples the bands, so no band has a Hessian of its own."""
+        return self._dC is not None
+
     def prior_dot(self, x):
         """Apply the prior term of ``M`` alone: ``D^half Cinv D^half x``.
 

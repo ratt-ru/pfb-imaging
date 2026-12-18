@@ -26,7 +26,7 @@ class ForwardBackward:
     Warning:
         FISTA acceleration is on by default. For the PFB gradient with
         Lipschitz constant ``L = ‖H‖ / gamma``, the standard FISTA step bound
-        is ``1 / L``. This solver uses ``2 * gamma / hessnorm`` without
+        is ``1 / L``. This solver uses ``step_factor * gamma / hessnorm``, 2 by default, without
         backtracking or restart. An exact user-supplied Hessian norm
         gives ``2 / L``. PFB multiplies its power estimate by 1.05, giving
         approximately ``1.905 / L`` if the estimate is accurate. Both exceed
@@ -38,7 +38,9 @@ class ForwardBackward:
         maxit: Maximum iterations, at least 1.
         report_freq: Log every this many iterations at verbosity > 1.
         verbosity: 0 silent, 1 convergence message, 2 per-iter logging.
-        gamma: Positive factor in the gradient step ``2 * gamma / hessnorm``.
+        gamma: Positive factor in the gradient step ``step_factor * gamma / hessnorm``.
+        step_factor: Positive multiplier of ``gamma / hessnorm`` in the
+            gradient step, 2 by default. One is the step ``1 / L``.
         acceleration: Enable FISTA momentum (ISTA when False).
         on_converge: Optional ``cb(x, k, eps) -> bool`` fired when
             ``eps < tol``; return False to continue iterating.
@@ -56,6 +58,7 @@ class ForwardBackward:
         report_freq: int = 10,
         verbosity: int = 1,
         gamma: float = 1.0,
+        step_factor: float = 2.0,
         acceleration: bool = True,
         on_converge=None,
         primal_prox=None,
@@ -68,19 +71,23 @@ class ForwardBackward:
         self.report_freq = report_freq
         self.verbosity = verbosity
         self.gamma = gamma
+        self.step_factor = step_factor
         self.acceleration = acceleration
         self.on_converge = on_converge
         self.primal_prox = primal_prox
         self._grad = None
         self._reg = None
 
-    def setup(self, prox, hessnorm: float) -> None:
+    def setup(self, prox, hessnorm) -> None:
         """Bind the regulariser and size the coefficient buffers.
 
         Args:
             prox: Regulariser supplying the dictionary, its squared frame bound
                 and the coefficient proximal operator.
-            hessnorm: Positive spectral norm estimate for the cube Hessian.
+            hessnorm: Positive spectral norm estimate for the cube Hessian, or
+                one per band for a Hessian that does not couple bands. Per-band
+                norms give each band its own step, and the prox then receives
+                ``lam`` times each band's step, shape ``(nband, 1, 1, 1)``.
 
         Raises:
             TypeError: If the regulariser or its dictionary fails the protocol check.
@@ -88,9 +95,12 @@ class ForwardBackward:
         require_protocol(prox, Regulariser, "prox")
         require_protocol(prox.psi, PsiOperator, "prox.psi")
         self._reg = prox
-        self.hessnorm = hessnorm
-        self.step = 2.0 * self.gamma / hessnorm
         psi = prox.psi
+        self.hessnorm = hessnorm
+        if np.ndim(hessnorm):
+            hessnorm = np.asarray(hessnorm, dtype=float).reshape(psi.nband, 1, 1)
+        # a scalar, or one step per band shaped to broadcast over a band, Y, X cube
+        self.step = self.step_factor * self.gamma / hessnorm
         self._alpha = np.zeros((psi.nband, psi.nbasis, psi.nymax, psi.nxmax))
         self._alpha_buf = np.zeros_like(self._alpha)
         self._xout = None  # sized from the first iterate
@@ -116,7 +126,9 @@ class ForwardBackward:
         tick = clock.tick if clock is not None else lambda name: None
         reg.psi.dot(x, self._alpha)
         tick("psi_dot")
-        reg.prox(self._alpha, self._alpha_buf, self.step * lam, sigma=1.0)
+        # per-band steps are (nband, 1, 1); the coefficients carry a basis axis too
+        steplam = self.step * lam if np.isscalar(self.step) else (self.step * lam)[..., None]
+        reg.prox(self._alpha, self._alpha_buf, steplam, sigma=1.0)
         self._alpha_buf -= self._alpha
         tick("prox")
         if self._xout is None or self._xout.shape != x.shape:

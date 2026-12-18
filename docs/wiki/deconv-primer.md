@@ -174,21 +174,33 @@ iterates as the driver-held path to rounding
 `--minor-cycle airi` (`presets.make_airi`) keeps the major cycle and the backward problem
 above, and swaps the regulariser for `prox.airi.AIRI`: a shelf of ONNX denoisers, run with
 onnxruntime on the driver, over an `IdentityPsi` with `nu = 1`. So `ForwardBackward`'s
-tight-frame step reduces to `x = D(x − τ∇(x))` with `τ = 2γ/hessnorm`. The denoiser
+tight-frame step reduces to `x = D(x − τ_b∇(x))` with a per-band step `τ_b = γ/hessnorm_b`
+(`step_factor = 1`, the step `1/L_b`). The denoiser
 iterates **inside** the backward solve, against the Hessian metric. #174 denoised `x̃` once
 instead, which drops the metric, and it denoised the band mean and copied it to every band.
 That is why AIRI is a regulariser and not a driver (D73).
 
+- **One step per band.** For a calibrating regulariser `PFBSolver` runs
+  `opt.power_method.band_power_method`, which finds every band's Hessian norm `hessnorm_b`
+  from one Hessian application per iteration, and hands the norms to
+  `ForwardBackward.setup`. With one shared step `1/L`, band `b` takes `h_b/L` of a full step,
+  and the solve lands at the prox of noise `σ_b·sqrt(L/h_b)`: a low-weight band would be
+  over-regularised by that factor. A user `--hess-norm` is not used. A frequency prior
+  (`--gp-length-scale`) couples the bands (`HessTreeRay.couples_bands`), so then every band
+  shares the global norm. `solver.hess_norm` is still `1.05·max_b hessnorm_b`, because the
+  driver caches it for later runs of any preset.
 - **Strength comes from the update, not λ.** `PFBSolver.backward` calls the optional
-  regulariser hook `calibrate(x̃, update, step)` before each solve, with `step = τ·hessnorm/γ`
-  (2 for `ForwardBackward`). Band `b` gets
-  `σ_b = rmsfactor · γ · mad_rms(update_b ≠ 0) · sqrt(step)`. The noise in
+  regulariser hook `calibrate(x̃, update, step)` before each solve, with
+  `step_b = τ_b·hessnorm_b/γ` (1 for `make_airi`). Band `b` gets
+  `σ_b = rmsfactor · γ · mad_rms(update_b ≠ 0) · sqrt(step_b)`. The noise in
   `x̃ = model + γ·update` is that of `γ·update`, because the update tends to the residual in
-  Jy/pixel. With `H = hessnorm·I` and `step = 1`, one FB iteration lands on `x̃`, so the solve
-  is one denoise of `x̃` at that noise. A denoiser at σ approximates the prox of σ² times its
-  implicit prior. σ therefore scales with `sqrt(step)`, which keeps the fixed point when the
-  step changes, as a true prox of `τλg` would. The driver's `lam = rmsfactor·rms(residual)`
-  still reaches `prox`, which ignores it, and the driver still logs it.
+  Jy/pixel. With `H_b = hessnorm_b·I` and `step_b = 1`, one FB iteration lands on `x̃`, so
+  the solve is one denoise of `x̃` at that noise. That is why `make_airi` runs at
+  `step_factor = 1`: a learned denoiser behaves like an MMSE denoiser at a fixed σ, not a
+  prox, so a step of 2 would feed it about twice the noise it is told to remove. At other
+  steps σ scales with `sqrt(step)`, which keeps the fixed point for a true prox of σ² times
+  the denoiser's implicit prior. The driver's `lam = rmsfactor·rms(residual)` still reaches
+  `prox`, which ignores it, and the driver still logs it.
 - **Denoiser selection** keeps the BASP rule from #174: the largest shelf σ_s at or below
   `σ_b / peak_b`, where `peak_b = max|x̃_b|`. The image is divided by `σ_b/σ_s` before the
   network and multiplied back after it, so it reaches the network at its training noise with
@@ -197,12 +209,18 @@ That is why AIRI is a regulariser and not a driver (D73).
   peak-tolerance hysteresis was dropped.
 - **No FISTA.** A learned denoiser is not an exact prox. `make_airi` always builds
   `ForwardBackward(acceleration=False)` and ignores `--opt-backend` and `--acceleration`.
-  `PFBSolver` refuses a calibrating regulariser on a backward solver without `step`, so it
-  refuses `PrimalDual`.
+  `PFBSolver` refuses a calibrating regulariser on a backward solver without a gradient
+  step (`step_factor`), so it refuses `PrimalDual`.
+- **Networks load at construction.** Every shelf network is loaded and checked when `AIRI`
+  is built: one float32 `(1, 1, ny, nx)` input, and a fixed spatial size only if it matches
+  the image or the tile (`--airi-tile-size + 2·--airi-tile-margin`). Inference uses
+  `nworkers·nthreads` threads with spinning off, since the band workers idle during it.
 - **Checks.** An identity denoiser makes AIRI unregularised FB. On a synthetic tree it
-  reproduced `ista` at `rmsfactor = 0` iterate for iterate. With `H = d·I` and `D(z) = z/2`
-  the solve converges to `2x̃/3`
-  (`tests/test_airi.py::test_backward_step_uses_the_denoiser_as_its_prox`). Tiling with
+  reproduced `ista` at `rmsfactor = 0` iterate for iterate. With `H = d·I`, the default step
+  2 and `D(z) = z/2` the solve converges to `2x̃/3`
+  (`tests/test_airi.py::test_backward_step_uses_the_denoiser_as_its_prox`). With per-band
+  Hessians `4·I` and `I` at step 1 it gives `x̃/2` in both bands
+  (`test_each_band_steps_by_its_own_hessian_norm`). Tiling with
   `--airi-tile-size` is exact when `--airi-tile-margin` covers the network's receptive-field
   radius, which a zero-padded 3×3 network pins
   (`test_tiled_denoising_matches_whole_image_denoising`). Real AIRI networks have far wider

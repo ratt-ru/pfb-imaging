@@ -12,6 +12,8 @@ the per-band weight sums. The presets take ownership of the model and
 update buffers.
 """
 
+import os
+
 import numpy as np
 
 from pfb_imaging.deconv.pfb import PFBSolver
@@ -258,8 +260,11 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
     The backward step is solved by unaccelerated forward-backward against the
     Hessian metric, with each band denoised on its own. FISTA is not used: a
     learned denoiser is not an exact prox, and momentum can make it diverge.
-    The denoiser's noise level comes from the update, so the residual-based
-    ``lam`` the driver passes is ignored.
+    Each band steps ``gamma / hessnorm_b`` (``1 / L_b``), so with a Hessian
+    close to ``hessnorm_b * I`` the first iteration is one denoise of
+    ``xtilde``. The denoiser's noise level comes from the update, so the
+    residual-based ``lam`` the driver passes is ignored. Inference uses
+    ``nworkers * nthreads`` threads, since the band workers idle during it.
 
     Args:
         partitions_per_band: Partition lists, or None for preloaded bands.
@@ -269,7 +274,7 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
         update: Initial forward estimate of the same shape.
         opts: Deconvolution options including the ``fb_`` solver controls,
             ``positivity``, ``rmsfactor``, ``gamma`` and the ``airi_`` options.
-            ``airi_shelf`` is required. The ``opt_backend`` option is ignored.
+            ``airi_shelf`` is required. ``opt_backend`` and ``acceleration`` are ignored.
         workers: Optional shared ``BandWorkerPool`` matching the band count.
         wsums: Raw weight sum per band, required for preloaded bands.
 
@@ -282,8 +287,12 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
     """
     if opts.get("airi_shelf") is None:
         raise ValueError("algo='airi' needs a denoiser shelf; pass --airi-shelf")
-    if opts.get("opt_backend") == "primal-dual":
-        log.warning("airi always uses forward-backward; opt_backend='primal-dual' is ignored.")
+    log.info("airi runs unaccelerated forward-backward; opt_backend and acceleration are not used.")
+    if opts.get("gp_length_scale") is not None:
+        log.warning(
+            "airi with a frequency prior: the bands share one Hessian norm, so the denoiser "
+            "noise of low-weight bands is overestimated."
+        )
     if opts.get("single_precision_dual", False):
         log.warning("airi holds no l21 dual; single_precision_dual is ignored.")
     if opts.get("robust_rms", False) or opts.get("coefficient_rms_per") == "level":
@@ -299,7 +308,7 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
         device=opts.get("airi_device", "cpu"),
         tile_size=opts.get("airi_tile_size"),
         tile_margin=opts.get("airi_tile_margin", 16),
-        nthreads=opts["nthreads"],
+        nthreads=max(1, min(opts.get("nworkers", 1) * opts["nthreads"], os.cpu_count() or 1)),
     )
     hess = _build_hess(partitions_per_band, geometry, opts, workers=workers, wsums=wsums)
     fwd = PCG(
@@ -311,6 +320,7 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
         verbosity=opts["fb_verbose"],
         report_freq=opts["fb_report_freq"],
         gamma=opts["gamma"],
+        step_factor=1.0,
         acceleration=False,
         primal_prox=positivity_prox(opts["positivity"]),
     )

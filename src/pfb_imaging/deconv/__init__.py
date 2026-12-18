@@ -112,10 +112,12 @@ class Regulariser(Protocol):
     - ``init_reweighting(update)`` / ``update_weights(x)`` /
       ``reweight_active``: iterative reweighting state
     - ``calibrate(xtilde, update, step)``: sets the regulariser's own strength
-      before each backward solve, from the step's target, the update and the
-      backward step in units of ``gamma / hessnorm``. ``PFBSolver`` calls it
-      and requires a backward solver with a ``step``. A calibrating
-      regulariser such as AIRI ignores ``lam``.
+      before each backward solve, from the step's target, the update and
+      each band's backward step in units of ``gamma / hessnorm_b``, shape
+      ``(nband,)``. ``PFBSolver`` calls it, gives each band its own step from
+      a per-band power method, and requires a backward solver that takes a
+      gradient step (``step_factor`` and ``step``). A calibrating regulariser
+      such as AIRI ignores ``lam``.
     """
 
     psi: Any  # PsiOperator; identity implementation for image-domain regularisers

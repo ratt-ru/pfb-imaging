@@ -28,7 +28,9 @@ def read_shelf(path: str | Path) -> list[tuple[float, Path]]:
     """Read a denoiser shelf.
 
     Relative network paths resolve against the directory holding the CSV.
-    Rows with fewer than two fields are skipped.
+    Blank rows, rows starting with ``#`` and a header row (one whose first
+    field is not a number) are skipped. In a container only the CSV's
+    directory is mounted, so keep the networks under it.
 
     Args:
         path: CSV file with one ``sigma,network`` row per denoiser.
@@ -45,10 +47,17 @@ def read_shelf(path: str | Path) -> list[tuple[float, Path]]:
         raise FileNotFoundError(f"AIRI shelf not found: {path}")
     shelf = {}
     with path.open(newline="", encoding="utf-8") as f:
-        for row in csv.reader(f):
-            if len(row) < 2:
+        for i, row in enumerate(csv.reader(f)):
+            if not row or not row[0].strip() or row[0].lstrip().startswith("#"):
                 continue
-            sigma = float(row[0])
+            if len(row) < 2:
+                raise ValueError(f"AIRI shelf {path} line {i + 1}: expected 'sigma,network', got {row}")
+            try:
+                sigma = float(row[0])
+            except ValueError:
+                if shelf:
+                    raise ValueError(f"AIRI shelf {path} line {i + 1}: sigma '{row[0]}' is not a number") from None
+                continue  # a header row
             net = Path(row[1].strip())
             net = net if net.is_absolute() else path.parent / net
             if sigma <= 0:
@@ -56,7 +65,10 @@ def read_shelf(path: str | Path) -> list[tuple[float, Path]]:
             if sigma in shelf:
                 raise ValueError(f"AIRI shelf {path}: sigma {sigma} appears twice")
             if not net.is_file():
-                raise FileNotFoundError(f"AIRI denoiser not found: {net}")
+                raise FileNotFoundError(
+                    f"AIRI denoiser not found: {net}. In a container only the shelf's directory "
+                    f"{path.parent} is mounted, so networks must sit under it."
+                )
             shelf[sigma] = net
     if not shelf:
         raise ValueError(f"AIRI shelf is empty: {path}")
@@ -106,7 +118,8 @@ class AIRI:
 
     Raises:
         TypeError: ``psi`` does not satisfy ``PsiOperator``.
-        ValueError: ``psi`` has more than one basis, or the tiling is invalid.
+        ValueError: ``psi`` has more than one basis, the tiling is invalid, or
+            a network does not take one float32 image of the image or tile size.
     """
 
     def __init__(
@@ -147,20 +160,24 @@ class AIRI:
             raise ValueError(f"Unknown AIRI device '{device}'")
         self._session_options = ort.SessionOptions()
         self._session_options.intra_op_num_threads = nthreads
+        # idle inference threads would otherwise spin through the next Hessian call
+        self._session_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        # load every network now, so a bad one fails before the first major cycle
+        if tile_size is None:
+            shape = (psi.nymax, psi.nxmax)
+        else:
+            shape = (tile_size + 2 * tile_margin,) * 2
         self._sessions = {}
+        for sigma in self._sigmas:
+            self._sessions[sigma] = ort.InferenceSession(
+                str(self._shelf[sigma]), sess_options=self._session_options, providers=self._providers
+            )
+            _check_network(self._sessions[sigma], self._shelf[sigma], shape)
         # per band: the selected training sigma and the scale applied around the network
         self.shelf_sigma = None
         self.scale = None
 
-    def _session(self, shelf_sigma: float) -> ort.InferenceSession:
-        """Load a denoiser once and cache it."""
-        if shelf_sigma not in self._sessions:
-            self._sessions[shelf_sigma] = ort.InferenceSession(
-                str(self._shelf[shelf_sigma]), sess_options=self._session_options, providers=self._providers
-            )
-        return self._sessions[shelf_sigma]
-
-    def calibrate(self, xtilde: np.ndarray, update: np.ndarray, step: float) -> None:
+    def calibrate(self, xtilde: np.ndarray, update: np.ndarray, step) -> None:
         """Set each band's noise level and denoiser for the next backward solve.
 
         The noise in ``xtilde = model + gamma * update`` is that of
@@ -169,21 +186,23 @@ class AIRI:
 
         ``sigma_b = rmsfactor * gamma * mad_rms(update_b) * sqrt(step)``
 
-        where ``step`` is the forward-backward step times the gradient's
-        Lipschitz constant ``hessnorm / gamma``. If the Hessian were
-        ``hessnorm * I`` and ``step`` one, a single forward-backward iteration
-        would land on ``xtilde`` and the solve would be one denoise of
-        ``xtilde``. That fixes the noise level. A denoiser at ``sigma``
-        approximates the prox of ``sigma**2`` times its implicit prior, so
-        ``sigma`` scales with ``sqrt(step)`` to keep the fixed point of the
-        solve when the step changes.
+        where ``step`` is band ``b``'s forward-backward step times its
+        gradient's Lipschitz constant ``hessnorm_b / gamma``. If band ``b``'s
+        Hessian were ``hessnorm_b * I`` and ``step`` one, a single
+        forward-backward iteration would land on ``xtilde`` and the solve
+        would be one denoise of ``xtilde``. That fixes the noise level, and
+        ``make_airi`` runs at that step. A denoiser at ``sigma`` approximates
+        the prox of ``sigma**2`` times its implicit prior, so ``sigma`` scales
+        with ``sqrt(step)`` to keep the fixed point of the solve at other steps.
 
         Args:
             xtilde: The backward step's target ``model + gamma * update``, band, Y, X.
             update: The forward step's update, same shape.
-            step: Forward-backward step in units of ``gamma / hessnorm``.
+            step: Each band's forward-backward step in units of
+                ``gamma / hessnorm_b``, shape ``(nband,)``, or one for all bands.
         """
         nband = xtilde.shape[0]
+        step = np.broadcast_to(np.asarray(step, dtype=float), (nband,))
         self.shelf_sigma = np.zeros(nband)
         self.scale = np.zeros(nband)
         for b in range(nband):
@@ -192,7 +211,7 @@ class AIRI:
             rms = mad_rms(u) if u.size else 0.0
             if not (np.isfinite(rms) and rms > 0):
                 rms = float(np.std(u)) if u.size else 0.0
-            sigma = self.rmsfactor * self.gamma * rms * np.sqrt(step)
+            sigma = self.rmsfactor * self.gamma * rms * np.sqrt(step[b])
             peak = float(np.abs(xtilde[b]).max())
             if not (np.isfinite(sigma) and sigma > 0):
                 # an empty or constant update: nothing to denoise
@@ -225,7 +244,7 @@ class AIRI:
         scale = self.scale[band]
         if scale == 0:
             return image.astype(np.float64, copy=True)
-        session = self._session(self.shelf_sigma[band])
+        session = self._sessions[self.shelf_sigma[band]]
         name = session.get_inputs()[0].name
         x = (image / scale).astype(np.float32)
 
@@ -249,6 +268,29 @@ class AIRI:
         """
         for b in range(v.shape[0]):
             vout[b, 0] = self.denoise(v[b, 0] / sigma, b)
+
+
+def _check_network(session: ort.InferenceSession, path: Path, shape: tuple[int, int]) -> None:
+    """Check that a network maps one float32 ``(1, 1, ny, nx)`` image to one image.
+
+    Raises:
+        ValueError: The network has other inputs or outputs, a non-float32
+            input, or a fixed spatial size other than ``shape``.
+    """
+    inputs, outputs = session.get_inputs(), session.get_outputs()
+    if len(inputs) != 1 or len(outputs) < 1:
+        raise ValueError(f"AIRI denoiser {path} must take one input, it takes {len(inputs)}")
+    inp = inputs[0]
+    if inp.type != "tensor(float)":
+        raise ValueError(f"AIRI denoiser {path} must take float32 input, it takes {inp.type}")
+    if len(inp.shape) != 4:
+        raise ValueError(f"AIRI denoiser {path} must take a (1, 1, ny, nx) input, its input is {inp.shape}")
+    for dim, want in zip(inp.shape[2:], shape):
+        if isinstance(dim, int) and dim != want:
+            raise ValueError(
+                f"AIRI denoiser {path} has fixed input size {tuple(inp.shape[2:])} but receives {shape}; "
+                "make --airi-tile-size plus twice --airi-tile-margin match it"
+            )
 
 
 def _tiled(run, x: np.ndarray, tile_size: int, margin: int) -> np.ndarray:
