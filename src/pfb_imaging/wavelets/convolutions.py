@@ -527,7 +527,8 @@ def conv_upsample_axis0_polyphase_pair(x0, x1, rec_lo, rec_hi, y):
     for i in prange(n_half):
         _upsample_row(i, x0, x1, rec_lo, rec_hi, y)
 
-    # --- Trailing odd row (if out_size is odd) ---
+    # Only direct kernel callers can request a trailing row. The dictionary
+    # synthesises even lengths and crops any odd intermediate block afterwards.
     if out_size % 2 == 1:
         i = n_half
         for j in range(n_cols):

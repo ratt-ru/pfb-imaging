@@ -1,4 +1,4 @@
-"""Compare both production wavelet layouts to independently packed PyWavelets coefficients."""
+"""Compare the reference and production wavelet layouts to independently packed PyWavelets coefficients."""
 
 import numpy as np
 import pytest
@@ -27,10 +27,18 @@ def _packed_reference(image, wavelet, nlevel):
     return packed
 
 
-def test_wavelet_dictionary_rejects_odd_dimensions() -> None:
+def test_odd_dimensions_require_an_identity_only_dictionary() -> None:
+    image = np.arange(31 * 47, dtype=float).reshape(1, 31, 47)
     for operator, shape in ((Psi, (31, 48)), (PsiNocopyt, (32, 47))):
         with pytest.raises(ValueError, match="even image dimensions"):
             operator(1, *shape, ("self", "db1"), 1, nthreads=1)
+
+        psi = operator(1, 31, 47, ("self",), 1, nthreads=1)
+        coeffs = np.empty((1, 1, psi.nymax, psi.nxmax))
+        recovered = np.empty_like(image)
+        psi.dot(image, coeffs)
+        psi.hdot(coeffs, recovered)
+        np.testing.assert_array_equal(recovered, image)
 
 
 def test_synthesis_rejects_an_unpaired_output_sample() -> None:
@@ -41,22 +49,22 @@ def test_synthesis_rejects_an_unpaired_output_sample() -> None:
             kernel(np.ones(2), np.ones(2), buffer[:3])
 
 
-# Short unrolled filters, the longest unrolled filter, and the generic path.
+# Exercise every unrolled filter length and the generic path. Vary the
+# orientation without repeating every case. coif1 has six taps despite its name.
 @pytest.mark.parametrize(
-    "wavelet,nlevel",
+    "wavelet,nlevel,shape",
     [
-        ("db1", 1),
-        ("db1", 3),
-        ("db4", 1),
-        ("db4", 2),
-        ("db4", 3),
-        ("db5", 1),
-        ("db5", 3),
-        ("db10", 2),
+        ("db1", 3, (128, 256)),
+        ("db2", 2, (512, 128)),
+        ("db3", 2, (128, 256)),
+        ("coif1", 2, (512, 128)),
+        ("db4", 1, (128, 256)),
+        ("db4", 3, (512, 128)),
+        ("db5", 3, (128, 256)),
+        ("db10", 2, (512, 128)),
     ],
 )
-@pytest.mark.parametrize("shape", [(128, 256), (512, 128)])
-def test_wavelet_layout_and_reconstruction(wavelet, shape, nlevel):
+def test_wavelet_layout_and_reconstruction(wavelet: str, nlevel: int, shape: tuple[int, int]) -> None:
     rng = np.random.default_rng(42)
     image = rng.standard_normal((1, *shape))
     reference = _packed_reference(image[0], wavelet, nlevel)
