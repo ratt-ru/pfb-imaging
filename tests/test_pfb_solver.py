@@ -9,6 +9,7 @@ from pfb_imaging.deconv.presets import make_sara
 from pfb_imaging.operators.psi import IdentityPsi
 from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
+from pfb_imaging.opt.power_method import power_method, power_method_numba
 from pfb_imaging.prox import l21
 from pfb_imaging.prox.l1 import L1
 
@@ -39,7 +40,7 @@ class DiagOp:
 def _solver(b, hess=None, hessnorm=1.0, **kwargs):
     from pfb_imaging.deconv.pfb import PFBSolver
 
-    nband, nx, ny = b.shape
+    nband, ny, nx = b.shape
     reg = L1(IdentityPsi(nband, nx, ny))
     fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0, gamma=0.45)
     return PFBSolver(
@@ -85,24 +86,29 @@ def test_one_major_cycle_diagonal_hess():
     assert solver.reweight_active is True
 
 
-def test_power_method_when_hessnorm_none():
+def test_power_method_starting_vectors() -> None:
+    """Fresh starts are reproducible and explicit starts belong to the caller."""
     b = np.zeros((1, 8, 8))
-    from pfb_imaging.deconv.pfb import PFBSolver
+    solver = _solver(b, hessnorm=None, pm_verbose=0)
+    # The identity has norm one, so only the safety factor remains.
+    assert solver.hess_norm == pytest.approx(1.05)
 
-    reg = L1(IdentityPsi(1, 8, 8))
-    solver = PFBSolver(
-        IdOp(),
-        PCG(verbosity=0),
-        ForwardBackward(verbosity=0),
-        reg,
-        model=b.copy(),
-        update=b.copy(),
-        hessnorm=None,
-        pm_verbose=0,
-        l1_reweight_from=-1,
-    )
-    # spectral norm of I is 1; the 1.05 safety factor is applied
-    assert solver.hess_norm == pytest.approx(1.05, rel=1e-2)
+    # One iteration on a nonconstant diagonal exposes the choice of starting vector.
+    hess = DiagOp(np.linspace(1.0, 2.0, b.size).reshape(b.shape))
+    state = np.random.get_state()
+    first, second = [_solver(b, hess=hess, hessnorm=None, pm_maxit=1, pm_verbose=0).hess_norm for _ in range(2)]
+    assert first == pytest.approx(second, rel=1e-13)
+    np.testing.assert_equal(np.random.get_state(), state)
+
+    # The last coordinate is the eigenvector for eigenvalue 2.
+    b0 = np.zeros_like(b)
+    b0.flat[-1] = -3.0
+    original = b0.copy()
+    for estimate in (power_method, power_method_numba):
+        value, vector = estimate(hess.dot, b.shape, b0=b0, maxit=1, verbosity=0)
+        np.testing.assert_array_equal(b0, original)
+        assert value == pytest.approx(2.0)
+        assert_allclose(vector, original / 3.0)
 
 
 def test_reweight_on_converge_counter():
@@ -280,17 +286,17 @@ def test_the_driver_contract_never_stops_before_a_weighted_solve(l1_reweight_fro
 
 def _delta_partitions(nband, nx, ny, wsum=1.0):
     """Delta-function psfhat partitions: the Hessian acts as (wsum_b/wsum_tot)*I + eta."""
-    psfhat = np.ones((1, 2 * nx, ny + 1))
-    beam = np.ones((1, nx, ny))
+    psfhat = np.ones((1, 2 * ny, nx + 1))
+    beam = np.ones((1, ny, nx))
     return [[{"psfhat": psfhat.copy(), "beam": beam.copy(), "wsum": np.array([wsum])}] for _ in range(nband)]
 
 
 def test_presets_registry_builds_deconv_solvers():
     from pfb_imaging.deconv.presets import PRESETS
 
-    nband, nx, ny = 1, 16, 16
+    nband, nx, ny = 1, 16, 12
     geometry = {"nx": nx, "ny": ny, "nx_psf": 2 * nx, "ny_psf": 2 * ny}
-    model = np.zeros((nband, nx, ny))
+    model = np.zeros((nband, ny, nx))
     opts = dict(
         bases=["self", "db1"],
         nlevels=2,
@@ -327,7 +333,7 @@ def test_presets_registry_builds_deconv_solvers():
         solver = PRESETS[name](_delta_partitions(nband, nx, ny), geometry, model.copy(), model.copy(), dict(opts))
         assert isinstance(solver, DeconvSolver), name
         rng = np.random.default_rng(0)
-        residual = rng.standard_normal((nband, nx, ny))
+        residual = rng.standard_normal((nband, ny, nx))
         solver.first(residual)
         update = solver.forward(residual)
         assert np.isfinite(update).all()

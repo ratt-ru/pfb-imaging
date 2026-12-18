@@ -1,3 +1,10 @@
+"""Apply visibility-space Hessians and their PSF-convolution approximations.
+
+Use :class:`HessianTree` for a single output image and :class:`HessTreeRay`
+for a cube with optional frequency coupling. Both reuse the PSFs and beams
+stored by the imager.
+"""
+
 from functools import partial
 
 import jax
@@ -12,7 +19,6 @@ from pfb_imaging.operators.gauss import eta_freq_mul
 from pfb_imaging.opt.pcg import cg_inplace, log_cg_summary
 from pfb_imaging.opt.pcg import pcg_numba as pcg
 from pfb_imaging.utils import inplace
-from pfb_imaging.utils.misc import taperf
 
 
 def hessian_slice(
@@ -36,16 +42,34 @@ def hessian_slice(
     eta=None,
     wsum=None,
 ):
-    """
-    Apply vis space Hessian approximation on a slice of an image.
+    """Apply the weighted visibility-space normal operator to one image.
 
-    Important!
-    x0, y0, flip_u, flip_v and flip_w must be consistent with the
-    conventions defined in pfb.operators.gridder.wgridder_conventions
+    Use consistent offsets and signs from
+    :func:`pfb_imaging.operators.gridder.wgridder_conventions` for both transforms.
 
-    These are inputs here to allow for testing but should generally be taken
-    from the attrs produced by pfb.operators.gridder.wgridder_conventions /
-    pfb.operators.gridder.grid_partition
+    Args:
+        x: Input plane in ducc's X, Y order.
+        xout: Optional result buffer. An all-zero input bypasses this buffer.
+        uvw: Baseline coordinates in metres, one triple per row.
+        weight: Visibility weights in row, channel order.
+        vis_mask: Unsigned byte mask, nonzero for valid samples.
+        freq: Channel frequencies in Hz.
+        beam: Optional beam applied before prediction and after gridding.
+        cell: Pixel size in radians.
+        x0: Gridder X centre offset.
+        y0: Gridder Y centre offset.
+        flip_u: Reverse U.
+        flip_v: Reverse V.
+        flip_w: Reverse W.
+        do_wgridding: Include the non-coplanar baseline correction.
+        epsilon: Requested relative gridder accuracy.
+        double_accum: Accumulate gridded values in double precision.
+        nthreads: Number of gridder threads.
+        eta: Optional diagonal regularisation.
+        wsum: Optional divisor for the gridded image before regularisation.
+
+    Returns:
+        The regularised result in the input image order.
     """
     if not x.any():
         return np.zeros_like(x)
@@ -114,8 +138,21 @@ def hessian_psf_slice(
     nthreads=1,
     eta=None,
 ):
-    """
-    Tikhonov regularised Hessian approx
+    """Apply a beam-weighted PSF convolution with diagonal regularisation.
+
+    Args:
+        x: Input image plane.
+        xpad: Real scratch array on the padded PSF grid.
+        xhat: Complex scratch array for its real FFT.
+        xout: Output buffer with the image shape.
+        abspsf: Magnitude of the PSF transform in real FFT layout.
+        beam: Optional beam applied on both sides of the convolution.
+        lastsize: Final axis length of the padded real grid.
+        nthreads: Number of FFT threads.
+        eta: Optional scalar coefficient multiplying the input image.
+
+    Returns:
+        The transformed image in ``xout``.
     """
     nx, ny = x.shape
     xpad.fill(0.0)
@@ -158,8 +195,22 @@ def hess_direct_slice(
     eta=1,
     mode="forward",
 ):
-    """
-    Note eta must be relative to wsum (peak of PSF)
+    """Apply a tapered Fourier multiplier or its reciprocal.
+
+    Args:
+        x: Input image plane.
+        xpad: Real scratch array on the padded PSF grid.
+        xhat: Complex scratch array for its real FFT.
+        xout: Output buffer with the image shape.
+        abspsf: Magnitude of the PSF transform in real FFT layout.
+        taperxy: Image taper applied before and after the transforms.
+        lastsize: Final axis length of the padded real grid.
+        nthreads: Number of FFT threads.
+        eta: Regularisation in the same units as the PSF transform.
+        mode: ``forward`` multiplies by ``abspsf + eta``. Any other value divides.
+
+    Returns:
+        The transformed image in ``xout``.
     """
     nx, ny = x.shape
     xpad.fill(0.0)
@@ -184,7 +235,39 @@ def hess_direct_slice(
     return xout
 
 
+def _edge_taper(shape: tuple[int, int], taper_width: int) -> np.ndarray:
+    """Return the separable cosine taper used by the direct inverse."""
+    tapers1d = ()
+    for npix in shape:
+        taper = np.ones(npix)
+        taper[:taper_width] = 0.5 * (1 + np.cos(np.linspace(1.1 * np.pi, 2 * np.pi, taper_width)))
+        taper[-taper_width:] = 0.5 * (1 + np.cos(np.linspace(0, 0.9 * np.pi, taper_width)))
+        tapers1d += (taper,)
+    return np.outer(*tapers1d)
+
+
 class HessPSF(object):
+    """Apply a PSF-convolution Hessian or its approximate inverse per band.
+
+    The direct inverse tapers each image before and after Fourier division.
+    This also affects the default initial estimate for conjugate gradients.
+
+    Args:
+        nx: Image size along X in pixels.
+        ny: Image size along Y in pixels.
+        abspsf: Magnitudes of the PSF transforms, one real FFT grid per band.
+        beam: Optional beam cube of shape ``(nband, nx, ny)``.
+        eta: Scalar or per-band diagonal regularisation.
+        nthreads: FFT thread count.
+        cgtol: Conjugate gradient convergence tolerance.
+        cgmaxit: Maximum conjugate gradient iterations.
+        cgverbose: Logging level for conjugate gradients.
+        cgrf: Iterations between progress reports.
+        taper_width: Cosine taper width in pixels at each image edge.
+            Use a positive width no larger than the shorter image axis.
+        min_beam: Minimum beam value for correcting positive direct estimates.
+    """
+
     def __init__(
         self,
         nx,
@@ -237,16 +320,36 @@ class HessPSF(object):
         self.cgrf = cgrf
 
         # taper for direct mode
-        self.taperxy = taperf((nx, ny), taper_width)
+        self.taperxy = _edge_taper((nx, ny), taper_width)
 
         # for beam application in direct mode
         self.min_beam = min_beam
 
     def set_beam(self, beam):
+        """Replace the beam used for each band.
+
+        Args:
+            beam: Array of shape ``(nband, nx, ny)``, retained by reference.
+
+        Raises:
+            AssertionError: If the cube shape differs from the operator geometry.
+        """
         assert beam.shape == (self.nband, self.nx, self.ny)
         self.beam = beam
 
     def dot(self, x):
+        """Apply the regularised PSF operator to each band.
+
+        Args:
+            x: Cube in band, X, Y order or a single plane for one band.
+
+        Returns:
+            The internal output cube. Copy it before another call reuses the buffer.
+
+        Raises:
+            ValueError: If the input has fewer than two or more than three axes.
+            AssertionError: If the input shape differs from the operator geometry.
+        """
         if len(x.shape) == 3:
             xtmp = x
         elif len(x.shape) == 2:
@@ -286,9 +389,33 @@ class HessPSF(object):
 
     def hdot(self, x):
         # Hermitian operator
+        """Apply the adjoint of the Hermitian PSF operator.
+
+        Args:
+            x: Cube in band, X, Y order or a single plane for one band.
+
+        Returns:
+            The same reusable output cube as :meth:`dot`.
+        """
         return self.dot(x)
 
     def idot(self, x, mode="psf", x0=None, init_x0=True):
+        """Approximate the inverse of the regularised operator.
+
+        Args:
+            x: Right-hand side in band, X, Y order or a single plane for one band.
+            mode: ``psf`` runs conjugate gradients. ``direct`` uses tapered Fourier division.
+            x0: Supplying a value disables the direct initial estimate. The current
+                implementation then starts from zero and ignores the supplied values.
+            init_x0: Initialize conjugate gradients by Fourier division if ``x0`` is absent.
+
+        Returns:
+            A new cube in band, X, Y order.
+
+        Raises:
+            ValueError: If the mode or number of input dimensions is unsupported.
+            AssertionError: If the input shape differs from the operator geometry.
+        """
         if len(x.shape) == 3:
             xtmp = x
         elif len(x.shape) == 2:
@@ -375,45 +502,38 @@ class HessPSF(object):
 ETA_MODES = ("invbeam", "invbeam2", "radial", "radial-invbeam")
 
 
+# D26 explains the profile anchors and D4 the weight normalisation.
 def eta_profile(partitions, eta, mode, ny, nx, cap=1e2):
-    """Spatially varying Tikhonov coefficient for the PSF-convolution preconditioner.
+    """Build the diagonal regularisation profile for a PSF preconditioner.
 
-    ``lambda_max(M^-1 H_exact)`` is monotone decreasing in ``M`` in the PSD
-    order, so raising ``eta`` where the PSF approximation to the Hessian is
-    worst lowers it, and with it the smallest diverging ``gamma`` (issue #287).
-    The profile enters the **preconditioner only** -- ``eta`` is absent from
-    ``gridder.residual_from_partitions``, so the fixed point and the flux scale
-    are untouched and a profile only damps each forward update.
+    Raising the coefficient away from the centre damps updates where
+    the PSF approximation is less reliable. This profile does not enter
+    the exact residual. A solver using the prior in its gradient applies
+    that contribution separately.
 
-    Every mode is normalised to ``eta`` where the operator is trustworthy (beam
-    peak / tangent point) and has dynamic range exactly ``cap``, so ``--eta``
-    keeps its meaning across modes, ``lambda_min(M)`` (hence the CG iteration
-    count) cannot degrade, and the modes are directly comparable:
-
-    * ``invbeam``  -- ``1/B_eff``, ``B_eff`` the effective mosaic beam (below);
-    * ``invbeam2`` -- ``1/B_eff^2``, twice the log-slope of ``invbeam``;
-    * ``radial``   -- ``1 + (cap-1) r^2``, ``r`` in field half-widths, aimed at
-      the w-term mismatch (which grows with distance from the tangent point)
-      rather than at the beam;
-    * ``radial-invbeam`` -- the product, clipped to ``cap``.
-
-    Note: ``r`` is measured from the image centre. With ``--target`` the tangent
-    point is offset from it by ``l0/cell`` pixels, which this ignores.
+    The beam modes use the square root of the weighted mean squared beam,
+    normalized to its peak per correlation. The radial term uses the
+    image centre even when the tangent point is offset. Each factor is
+    anchored at one at its reference point (beam peak or image centre),
+    preserving the scale of ``eta`` across modes.
 
     Args:
-        partitions: the ``HessianTree`` partition dicts (``beam``, ``wsum``).
-        eta: baseline coefficient -- the value used where the operator is trusted.
-        mode: one of ``ETA_MODES``, or None for a uniform ``eta``.
-        ny, nx: image dimensions ((Y, X) order, wiki D19).
-        cap: dynamic range of the profile; also bounds the beam skirt, where
-            ``1/B_eff`` would otherwise diverge.
+        partitions: :class:`HessianTree` mappings containing beams and weight sums.
+        eta: Baseline regularisation coefficient.
+        mode: ``invbeam`` or ``invbeam2`` for the reciprocal effective beam
+            or its square, ``radial`` for quadratic growth in units of the
+            field half-widths, or ``radial-invbeam`` for the product of
+            radial and inverse beam factors. Omit the profile with ``None``.
+        ny: Image height in pixels.
+        nx: Image width in pixels.
+        cap: Maximum multiplier, also used to limit the inverse beam.
 
     Returns:
-        ``eta`` unchanged (float) when ``mode`` is None, else a
-        ``(ncorr, ny, nx)`` array with minimum ``eta`` and maximum ``eta*cap``.
+        The scalar ``eta`` for uniform regularisation, otherwise an array of
+        shape ``(ncorr, ny, nx)`` with coefficients from ``eta`` to ``eta * cap``.
 
     Raises:
-        ValueError: unknown mode, or ``cap < 1``.
+        ValueError: If the mode is unknown or a spatial profile has a cap below one.
     """
     if mode is None:
         return eta
@@ -578,34 +698,32 @@ def _scaled(out, eta, x):
 
 
 class HessianTree(object):
-    """Sum-over-partitions PSF-convolution Hessian for the DataTree imager.
+    """Approximate the Hessian of one output image by summing PSF convolutions.
 
-    Applies ``H x = (1/Σ_p wsum_p) Σ_p B_pᵀ (PSF_p ⊛ (B_p x)) + η x`` using the
-    per-partition ``PSFHAT`` and ``BEAM`` precomputed in pass 2, so no gridding
-    happens on the inner (minor-cycle) hot path. Generalises ``HessPSF`` to a
-    sum over a band node's partition children, each with its own beam. The exact
-    degrid/grid path lives in ``gridder.residual_from_partitions`` (the
-    per-major-cycle gradient), not here.
+    Each partition contributes the convolution of its beam-weighted image
+    with its PSF, multiplied by the same beam again. The sum is divided by
+    the weight sum before adding diagonal regularisation. For exact major-cycle
+    residuals use :func:`pfb_imaging.operators.gridder.residual_from_partitions`.
 
     Args:
-        partitions: list of per-partition dicts with ``psfhat`` ``(corr, ny_psf, nxo2)``,
-            ``beam`` ``(corr, ny, nx)`` and ``wsum`` ``(corr,)``. Image-space
-            arrays are (Y, X)-ordered (wiki D19); ``nx``/``ny`` keep meaning
-            the X/Y pixel counts.
-        nx, ny: image dimensions.
-        nx_psf, ny_psf: PSF dimensions (``ny_psf`` is the real-FFT last size).
-        eta: additive Tikhonov coefficient on the wsum-normalised operator.
-            The deconv CLI's ``--eta`` (a fraction of the total wsum) passes
-            through unscaled because the operator is normalised by the total
-            wsum (``eta*wsum_tot`` in raw units; wiki D4).
-        nthreads: FFT threads.
-        wsum: optional normalisation override (defaults to the sum of
-            per-partition ``wsum``). A ``HessTreeRay`` band actor passes the
-            TOTAL wsum across all bands so the per-band operator matches the
-            legacy total-normalised convention.
-        eta_mode, eta_cap: optional spatially varying ``eta`` built from this
-            band's own beams; see ``eta_profile``. ``eta`` is then the value at
-            the beam peak / tangent point rather than everywhere.
+        partitions: Nonempty sequence of mappings. Supply the magnitude of
+            ``PSFHAT`` as ``psfhat`` with shape ``(corr, ny_psf, nx_psf // 2 + 1)``,
+            ``beam`` with shape ``(corr, ny, nx)`` and ``wsum`` per correlation.
+        nx: Image width in pixels.
+        ny: Image height in pixels.
+        nx_psf: PSF width in pixels.
+        ny_psf: PSF height in pixels.
+        eta: Tikhonov coefficient after normalisation by the total weight
+            sum. Pass the command's ``--eta`` unchanged. In raw units the
+            coefficient would be ``eta * wsum_tot``.
+        nthreads: Number of FFT threads.
+        wsum: Normalisation override. Defaults to the partition weight sum
+            per correlation. Deconvolution passes the total across all bands.
+        eta_mode: Optional spatial profile from :func:`eta_profile`.
+        eta_cap: Upper bound on the profile multiplier.
+
+    Raises:
+        ValueError: If there are no partitions or the profile is invalid.
     """
 
     def __init__(self, partitions, nx, ny, nx_psf, ny_psf, eta=0.0, nthreads=1, wsum=None, eta_mode=None, eta_cap=1e2):
@@ -640,13 +758,22 @@ class HessianTree(object):
         self.xhat = empty_noncritical((self.ny_psf, self.nx_psf // 2 + 1), dtype="c16")
 
     def dot(self, x, out=None):
-        """``H x`` for a ``(ncorr, ny, nx)`` image (or ``(ny, nx)`` with one correlation).
+        """Apply the approximate Hessian to one output image.
 
-        The zero-padded 2D real FFT is split by axis so the rows known to be
-        zero are never transformed: the forward real transform runs over the
-        first ``ny`` rows only, and the inverse one produces only those rows.
-        Every other pass is a fused parallel kernel. ``out`` (``(ncorr, ny,
-        nx)``), when given, is written and returned instead of a fresh image.
+        The split FFT skips rows known to contain only zero padding.
+
+        Args:
+            x: Image in correlation, Y, X order. A single correlation can
+                also be supplied as a two-dimensional plane.
+            out: Optional C-contiguous output of shape ``(ncorr, ny, nx)``
+                with storage separate from ``x``.
+
+        Returns:
+            The transformed image with a leading correlation axis, in ``out``
+            if supplied.
+
+        Raises:
+            AssertionError: If the image geometry or correlation count differs.
         """
         # leading axis is the correlation axis (HessianTree acts per output image)
         xtmp = x if x.ndim == 3 else x[None, :, :]
@@ -689,43 +816,50 @@ class HessianTree(object):
 
     def hdot(self, x):
         # Hermitian operator
+        """Apply the adjoint of the Hermitian partition sum.
+
+        Args:
+            x: Image accepted by :meth:`dot`.
+
+        Returns:
+            A new image in correlation, Y, X order.
+        """
         return self.dot(x)
 
 
 class HessTreeRay:
-    """Cube-level Hessian over per-band HessianTrees held in band workers.
+    """Apply the PSF approximation to a single-correlation image cube.
 
-    Satisfies the ``LinearOperator`` Protocol on ``(nband, nx, ny)`` cubes.
-    A thin facade over a ``BandWorkerPool`` (one worker per band; bands
-    couple only through the prox, so Hessian applications and CG solves are
-    embarrassingly parallel over bands). Pass ``workers`` to co-locate with
-    the other per-band roles (Psi, exact residual) in the same worker
-    processes; without it a private pool is created. ``cg`` is the
-    distributed fast path sniffed by ``opt.pcg.PCG``: each band iterates its
-    own CG to convergence inside its worker — one Ray dispatch per forward
-    solve, not per CG iteration.
-
-    For ``nband == 1`` the pool runs in-process (no Ray overhead).
+    One band runs in process. Multiple bands use one Ray actor each.
+    A shared pool can also hold the wavelet transform and exact residual
+    inputs. Constructing another Hessian on the same pool replaces its
+    per-band operators.
 
     Args:
-        partitions_per_band: list (over bands) of partition-dict lists, each
-            dict with ``psfhat``/``beam``/``wsum`` as for ``HessianTree``; or
-            None to build from data the workers loaded themselves via
-            ``BandWorkerPool.load_bands`` (requires ``workers``).
-        nx, ny, nx_psf, ny_psf: image/PSF geometry.
-        etas: Tikhonov parameter, scalar or per-band sequence.
-        eta_mode, eta_cap: optional spatially varying ``eta``; each worker builds
-            the profile from its own band's beams (see ``eta_profile``).
-        freq_prec: Optional ``(nband, nband)`` frequency precision from
-            ``freq_precision``. When given, bands couple through the
-            preconditioner and the forward CG runs at cube level on the driver
-            instead of band-parallel inside the workers (issue #307).
-        nthreads: total FFT threads (ignored when ``workers`` is passed; the
-            pool's per-band thread budget applies).
-        wsums: optional normalisation override, scalar or per-band sequence
-            (pass the total wsum for the legacy convention).
-        cg_tol, cg_maxit, cg_minit, cg_verbose: defaults for ``cg``.
-        workers: optional shared ``BandWorkerPool``.
+        partitions_per_band: Partition lists as for :class:`HessianTree`, or
+            ``None`` to use bands already loaded in the supplied pool.
+        nx: Image width in pixels.
+        ny: Image height in pixels.
+        nx_psf: PSF width in pixels.
+        ny_psf: PSF height in pixels.
+        etas: Scalar or per-band Tikhonov coefficients.
+        eta_mode: Optional spatial profile from :func:`eta_profile`.
+        eta_cap: Upper bound on the profile multiplier.
+        freq_prec: Optional square precision matrix from :func:`freq_precision`.
+            Couples the bands during operator application and solves.
+        nthreads: FFT threads per band for a new pool and parallelism
+            for the frequency term on the driver.
+        wsums: Scalar or per-band normalisation override. Pass the total
+            weight sum for a common normalisation across bands.
+        cg_tol: Default conjugate gradient tolerance.
+        cg_maxit: Default maximum iterations.
+        cg_minit: Default minimum iterations.
+        cg_verbose: Conjugate gradient logging verbosity.
+        workers: Optional shared band pool with its own thread settings.
+
+    Raises:
+        ValueError: If the pool is missing for preloaded bands or the pool
+            size or precision matrix shape conflicts with the band count.
     """
 
     def __init__(
@@ -797,11 +931,17 @@ class HessTreeRay:
             self._nchunk = max(1, int(nthreads))
 
     def dot(self, x, out=None):
-        """``M x`` for an ``(nband, ny, nx)`` cube, into ``out`` when given.
+        """Apply the band operators and any frequency coupling.
 
-        Pass ``out`` on any path that applies the operator repeatedly: a fresh
-        cube per call pays first-touch page faults over all of it (D56).
+        Args:
+            x: Image cube of shape ``(nband, ny, nx)``.
+            out: Optional separate result cube to reuse across calls.
+                Frequency coupling requires both arrays to be C-contiguous.
+
+        Returns:
+            The transformed cube in ``out`` if supplied.
         """
+        # D56: callers in an iteration should reuse out to avoid first-touch faults.
         out = self._pool.hess_dot(x, out=out)
         if self._dC is not None:
             s = self._prior_s()
@@ -817,6 +957,14 @@ class HessTreeRay:
         return out
 
     def hdot(self, x):
+        """Apply the adjoint of the Hermitian cube operator.
+
+        Args:
+            x: Image cube in band, Y, X order.
+
+        Returns:
+            A new cube with the same values as :meth:`dot`.
+        """
         return self.dot(x)
 
     def prior_dot(self, x):
@@ -875,20 +1023,26 @@ class HessTreeRay:
                 np.sqrt(self._s, out=self._s)
         return self._s
 
+    # PCG selects the distributed solve by checking for this method.
     def cg(self, rhs, x0=None, tol=None, maxit=None, minit=None):
-        """Solve ``hess @ update = rhs``.
+        """Solve for the image update by conjugate gradients.
 
-        Without a frequency prior the solve is band-parallel: one Ray dispatch
-        per band per call, each worker iterating its own CG to convergence in
-        process. A frequency prior couples the bands, so the solve moves to a
-        cube-level CG on the driver -- one dispatch per band per CG *iteration*.
-        The FFT work is unchanged and still happens in the workers; only the
-        round trips are added (the backward step already fans ``dot`` out this
-        way, up to ``pd_maxit`` times per major cycle).
+        Independent bands finish their solves in one dispatch per band.
+        With frequency coupling the driver dispatches each iteration to
+        all bands and combines their results. Omitted convergence settings
+        use the constructor defaults.
 
-        Warning:
-            On the coupled path ``x0`` is bound as the iterate and updated
-            **in place** by ``cg_inplace``; the returned array IS ``x0``.
+        Args:
+            rhs: Right-hand side in band, Y, X order.
+            x0: Optional initial iterate. The coupled solve updates it
+                **in place**. Independent solves copy their respective planes.
+            tol: Convergence tolerance.
+            maxit: Maximum iteration count.
+            minit: Minimum iteration count.
+
+        Returns:
+            The solution cube. With frequency coupling and a supplied initial
+            iterate, the result is ``x0`` itself.
         """
         tol = self.cg_tol if tol is None else tol
         maxit = self.cg_maxit if maxit is None else maxit
@@ -953,6 +1107,20 @@ class HessTreeRay:
 
 @partial(jax.jit, static_argnums=(0, 1, 2, 3, 4))
 def hessian_slice_jax(nx, ny, nx_psf, ny_psf, eta, psfhat, x):
+    """Apply a fixed PSF convolution plus diagonal regularisation in JAX.
+
+    Args:
+        nx: First image dimension in pixels.
+        ny: Second image dimension in pixels.
+        nx_psf: First padded dimension in pixels.
+        ny_psf: Second padded dimension in pixels.
+        eta: Scalar coefficient of the diagonal term.
+        psfhat: PSF transform in real FFT layout, held fixed during differentiation.
+        x: Input image plane.
+
+    Returns:
+        Convolution cropped to the image shape plus ``eta * x``.
+    """
     psfh = jax.lax.stop_gradient(psfhat)
     xhat = jnp.fft.rfft2(x, s=(nx_psf, ny_psf), norm="backward")
     xout = jnp.fft.irfft2(xhat * psfh, s=(nx_psf, ny_psf), norm="backward")[0:nx, 0:ny]

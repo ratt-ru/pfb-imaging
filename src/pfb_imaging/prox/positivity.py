@@ -13,7 +13,14 @@ _FAST_JIT = {"nogil": True, "cache": True, "parallel": True, "fastmath": True}
 
 @njit(**_FAST_JIT)
 def positivity(x):
-    """Clamp negative values to zero (mode 1)."""
+    """Set negative entries to zero in place.
+
+    Args:
+        x: Writable C-contiguous real array.
+
+    Raises:
+        ValueError: If the array is not C-contiguous.
+    """
     require_c(x)
     n = x.size
     x_f = x.ravel()
@@ -24,7 +31,11 @@ def positivity(x):
 
 @njit(**_FAST_JIT)
 def positivity_band(x):
-    """Zero a pixel in all bands where any band is non-positive (mode 2)."""
+    """Clear a pixel in every band if any band has a nonpositive value.
+
+    Args:
+        x: Writable real image cube in band, Y, X order, updated in place.
+    """
     nband, nx, ny = x.shape
     for i in prange(nx):
         for j in range(ny):
@@ -36,7 +47,18 @@ def positivity_band(x):
 
 
 def positivity_prox(mode: int):
-    """Map the CLI positivity mode to a primal_prox callable (or None)."""
+    """Select an image-domain positivity constraint.
+
+    Args:
+        mode: Zero disables the constraint, one clips entries independently,
+            and two clears a pixel across all bands if any value is nonpositive.
+
+    Returns:
+        An in-place callable or None when disabled.
+
+    Raises:
+        ValueError: If the mode is unknown.
+    """
     if mode == 0:
         return None
     if mode == 1:

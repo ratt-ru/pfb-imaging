@@ -1,16 +1,31 @@
+"""Resolve image centres and project station positions into UVW coordinates.
+
+This module requires the casacore extra. Times are measured in MJD seconds.
+"""
+
 from functools import lru_cache
 
 import numpy as np
-from astropy import units
-from astropy.coordinates import EarthLocation, SkyCoord, get_body, solar_system_ephemeris
+from astropy.coordinates import EarthLocation, get_body, solar_system_ephemeris
 from astropy.time import Time
 from pyrap.measures import measures
 from pyrap.quanta import quantity
 
+# Preserve the historical import path for callers using the casacore extra.
+from pfb_imaging.utils.coordinates import resolve_target_radec as resolve_target_radec
+
 
 @lru_cache(maxsize=64)
 def observatory_position(name: str) -> tuple[float, float, float] | None:
-    """Return geodetic latitude, longitude (radians) and height (m) for a CASA observatory."""
+    """Look up an observatory in the local CASA table.
+
+    Args:
+        name: Observatory name recognized by CASA.
+
+    Returns:
+        WGS84 latitude and longitude in radians followed by height in metres,
+        or ``None`` if the lookup fails.
+    """
     dm = measures()
     try:
         position = dm.observatory(name)
@@ -36,21 +51,30 @@ def synthesize_uvw(
     posunits=["m", "m", "m"],
     reference: tuple[float, float, float] | None = None,
 ):
-    """
-    Synthesizes new UVW coordinates based on time according to
-    NRAO CASA convention (same as in fixvis).
+    """Project antenna positions into the phase centre's UVW frame using CASA measures.
 
-    Note - this should work with missing rows as long as
+    Args:
+        station_ecef: Earth-centred station coordinates of shape ``(nant, 3)``.
+        time: One MJD timestamp in seconds per visibility row.
+        ant1: First station index per row into ``station_ecef``.
+        ant2: Second station index per row into ``station_ecef``.
+        phase_ref: Right ascension and declination of the phase centre.
+        stopctr_units: Angular units for the two phase centre coordinates.
+        stopctr_epoch: CASA direction frame for the phase centre.
+        time_tz: CASA epoch reference, normally UTC.
+        time_unit: Initial epoch unit. Use seconds because each projection
+            interprets the row timestamp in seconds.
+        posframe: CASA frame for the station positions and offsets.
+        posunits: Units for the three station coordinates.
+        reference: WGS84 latitude and longitude in radians followed by height
+            in metres. Defaults to the first station.
 
-    inputs:
-        station_ecef: ITRF station coordinates read from MS::ANTENNA
-        time: time column, preferably time centroid
-        ant1: ANTENNA_1 index
-        ant2: ANTENNA_2 index
-        phase_ref: phase reference centre in radians
-        reference: WGS84 (latitude, longitude, height) in radians and metres, or use station zero.
+    Returns:
+        UVW coordinates in metres of shape ``(nrow, 3)``, in input row
+        order, with the second station subtracted from the first.
 
-    returns uvw coordinates w.r.t. phase_ref
+    Raises:
+        AssertionError: If the timestamp and antenna index arrays differ in size.
     """
     assert time.size == ant1.size
     assert ant1.size == ant2.size
@@ -92,48 +116,24 @@ def synthesize_uvw(
 
 # Pillaged from
 # https://github.com/ratt-ru/solarkat/blob/main/solarkat-pipeline/find_sun_stimela.py
-# obs_lat and obs_lon hardcoded for MeerKAT
-def resolve_target_radec(target, obs_time):
-    """Resolve a ``--target`` string to the image-centre (ra, dec) in radians.
-
-    Two forms are accepted, and they differ in a way that matters to any caller
-    building a shared coordinate axis:
-
-    * ``"HH:MM:SS,DD:MM:SS"`` — a fixed position, identical for every image.
-    * a bare object name (e.g. ``"Sun"``) — a solar-system body, resolved at
-      ``obs_time``, so it **moves** from one output image to the next.
+def get_coordinates(obs_time, obs_lat=-30.71323598930457, obs_lon=21.443001467965008, target="Sun"):
+    """Find the apparent direction of a Solar System body at the observing site.
 
     Args:
-        target: the target string.
-        obs_time: weighted mean MS TIME of the image, in MJD seconds. Used only
-            for the ephemeris form.
+        obs_time: UTC observation time in MJD seconds.
+        obs_lat: Geodetic latitude in degrees north, defaulting to MeerKAT.
+        obs_lon: Longitude in degrees east, defaulting to MeerKAT.
+        target: Body name supported by Astropy's built-in ephemeris.
 
     Returns:
-        ``(ra, dec)`` in radians, and ``True`` if the position is
-        time-dependent (the ephemeris form).
+        Apparent GCRS right ascension and declination in radians for the
+        specified site at zero ellipsoid height.
+
+    Raises:
+        ValueError: If the latitude falls outside the range of ±90 degrees.
+        KeyError: If the built-in ephemeris does not recognize the body.
     """
-    parts = target.split(",")
-    if len(parts) == 1:
-        ra, dec = get_coordinates(obs_time, target=target)
-        return ra, dec, True
-    coord = SkyCoord(parts[0], parts[1], frame="fk5", unit=(units.hourangle, units.deg))
-    # deg -> rad here and rad -> deg on the way out, so every consumer of this
-    # reference goes through the same arithmetic (wiki design-decisions D36)
-    return np.deg2rad(coord.ra.value), np.deg2rad(coord.dec.value), False
-
-
-def get_coordinates(obs_time, obs_lat=-30.71323598930457, obs_lon=21.443001467965008, target="Sun"):
-    """
-    Give location of object given telescope location (defaults to MeerKAT)
-    and time of observation.
-
-    Inputs:
-
-    obs_time - should be weighted mean of TIME from MS
-    obs_lat  - telescope lattitude in degrees
-    obs_lon  - telescope longitude in degrees
-    """
-    loc = EarthLocation.from_geodetic(obs_lat, obs_lon)  # ,obs_height,ellipsoid)
+    loc = EarthLocation.from_geodetic(lon=obs_lon, lat=obs_lat)
     t = Time(obs_time / 86400.0, format="mjd")  # factor converts Jsecs to Jdays 24 * 60**2
     with solar_system_ephemeris.set("builtin"):
         sun = get_body(target, t, loc)

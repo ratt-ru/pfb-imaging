@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-09T08:17:34Z
-last_verified_commit: e2f4b35
+timestamp: 2026-12-18T08:26:19Z
+last_verified_commit: da057dd
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -77,9 +77,16 @@ issue #287 (D22).
 
 ## The SARA prior and the constants that matter
 
-`R(x) = ‖W Ψᵀ x‖_{2,1}` — the 2-norm runs over the **band** axis (bands couple only
-here), and Ψ is the concatenation of `nbasis` orthonormal bases (`self` + Daubechies,
-`bases` option). Because each basis is orthonormal, `Ψ Ψᵀ = nbasis · I`, so:
+The conventional mixed norm `‖W Ψᵀ x‖_{2,1}` uses a Euclidean norm over bands.
+The SARA preset's `L21` uses **the magnitude of the signed band sum** in
+`prox/prox_21m.py`. The dual update forms `u = v_prev + σ Ψᵀ x` and scales
+each band by the same factor when `|Σ_b u_b| > λw`. Opposite signs can
+cancel. For example, `[1, −1]` has zero band sum and the dual update leaves
+it unchanged. The corresponding primal shrinkage gives zero for that group
+(`tests/test_regularisers.py::test_l21_shrinks_by_absolute_band_sum`).
+
+Ψ concatenates `nbasis` orthonormal bases (`self` and Daubechies, selected
+by `bases`). Each basis is orthonormal, so `Ψ Ψᵀ = nbasis · I`.
 
 - **`nu = nbasis` — not 1.0.** `nu` is the squared frame bound `‖ΨΨᵀ‖ = ‖Ψ‖²`
   (measured 4.0 for `self,db1,db2,db3`). `PrimalDual`'s step sizes are
@@ -92,9 +99,11 @@ here), and Ψ is the concatenation of `nbasis` orthonormal bases (`self` + Daube
   `make_sara` passes `nu=len(bases)` to `L21`, as the retired `core/sara.py` passed
   `nu=nbasis` to `primal_dual`. Guarded by
   `tests/test_pfb_solver.py::test_make_sara_sets_dictionary_nu`.
-- **`hess_norm`** is the spectral norm of the *cube* Hessian (max over bands), power-
-  methoded when not given, inflated ×1.05, cached in the band-node attrs as
-  `hess_norm`. It is data-dependent: a regenerated tree needs a fresh estimate.
+- **`hess_norm`** is the spectral norm of the *cube* Hessian (max over bands).
+  If neither a supplied norm nor a matching band-node cache entry is available,
+  the power method starts from a Gaussian vector drawn with a fresh local seed
+  of 42. The solver multiplies this estimate by 1.05. The driver caches the
+  result in the band-node attrs. A regenerated tree needs a fresh estimate.
 
 ## Normalisation conventions (total-wsum)
 
@@ -130,7 +139,7 @@ internal warm-started state and `reset()`.
   (sniffed via `hasattr`; `L21` wraps `dual_update_numba_fast`), else generic Moreau:
   `v = ṽ − σ·prox_{g/σ}(ṽ/σ)`.
   **Exception — the dual held in the band workers.** When the regulariser's
-  `holds_dual` is true (`L21` over `PsiNocopytRay`, i.e. every `pfb deconv` sara run),
+  `holds_dual` is true (`L21` over `WaveletDictionaryRay`, i.e. every `pfb deconv` sara run),
   `PrimalDual` holds no dual: each band worker keeps its band's `v_b`, and the dual
   half of an iteration is one `reg.dual_step(xp, xout, lam, σ)`. It rests on the l21
   coupling being only the **band sum** of `ṽ_b = v_b + σΨᵀx_b`, and Ψ being one linear
@@ -144,9 +153,18 @@ iterates as the driver-held path to rounding
   (`tests/test_primal_dual.py::test_worker_held_dual_matches_the_driver_held_dual`); the
   `(nband, nbasis, nymax, nxmax)` dual cubes never exist on the driver or in the object
   store.
-- **`ForwardBackward`** (`opt/forward_backward.py`): generic tight-frame primal prox
-  written ONCE against the Regulariser Protocol:
-  `x + (1/ν)·Ψ(prox_g(Ψᵀx) − Ψᵀx)`.
+- **`ForwardBackward`** (`opt/forward_backward.py`) applies the tight-frame
+  primal prox `x + (1/ν)·Ψ(prox_g(Ψᵀx) − Ψᵀx)` through the Regulariser Protocol.
+  **Step-size caveat (#460).** With the exact Hessian norm, the PFB gradient
+  has Lipschitz constant `L = hessnorm / γ`. The step `2γ / hessnorm = 2/L`
+  is at the unaccelerated stability boundary and twice the standard FISTA
+  bound. Supplying `--hess-norm` bypasses the default 1.05 multiplier on the
+  power estimate. With an accurate estimate the default step is about
+  `1.905/L`, still above the FISTA bound. There is no backtracking or restart.
+  Changing γ in the preset scales the gradient and step reciprocally.
+  FISTA is enabled by default when selecting the forward-backward backend
+  for SARA. SARA defaults to primal-dual, and the ISTA preset disables
+  acceleration.
 - **Positivity** is a plain in-place callable (`prox/positivity.positivity_prox(mode)`,
   modes 0/1/2 → None/`positivity`/`positivity_band`) passed as `primal_prox` to the
   backward solver's constructor.
@@ -154,7 +172,7 @@ iterates as the driver-held path to rounding
 ## Reweighting
 
 `L21` owns all reweighting state. `PFBSolver.last()` — once `_iter ≥ l1_reweight_from`
-— calls `init_reweighting(update)` then `update_weights(model)` (`l1reweight_func`,
+— calls `init_reweighting(update)` then `update_weights(model)` (`prox/l21._l1_weights`,
 `w = (1 + rmsfactor) / (1 + (|c|/rms_comps)^alpha)`). `init_reweighting` re-estimates the
 coefficient rms (`rms_comps`) **every major iteration**, matching legacy sara. The default `--coefficient-rms-per basis` uses **one
 value for every basis**: the std of the band-summed update's nonzero pixels, or
@@ -191,7 +209,7 @@ independent of this option.
 
 `update_weights` reads only the band sum of the coefficients,
 `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)`, so `L21` asks `psi.dot_sum` for one analysis of the band-summed
-image (`PsiNocopytRay` does it with the driver's own dictionary) and never allocates the
+image (`WaveletDictionaryRay` does it with the driver's own dictionary) and never allocates the
 `(nband, nbasis, ...)` coefficient cube; a `psi` without `dot_sum` gets the per-band
 analysis summed. Inside the backward solve, `ReweightOnConverge` (`deconv/pfb.py`) fires on
 inner convergence: reweight and continue, up to `maxreweight` consecutive times.
@@ -219,7 +237,7 @@ missing members).
 | Seam | Protocol | Implementations |
 |------|----------|-----------------|
 | Hessian | `operators.LinearOperator` (`dot`/`hdot`, allocating) | `HessTreeRay`, `HessianTree`, `HessPSF` |
-| Dictionary | `operators.PsiOperator` (in-place `dot`/`hdot` + shape attrs) | `PsiNocopytRay`, `IdentityPsi`, `Psi` |
+| Dictionary | `operators.PsiOperator` (in-place `dot`/`hdot` + shape attrs) | `WaveletDictionaryRay`, `IdentityPsi`, `WaveletDictionary` |
 | Regulariser | `deconv.Regulariser` (`psi`, `nu`, in-place `prox(v, vout, lam, sigma)`) | `prox.L21`, `prox.L1` |
 | Forward | `opt.ForwardSolver` (`solve(hess, residual, x0)`) | `PCG` |
 | Backward | `opt.BackwardSolver` (`setup/set_grad/solve/reset`) | `PrimalDual`, `ForwardBackward` |

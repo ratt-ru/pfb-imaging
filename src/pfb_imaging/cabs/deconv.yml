@@ -25,8 +25,8 @@ cabs:
           rich_help_panel: Naming
       product:
         info:
-          String specifying which Stokes products to produce.
-          Outputs are always be alphabetically ordered.
+          Single Stokes parameter of the input image tree.
+          Joint polarisation deconvolution is unsupported.
         default: I
         metadata:
           rich_help_panel: Data Selection
@@ -294,8 +294,7 @@ cabs:
           rich_help_panel: PFB
       nthreads:
         info:
-          Total number of threads to use.
-          Defaults to half the total number available.
+          Number of numerical threads per band worker.
         dtype: int
         default: 2
         metadata:
@@ -507,10 +506,9 @@ cabs:
       numba-cache-dir:
         dtype: Directory
         info:
-          Implicit output ensuring the numba cache location is mounted.
-          The cache defaults to a per-user directory under the system temp directory.
-          Override it by setting the NUMBA_CACHE_DIR environment variable.
-        implicit: '/tmp/numba'
+          Stimela mount hint for the Numba cache.
+          The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.
+        implicit: '/tmp/numba-cache'
         must_exist: false
         mkdir: false
         path_policies:

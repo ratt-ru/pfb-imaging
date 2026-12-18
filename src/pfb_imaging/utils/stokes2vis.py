@@ -1,3 +1,11 @@
+"""Prepare Stokes visibilities for the imager's first pass.
+
+Each call to :func:`stokes_vis` processes a selected part of one MSv4 scan
+and writes a piece of an output image to the scratch store. The second
+pass combines pieces into partitions and uses :func:`partition_beam` to
+place each partition's response on the image grid.
+"""
+
 import gc
 from datetime import datetime, timezone
 
@@ -18,9 +26,9 @@ from scipy.constants import c as lightspeed
 from pfb_imaging import pfb_version, set_numba_threads
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import BEAM_DISH_DIAMETER, BEAM_PA_TOLERANCE_DEG, beam_grid, beam_on_image_grid
+from pfb_imaging.utils.coordinates import target_offset, to_mjd_time
 from pfb_imaging.utils.gains import read_jones, subtract_gained_model
 from pfb_imaging.utils.memprof import profile_task, task_memory
-from pfb_imaging.utils.misc import parse_sky_coords, radec_to_lm, to_mjd_time
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     channel_widths,
@@ -29,8 +37,9 @@ from pfb_imaging.utils.msv4 import (
     sample_flags,
     sample_weights,
 )
+from pfb_imaging.utils.stokes import weight_data
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, same_phase_centre
-from pfb_imaging.utils.weighting import UVSelection, as_contiguous_readonly_view, compute_sparse_counts, weight_data
+from pfb_imaging.utils.weighting import UVSelection, compute_sparse_counts
 
 
 def needed_variables(
@@ -78,6 +87,24 @@ def needed_variables(
 # wrapper to facilitate calling stokes_vis without ray
 @ray.remote
 def safe_stokes_vis(*args, **kwargs):
+    """Run :func:`stokes_vis` as a Ray task and measure its resource use.
+
+    Call ``safe_stokes_vis.remote(...)`` to submit a task. The task collects
+    cyclic references on exit, including when processing fails.
+
+    Args:
+        *args: Positional arguments to :func:`stokes_vis`.
+        **kwargs: Keyword arguments to :func:`stokes_vis`. Pass ``nthreads``
+            by keyword to set the Numba thread count too.
+
+    Returns:
+        A Ray object reference resolving to the result of :func:`stokes_vis`
+        paired with a dictionary of wall time, CPU time and post-collection
+        process memory statistics.
+
+    Raises:
+        ray.exceptions.RayTaskError: When retrieving the result of a failed task.
+    """
     # Loaded xarray objects (deserialised DataTree nodes and the datasets built
     # from them) end up in reference cycles that refcounting cannot free, so
     # each completed task would otherwise leave its fully loaded node behind
@@ -166,7 +193,7 @@ def partition_beam(
     """The stored image-plane response ``B/n`` of a piece or reduced partition.
 
     Places the field-centred ``BEAM_SMALL`` on the image grid
-    (:func:`beam_on_image_grid`) and folds in the wgridder's ``1/n``; without a
+    (:func:`~pfb_imaging.utils.beam.beam_on_image_grid`) and folds in the wgridder's ``1/n``; without a
     ``BEAM_SMALL`` (no aperture beam) the response is ``1/n`` alone. ``n`` is
     computed on exactly ducc's pixel coordinates, absolute w.r.t. the tangent
     point with the ``--target`` offset included, which is why every ducc call on
@@ -352,52 +379,77 @@ def stokes_vis(
     gain_revision=None,
     uvw_plan: UVWPlan | None = None,
 ):
-    """
-    MSv4 version of stokes2vis.
+    """Convert a selected MSv4 scan to Stokes visibilities and write one scratch piece.
 
-    inputs:
-        dc1, dc2, operator: data column names and operator to combine them with.
-        node_dt: sub-node of datatree with the relevant time and frequency selection already applied.
-        scratch_store: parent .scratch DataTree store; the piece is written to the group
-            ``band{bandid:04d}_time{timeid:04d}/<piece_name>`` within it.
-        bandid, timeid, msid: identifiers for the output dataset.
-        counts_nx, counts_ny, counts_cell: the uv grid the per-piece counts and
-            weight sums are gridded on for the imaging weights of pass 2, as the
-            padded uv grid of a ``counts_nx`` x
-            ``counts_ny`` image of cell ``counts_cell`` (rad): the image's own
-            under ``--weight-on-image-grid``, else the driver's ``counts_grid``
-            (stored sparse, see ``weighting.compute_sparse_counts``).
-        baseline_group: partition baseline-group label (single ``"all"`` group for now).
-        freq_nominal: nominal band centre (band-edge midpoint) used by the driver to
-            assign channel slices to bands. The piece reports its own effective
-            frequency as freq_out; freq_nominal is the fallback when no weight
-            survives (issue #296, wiki D28).
-        precision: "single" or "double" for output data and weights.
-        sigma_column: name of column containing sigma values to convert to weights.
-        weight_column: name of column containing weights to use instead of sigma.
-        gain_spec: optional direction-independent QuartiCal term for this MS.
-        gain_revision: term revision recorded in the scratch and used to key the metadata cache.
-        model_column: optional correlation-frame model to subtract.
-        flag_column: resolved spectrum or row flag variable.
-        product: Stokes product. Can be any subset of IQUV.
-        chan_average: number of channels to average together.
-        bda_decorr: decorrelation threshold for baseline dependent averaging.
-        max_field_of_view: radius (deg) about the phase centre within which BDA
-            bounds the decorrelation, and within which every image must lie.
-        beam_model: model to use for beam correction: "katbeam", None, a
-            BeamWizard, or a Multiton over one (resolved per worker).
-        wgt_mode: weighting mode to use in weight_data. Can be "l2" or "minvar".
-        radec_new: optional (ra, dec) in radians to rephase to (the common mosaic
-            phase centre / tangent point). None means image about the field centre.
-        target: optional image-centre target ('HH:MM:SS,DD:MM:SS' or an astropy
-            body); resolved to an in-plane (l0, m0) at this piece's own time.
-        beam_lm: 1D field-centred beam axis (deg), used for both l and m; the
-            driver sizes it once per run (``utils.beam.beam_grid``). Required for
-            a BeamWizard; katbeam defaults to an axis reaching ``max_field_of_view``.
-        nthreads: threads available to the task (parallelises the COUNTS gridding
-            and meerkat-beams' rotation average).
-        double_accum: accumulate the counts in float64 (``--double-accum``);
-            they are stored at ``precision`` either way (D27).
+    Rephasing precedes weighting and averaging. Each piece stores visibilities,
+    natural weights, noise standard deviations, masks, UVW and frequencies.
+    Sparse uv cells record both raw sample counts and weight sums so pass two
+    can choose either density. With a beam model, the piece also stores a
+    field-centred beam evaluated at the effective frequency.
+
+    Args:
+        dc1: Primary visibility column name.
+        dc2: Optional second visibility column to combine with the first.
+        operator: ``+`` or ``-`` when a second column is supplied.
+        node_dt: MSv4 DataTree node for one field, spectral window and scan,
+            already sliced to the desired times, channels and baselines.
+        scratch_store: Writable Zarr store. The driver creates the parent
+            ``band{bandid:04d}_time{timeid:04d}`` group before parallel writes
+            and consolidates metadata after all pieces finish.
+        bandid: Output band index.
+        timeid: Output time index.
+        msid: Index of the input measurement set.
+        freq_nominal: Band centre in Hz, used when the natural weight sum is zero.
+        precision: ``single`` or ``double`` for the visibility and weight data.
+        sigma_column: Standard deviation column to convert to inverse variances.
+            Takes precedence over ``weight_column``.
+        weight_column: Input weight column. Omit both uncertainty columns for unit weights.
+        product: Subset of ``IQUV`` to form, stored in IQUV order.
+        chan_average: Number of adjacent channels to average before baseline-dependent averaging.
+        bda_decorr: Decorrelation threshold for baseline-dependent averaging.
+            A value of one disables this step.
+        max_field_of_view: Radius in degrees about the phase centre over which
+            baseline-dependent averaging must limit decorrelation.
+        beam_model: A BeamWizard, a Multiton that creates one, ``katbeam``,
+            or None to omit the primary beam.
+        wgt_mode: Stokes weighting mode, ``l2`` or ``minvar``. Full Jones gains require ``l2``.
+        max_blength: Maximum projected baseline length across the run in metres.
+        max_freq: Maximum frequency across the run in Hz.
+        counts_nx: Number of cells along u on the density grid.
+        counts_ny: Number of cells along v on the density grid.
+        counts_cell: Image pixel size in radians defining the density grid spacing.
+        baseline_group: Label for the selected baselines, such as ``MM``,
+            ``MPM`` or ``MPMP``. Defaults to ``all`` for unsplit data.
+        data_group: MSv4 data group identifying the field and source subtable.
+        radec_new: Common tangent point as right ascension and declination
+            in radians. Omit to keep the field phase centre.
+        target: Fixed ``HH:MM:SS,DD:MM:SS`` position or Solar System body name
+            for the image centre at the piece's mean time.
+        beam_lm: One-dimensional field-centred axis in degrees for both beam
+            directions. Required for a BeamWizard. With ``katbeam``, the
+            default axis covers ``max_field_of_view``.
+        nthreads: Thread count for BeamWizard rotation averaging.
+        double_accum: Accumulate weight sums in float64 before storing them
+            at the requested precision. Counts remain integers.
+        uv_selection: Projected baseline cuts and inner taper in wavelengths.
+        flag_column: Resolved row or spectral flag variable.
+        model_column: Optional correlation-frame model to subtract before Stokes conversion.
+        gain_spec: Local direction-independent QuartiCal gain term for this
+            measurement set, or None for unit gains.
+        gain_revision: Gain term revision used to key the metadata cache.
+        uvw_plan: UVW engine and reference settings for rephasing. The
+            default uses differential rephasing with katpoint.
+
+    Returns:
+        ``(bandid, timeid, piece_name)`` identifying the written group, or
+        None without writing if no usable rows remain.
+
+    Raises:
+        ValueError: If the column selection, operator, precision, gain term
+            or beam configuration is invalid, or either run maximum is missing.
+        FileNotFoundError: If the requested gain term directory is missing.
+        ImportError: If a named target or measures rephasing needs the
+            missing casacore extra.
     """
     # Load only the variables this task consumes. The MSv4 node exposes every
     # correlated-data column (VISIBILITY, CORRECTED_DATA, MODEL_DATA, ...) plus
@@ -570,12 +622,12 @@ def stokes_vis(
     # weight_data works on the MSv4 (time, baseline) grid; ant1_bl/ant2_bl are per baseline
     taper = uv_selection.flag_samples(uvw, freq, flag)
     vis4, wgt4 = weight_data(
-        as_contiguous_readonly_view(data.reshape(ntime, nbl, nchan, ncorr)),
-        as_contiguous_readonly_view(weight.reshape(ntime, nbl, nchan, ncorr)),
-        as_contiguous_readonly_view(flag.reshape(ntime, nbl, nchan, ncorr)),
-        as_contiguous_readonly_view(jones),
-        as_contiguous_readonly_view(ant1_bl.astype(np.int32)),
-        as_contiguous_readonly_view(ant2_bl.astype(np.int32)),
+        data.reshape(ntime, nbl, nchan, ncorr),
+        weight.reshape(ntime, nbl, nchan, ncorr),
+        flag.reshape(ntime, nbl, nchan, ncorr),
+        jones,
+        ant1_bl.astype(np.int32),
+        ant2_bl.astype(np.int32),
         poltype,
         product,
         str(ncorr),
@@ -739,18 +791,7 @@ def stokes_vis(
     radec_grid = np.asarray(radec_new) if radec_new is not None else radec  # image tangent point
 
     # --target: in-plane image-centre offset, resolved at this piece's own time
-    if target is not None:
-        if len(target.split(",")) == 2:
-            tradec = parse_sky_coords(target)
-        else:
-            # deferred: get_coordinates pulls pyrap (python-casacore)
-            from pfb_imaging.utils.astrometry import get_coordinates
-
-            # named body: D13 -- get_coordinates expects MJD seconds
-            tradec = np.array(get_coordinates(to_mjd_time(time_out), target=target))
-        l0, m0 = (float(v) for v in radec_to_lm(tradec, radec_grid))
-    else:
-        l0, m0 = 0.0, 0.0
+    l0, m0 = target_offset(target, radec_grid, time_out)
 
     beam_imre_ratio = 0.0
     if isinstance(beam_model, Multiton):

@@ -1,9 +1,19 @@
+"""Conjugate-gradient solvers for real, symmetric positive definite systems.
+
+The stopping test uses the step norm divided by the current solution
+norm, with the squared denominator floored at ``1e-12``. A zero initial
+preconditioned residual ends the solve immediately. Five changes in
+the relative step below ``0.001 * tol`` also stop the loop. These small
+changes need not be consecutive.
+"""
+
 from time import time
 
 import numpy as np
 from numba import njit, prange
 
 from pfb_imaging.operators import LinearOperator, require_protocol
+from pfb_imaging.opt._convergence import relative_change
 from pfb_imaging.utils import inplace
 from pfb_imaging.utils import logging as pfb_logging
 
@@ -43,11 +53,13 @@ def _zero_residual(info):
 
 
 def log_cg_summary(infos, coupled=False):
-    """Log one line for a forward solve from its per-solve ``info`` dicts.
+    """Log iteration counts, relative steps and elapsed times.
 
-    ``infos`` holds one dict per band for the band-parallel solve, or a single
-    dict for the band-coupled one. Bands that hit ``maxit`` or stalled get a
-    warning, so a CG cut short is visible in the log file.
+    Warn when any solve stalls or reaches the iteration limit.
+
+    Args:
+        infos: Nonempty sequence of solver status dictionaries in band order.
+        coupled: True for a single solve spanning all bands.
     """
     iters = [i["iters"] for i in infos]
     eps = max(i["eps"] for i in infos)
@@ -119,24 +131,6 @@ def _nb_fused_beta_update(r, y, p, rnorm):
 
 
 @njit(**_FAST_JIT)
-def _nb_norm_diff(x, xp):
-    """Relative norm of difference: ||x - xp|| / ||x||."""
-    n = x.size
-    x_f = x.ravel()
-    xp_f = xp.ravel()
-
-    num = 0.0
-    den = 0.0
-    for i in prange(n):
-        d = x_f[i] - xp_f[i]
-        num += d * d
-        den += x_f[i] * x_f[i]
-
-    den = max(den, 1e-12)
-    return np.sqrt(num / den)
-
-
-@njit(**_FAST_JIT)
 def _nb_cg_step(r, p, ap, x):
     """``alpha = (r.r)/(p.ap)``, then ``x += alpha p`` and ``r += alpha ap`` in place.
 
@@ -165,21 +159,31 @@ def _nb_cg_step(r, p, ap, x):
 
 
 def cg_inplace(aop, b, x0=None, tol=1e-5, maxit=500, minit=100, verbosity=1, report_freq=10, info=None):
-    """Unpreconditioned CG of ``aop(x) = b`` holding three cubes besides ``aop``'s output.
+    """Solve ``aop(x) = b`` by unpreconditioned conjugate gradients.
 
-    The iterates of ``pcg_numba`` without a preconditioner, for the driver's
-    cube-level solve. ``pcg_numba`` keeps copies of the previous iterate and
-    residual only to form ``x = xp + alpha p`` and ``||x - xp||``; updating in
-    place and using ``||x - xp|| = |alpha| ||p||`` drops two cubes and two cube
-    copies per iteration (D58). Same stopping rules (``tol`` on the relative
-    step, ``minit``, ``maxit``, five stalled steps).
+    The solution, residual and search direction occupy three image buffers
+    in addition to the operator output.
 
-    ``aop`` may return a buffer it reuses across calls. When ``x0`` is given it
-    is the iterate and is updated **in place** (the returned array IS ``x0``).
+    Args:
+        aop: Linear operator returning an array shaped like its input.
+            It may reuse its output buffer on each call.
+        b: Real right-hand side array.
+        x0: Optional writable C-contiguous initial guess, updated in place.
+            Omit to start from zeros. Copy read-only Ray results before use.
+        tol: Tolerance on the relative change of the solution.
+        maxit: Upper limit on iterations.
+        minit: Minimum iterations before the tolerance test can stop the solve.
+            A zero initial residual, stalling or the iteration limit can stop it earlier.
+        verbosity: Zero suppresses progress, one logs status, two adds progress.
+        report_freq: Positive interval between progress messages.
+        info: Optional dictionary to receive ``iters``, ``eps``, ``status`` and
+            elapsed ``time`` in seconds instead of a final log message.
 
-    A dict passed as ``info`` receives ``iters``, ``eps``, ``status``
-    (``converged``, ``maxit`` or ``stalled``) and ``time`` in seconds, and the
-    final status line is then left to the caller.
+    Returns:
+        The final solution, identical to the supplied ``x0`` buffer when present.
+
+    Raises:
+        ValueError: If an in-place destination is not C-contiguous.
     """
     if x0 is None:
         x = np.zeros(b.shape, dtype=b.dtype)
@@ -224,20 +228,34 @@ def pcg_numba(
     return_resid=False,
     info=None,
 ):
-    """Legacy CG solver of ``aop(x) = b`` with fused numba update kernels.
+    """Solve ``aop(x) = b`` by optionally preconditioned conjugate gradients.
 
-    Frozen legacy implementation (the in-worker CG of the deconv band
-    workers and the oracle for ``opt.pcg.PCG``); do not change its
-    behaviour. See docs/wiki/deconv-primer.md.
+    Args:
+        aop: Linear operator returning an array shaped like its input.
+        b: Real right-hand side array.
+        x0: Optional writable C-contiguous initial guess, updated in place.
+            Omit to start from zeros. Copy read-only Ray results before use.
+        precond: Approximate inverse applied to the residual. Defaults to the identity.
+        tol: Tolerance on the relative change of the solution.
+        maxit: Upper limit on iterations.
+        minit: Minimum iterations before the tolerance test can stop the solve.
+            A zero initial preconditioned residual, stalling or the iteration
+            limit can stop it earlier.
+        verbosity: Zero suppresses progress, one logs status, two adds progress.
+        report_freq: Positive interval between progress messages.
+        backtrack: Unused compatibility argument.
+        return_resid: Request the final residual alongside the solution.
+        info: Optional dictionary to receive ``iters``, ``eps``, ``status`` and
+            elapsed ``time`` in seconds instead of a final log message.
 
-    Warning:
-        When ``x0`` is given it is bound as the iterate and updated
-        **in place** (the returned array IS ``x0``). Callers that must not
-        see their ``x0`` mutated pass a copy — Ray callers MUST copy anyway,
-        since Ray deserialises task arguments as read-only views and the
-        numba kernels crash on them (``_BandWorkerImpl.cg`` is the template).
+    Returns:
+        The solution or, when requested, the pair ``(x, r)``. The recurrence
+        residual ``r`` approximates ``aop(x) - b`` up to rounding error.
+        A zero initial preconditioned residual returns just the starting array,
+        even when ``return_resid`` is true.
 
-    ``info`` is as for ``cg_inplace``; it only reports, the iterates are unchanged.
+    Raises:
+        ValueError: If an in-place destination is not C-contiguous.
     """
     if x0 is None:
         x0 = np.zeros(b.shape, dtype=b.dtype)
@@ -291,7 +309,7 @@ def pcg_numba(
         k += 1
         epsp = eps
         ti = time()
-        eps = _nb_norm_diff(x, xp)
+        eps = relative_change(x, xp)
         tnorm += time() - ti
         phi = rnorm / phi0
 
@@ -327,7 +345,7 @@ class PCG:
     Args:
         tol: CG convergence tolerance.
         maxit: Maximum CG iterations.
-        minit: Minimum CG iterations.
+        minit: Minimum iterations for the tolerance test. A stalled solve may stop earlier.
         verbosity: 0 silent, > 1 per-iteration reporting.
         report_freq: Reporting cadence at verbosity > 1.
     """
@@ -347,7 +365,20 @@ class PCG:
         self.report_freq = report_freq
 
     def solve(self, hess, residual, x0=None):
-        """Solve ``hess @ update = residual`` for update."""
+        """Solve for the forward update using the Hessian's CG method when available.
+
+        Args:
+            hess: Operator exposing ``cg``, or a linear operator with ``dot`` and ``hdot``.
+            residual: Beam-attenuated gradient residual with the Hessian's normalisation.
+            x0: Optional writable C-contiguous starting array. The generic solve
+                updates it in place.
+
+        Returns:
+            The approximate solution of ``hess.dot(update) = residual``.
+
+        Raises:
+            TypeError: If the Hessian provides neither supported interface.
+        """
         if hasattr(hess, "cg"):
             return hess.cg(residual, x0=x0, tol=self.tol, maxit=self.maxit, minit=self.minit)
         require_protocol(hess, LinearOperator, "hess")

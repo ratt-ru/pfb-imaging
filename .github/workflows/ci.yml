@@ -41,6 +41,20 @@ jobs:
       - name: Lint code
         run: uv run ruff check .
 
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      # Keep this install identical to .readthedocs.yaml.
+      - name: Build the reference from the installed package
+        run: |
+          uv sync --frozen --no-default-groups --group docs --no-editable --extra full --extra casacore
+          uv run --no-sync sphinx-build -n -W --keep-going -b html docs docs/_build/html
+
   test:
     # Job names are what branch protection requires: Tests (3.11), Tests (3.14),
     # Tests (3.14, arm64), plus Lightweight install (3.10) below.

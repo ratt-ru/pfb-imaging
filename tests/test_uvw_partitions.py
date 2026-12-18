@@ -11,7 +11,7 @@ import zarr
 
 from pfb_imaging.core import hci as hci_mod
 from pfb_imaging.core import imager as imager_mod
-from pfb_imaging.utils.misc import parse_sky_coords, to_unix_time
+from pfb_imaging.utils.coordinates import parse_sky_coords, to_unix_time
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.uvw import _reference, _synthesize, choose_uvw_plan
 from tests.conftest import GT_IMAGER_KW

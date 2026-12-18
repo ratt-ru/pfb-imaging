@@ -181,6 +181,12 @@ pfb = "pfb_imaging.cli:app"
 requires = ["uv_build>=0.8.3,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+# Keep ignored local experiments out of the installed API and generated docs.
+source-exclude = [
+    "src/pfb_imaging/wavelets/convolutions_jax.py",
+]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"
@@ -191,8 +197,14 @@ target-version = "py310"
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "W"]
+select = ["E", "F", "I", "N", "W", "D100", "D101", "D102", "D103", "D104"]
 ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+# Keep public API documentation complete in the existing CI lint check.
+"!src/pfb_imaging/**" = ["D"]
+# hip-cargo round-trips these modules without a module docstring.
+"src/pfb_imaging/cli/*.py" = ["D100"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["pfb_imaging"]
@@ -254,6 +266,13 @@ dev = [
     "ipdb",
     "ipykernel>=7.2.0 ; python_version >= '3.11'",
     "ipywidgets>=8.1.8",
+]
+# Sphinx imports the scientific stack. Match the full install’s Python floor.
+docs = [
+    "furo>=2025.7 ; python_version >= '3.11'",
+    "myst-parser>=4.0 ; python_version >= '3.11'",
+    "sphinx>=8.1 ; python_version >= '3.11'",
+    "sphinx-llms-txt>=0.7 ; python_version >= '3.11'",
 ]
 # What the test suite needs on top of an extra: `uv sync --all-extras --group test`.
 test = [

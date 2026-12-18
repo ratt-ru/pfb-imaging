@@ -5,6 +5,54 @@ All notable changes to pfb-imaging are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Generate the command, Python API and glossary reference from the installed
+  package and repository sources. The command reference includes implicit
+  Stimela outputs.
+
+### Fixed
+
+- Resolve named targets at MeerKAT's longitude and latitude (#459).
+- Preserve the full image when convolving to a Gaussian resolution without padding.
+- Load the optional TBB wheel for direct Python calls before Numba starts.
+- `pfb deconv --bases` now sizes wavelet buffers from the actual filter length.
+  Some bases, including `db10`, `coif1` and `bior2.2`, could corrupt memory and crash the process.
+- Local multiband transforms honour the requested Numba thread count per band.
+  Single-band workers restore the caller's Numba settings, including on errors,
+  and leave the driver's DUCC thread pool size unchanged.
+- Fresh Hessian norm estimates use the same initial vector for a given shape.
+  Existing cached norms and explicit `--hess-norm` values still take precedence.
+
+### Changed
+
+- **Breaking** Replace imports from `pfb_imaging.utils.misc` with
+  `utils.coordinates` for time and sky coordinates, `utils.grid` for image
+  sizing and gridder checks, and `utils.gaussian` for beam fitting and
+  convolution. High-cadence imaging now lives under `pfb_imaging.hci`,
+  including `actors`, `cube`, `beam`, `weights`, `stokes2im`, `transients`
+  and `xradio`.
+- **Breaking** Use `WaveletDictionary` for local transforms and
+  `WaveletDictionaryRay` for worker pools. These replace `PsiNocopyt` and
+  `PsiNocopytRay`. For a single band, replace `psi_band_maker_nocopyt`
+  with `make_band_dictionary`.
+  The transposing `Psi`, both public band classes, their old factories and
+  `copyt` have been removed.
+- **Breaking** All dictionary constructors take `nx` columns then `ny` rows.
+  Reverse the old positional dimensions for `PsiNocopyt`, `IdentityPsi` and
+  `psi_band_maker_nocopyt`. Ray already used this order. Image cubes have
+  shape `(nband, ny, nx)`.
+- **Breaking** The low-level `dwt2d` and `idwt2d` names now refer to the
+  image-order kernels formerly suffixed `_nocopyt`. Use `idwt2d_inplace`
+  if synthesis may overwrite the coefficients. Convert externally saved
+  transposing `Psi` coefficients with `coeffs.swapaxes(-2, -1).copy()`,
+  even for square images. Existing `PsiNocopyt` and Ray coefficients and
+  saved imaging runs need no conversion.
+- Removed the unused `opt.power_method.power` helper and Euclidean `prox.prox_21`
+  module. SARA still uses the magnitude of the signed band sum in `prox_21m`.
+
 ## [0.1.0rc1] - 2026-12-10
 
 ### CI

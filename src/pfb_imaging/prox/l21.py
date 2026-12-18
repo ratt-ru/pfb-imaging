@@ -1,4 +1,4 @@
-"""Weighted l21 regulariser over a wavelet dictionary (the SARA prior)."""
+"""SARA regularisation using the magnitude of each coefficient's signed band sum."""
 
 from functools import partial
 
@@ -7,7 +7,6 @@ import numpy as np
 from pfb_imaging.operators import CoefficientIndex, GroupedCoefficients, PsiOperator, require_protocol
 from pfb_imaging.prox.prox_21m import dual_update_numba_fast, l21_dual_scale, prox_21m_numba
 from pfb_imaging.utils import logging as pfb_logging
-from pfb_imaging.utils.misc import l1reweight_func
 
 log = pfb_logging.get_logger("L21")
 
@@ -51,32 +50,50 @@ def _coefficient_rms(values: np.ndarray, robust: bool, label: str) -> float:
     return 1.0
 
 
+def _l1_weights(csum: np.ndarray, rmsfactor: float, rms_comps: float | np.ndarray, alpha: float) -> np.ndarray:
+    """Scale a coefficient group by its rms or a full dictionary by one rms per basis."""
+    if np.ndim(rms_comps) == 1:
+        rms_comps = rms_comps[:, None, None]
+    # Divide before exponentiation so even a tiny scale gives unit SNR at |c| = rms.
+    with np.errstate(over="ignore"):
+        return (1 + rmsfactor) / (1 + (np.abs(csum) / rms_comps) ** alpha)
+
+
 def _group_weights(
     csum: np.ndarray, scales: list[tuple[CoefficientIndex, float]], rmsfactor: float, alpha: float
 ) -> np.ndarray:
     """Apply each scalar scale to its slice. Padding has zero model coefficient."""
     weights = np.full(csum.shape, 1.0 + rmsfactor)
     for index, scale in scales:
-        weights[index] = l1reweight_func(csum[index], rmsfactor, scale, alpha)
+        weights[index] = _l1_weights(csum[index], rmsfactor, scale, alpha)
     return weights
 
 
 class L21:
-    """Satisfies the ``Regulariser`` Protocol; owns the l1-reweighting state.
+    """Apply shared shrinkage across bands and manage coefficient reweighting.
 
-    R(x) = ||W Psi^T x||_{2,1} with the 2-norm over the band axis.
+    For each coefficient, the magnitude of its signed sum over bands
+    determines a common shrinkage factor. This differs from the Euclidean
+    norm in the conventional mixed L2,1 penalty. For example, bands
+    ``[1, -1]`` cancel, so the primal output is zero and the dual update
+    leaves that trial pair unchanged.
 
     Args:
-        psi: Operator satisfying ``PsiOperator`` (e.g. ``Psi``/``PsiNocopytRay``).
-        bases: Wavelet basis names, one per ``psi.nbasis``.
-        nu: Squared frame bound ``||Psi Psi^T||`` of ``psi`` (default 1.0;
-            ``nbasis`` for a concatenation of orthonormal bases).
-        rmsfactor: Threshold factor in the reweighting formula.
-        alpha: Exponent in the reweighting formula.
-        robust_rms: Use the Gaussian-consistent MAD for each scale estimate.
-        coefficient_rms_per: "basis" shares the image scale across bases.
-            "level" measures each wavelet level and orientation separately.
-        debug: Report the per-group coefficient rms each time it is estimated.
+        psi: Dictionary implementing the analysis and synthesis operations.
+        bases: Basis names in dictionary order.
+        nu: Squared frame bound. Use the number of concatenated orthonormal bases.
+        rmsfactor: Sets the maximum coefficient weight to ``1 + rmsfactor``
+            after reweighting. All weights start at one.
+        alpha: Exponent governing how weights decrease with coefficient magnitude.
+        robust_rms: Estimate coefficient rms using the Gaussian-consistent MAD.
+        coefficient_rms_per: Use ``basis`` to share an image estimate across bases
+            or ``level`` for separate wavelet levels and orientations.
+        debug: Log coefficient rms estimates for each group in level mode.
+
+    Raises:
+        TypeError: If the dictionary lacks the required operations, including
+            coefficient groups in level mode.
+        ValueError: If the coefficient rms mode is unknown.
     """
 
     def __init__(
@@ -108,11 +125,27 @@ class L21:
         self._vsum = None
 
     def prox(self, v, vout, lam, sigma=1.0):
-        """vout = prox_{(lam/sigma) ||W .||_{21}}(v/sigma), in-place."""
+        """Shrink ``v / sigma`` into the output buffer using the current weights.
+
+        A coefficient with zero band sum is set to zero in all bands.
+
+        Args:
+            v: Real coefficient cube in band, basis, Y, X order.
+            vout: Writable coefficient buffer of the same shape.
+            lam: Regularisation strength.
+            sigma: Positive divisor for both the coefficients and threshold.
+        """
         prox_21m_numba(v, vout, lam, sigma=sigma, weight=self.l1weight)
 
     def dual_update(self, vp, v, lam, sigma=1.0):
-        """Fused primal-dual dual update (fast path sniffed by PrimalDual)."""
+        """Apply a shared shrinkage factor to ``vp + sigma * v`` in place.
+
+        Args:
+            vp: Previous dual cube in band, basis, Y, X order.
+            v: Analysis coefficients of the same shape, overwritten by the new dual.
+            lam: Regularisation strength.
+            sigma: Dual step size.
+        """
         dual_update_numba_fast(vp, v, lam, sigma=sigma, weight=self.l1weight)
 
     @property
@@ -139,13 +172,19 @@ class L21:
         self.psi.dual_sum(self._vsum)
 
     def dual_step(self, xp, xout, lam, sigma=1.0):
-        """The whole dual half of a primal-dual iteration, with the dual held in ``psi``'s workers.
+        """Update the dual held per band and synthesise its extrapolation.
 
-        ``xout = Psi(2 v_new - v)`` with ``v_new = dual_update(v, Psi^T xp)``,
-        the same iterate as ``psi.dot`` + ``dual_update`` + extrapolation +
-        ``psi.hdot``. No per-band coefficient cube reaches the driver: it holds
-        only the band-summed dual, which is all the bands share
-        (``prox_21m.l21_dual_scale``).
+        Use when ``holds_dual`` is true. The driver keeps only the band sum
+        of the dual coefficients to compute the shared shrinkage factor.
+
+        Args:
+            xp: Previous image cube in band, Y, X order.
+            xout: Image buffer for the synthesis of twice the new dual minus the old dual.
+            lam: Regularisation strength.
+            sigma: Dual step size.
+
+        Raises:
+            ValueError: If the band-summed coefficients and weights differ in shape.
         """
         c = self.psi.dual_begin(xp, sigma)
         if c.shape != self.l1weight.shape:
@@ -175,7 +214,12 @@ class L21:
         return np.sum(out, axis=0)
 
     def init_reweighting(self, update):
-        """Arm the next solve with scales estimated from this major-cycle update."""
+        """Estimate coefficient rms values for subsequent calls to ``update_weights``.
+
+        Args:
+            update: Forward update in band, Y, X order. The estimate uses the band
+                sum, either directly or after dictionary analysis in level mode.
+        """
         how = "1.4826 x MAD" if self.robust_rms else "std"
         if self.coefficient_rms_per == "level":
             coeffs = self._coeff_sum(update)
@@ -194,9 +238,17 @@ class L21:
             scale = _coefficient_rms(np.sum(update, axis=0), self.robust_rms, "the band-summed update")
             log.info(f"rms_comps for every base is {scale:.3e} ({how} of the band-summed update)")
             self._reweighter = partial(
-                l1reweight_func, rmsfactor=self.rmsfactor, rms_comps=np.full(self.psi.nbasis, scale), alpha=self.alpha
+                _l1_weights, rmsfactor=self.rmsfactor, rms_comps=np.full(self.psi.nbasis, scale), alpha=self.alpha
             )
 
     def update_weights(self, x):
-        """Recompute l1 weights from the current model/iterate."""
+        """Update the L1 weights using the scales from ``init_reweighting``.
+
+        A band-summed coefficient of magnitude ``c`` receives weight
+        ``(1 + rmsfactor) / (1 + (c / rms)**alpha)``. A ratio large enough
+        to overflow the power gives zero weight.
+
+        Args:
+            x: Current model or iterate with one image per band.
+        """
         self.l1weight = self._reweighter(self._coeff_sum(x))

@@ -56,11 +56,18 @@ memory discipline, and `docs/wiki/memory-and-ray.md` has the measured story.
   only (sole dependency: `hip-cargo`); the scientific stack is the optional `[full]` extra,
   and python-casacore (measures rephasing, HCI targets and named imager targets) the optional
   `[casacore]` extra.
-* Two groups, with the scientific stack behind extras: `dev` (tooling, a uv default group) and
-  `test`. Local work and tests want **`uv sync --all-extras --group test`** (what CI installs on
+* Dependency groups are `dev` (default tooling), `test` and `docs`. The scientific stack stays behind extras.
+  Local work and tests want **`uv sync --all-extras --group test`** (what CI installs on
   x86_64); `--group dev` alone is lint/cab tooling only. **Never put `pfb-imaging[full]` into
   `dev`** —
   `.agents/rules/testing-and-ci.md` §1 says why.
+
+## Public reference
+
+Sphinx generates the site from `README.md`, CLI help and `@stimela_output` metadata,
+Google-style docstrings and the terms in `docs/wiki/glossary.md`. Edit those sources.
+Keep the remaining wiki and agent records out of the public site. The strict build
+and preview commands live in [Testing and CI](.agents/rules/testing-and-ci.md#building-the-api-reference).
 
 ## Mandatory Development Workflow
 
@@ -134,10 +141,11 @@ src/pfb_imaging/
 ├── cli/                  # lightweight Typer wrappers; lazy-import core
 ├── core/                 # command implementations (imager, deconv, restore, degrid, hci)
 ├── deconv/               # composable deconvolution (PFBSolver + presets registry)
+├── hci/                  # image kernel, primary beam, cube layouts, writer and transients
 ├── operators/            # gridding, PSF/Hessian, Psi, band workers
 ├── opt/                  # PCG and primal-dual
 ├── prox/                 # proximal operators
-├── utils/                # FITS I/O, naming, weighting, MSv4 seams
+├── utils/                # coordinates, grid sizes, Gaussian PSFs, MSv4, Stokes, weights and FITS
 └── wavelets/             # wavelet transforms
 ```
 

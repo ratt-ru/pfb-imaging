@@ -8,10 +8,10 @@ import xarray as xr
 from astropy.io import fits
 from numpy.testing import assert_allclose, assert_array_equal
 
+from pfb_imaging.hci.actors import CubeWriterImpl
+from pfb_imaging.hci.cube import build_scaffold
+from pfb_imaging.hci.xradio import xradio_scaffold
 from pfb_imaging.utils.fits import write_fits_vars
-from pfb_imaging.utils.hci_actors import CubeWriterImpl
-from pfb_imaging.utils.hci_common import build_scaffold
-from pfb_imaging.utils.hci_xradio import xradio_scaffold
 
 
 def _write_cubes(path, padded):

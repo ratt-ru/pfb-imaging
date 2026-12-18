@@ -5,10 +5,12 @@ per-band HessianTree from scratch. These tests are what pin that claim --
 without them the optimisation is a silent correctness risk, not a speedup.
 """
 
+import numba
 import numpy as np
 import pytest
 import ray
 from ducc0.fft import r2c
+from ducc0.misc import thread_pool_size
 from numpy.testing import assert_allclose
 
 from pfb_imaging.operators.band_worker import BandWorkerPool
@@ -56,12 +58,33 @@ def test_band_pool_hands_back_the_same_pool_for_one_nband(band_pool):
     assert band_pool(3) is not band_pool(2)
 
 
-def test_band_pool_shutdown_is_a_noop_for_a_single_band():
-    """nband == 1 runs in-process; there are no actors to kill."""
-    pool = BandWorkerPool(1, 1)
-    assert pool.actors is None
-    pool.shutdown()  # must not raise
-    assert pool.actors is None
+def test_single_band_worker_borrows_the_calling_thread() -> None:
+    """Local calls scope the Numba budget and preserve the driver's DUCC pool."""
+    original = numba.get_num_threads()
+    ducc_threads = thread_pool_size()
+    worker = 2 if ducc_threads == 1 else 1
+    caller = 1 if worker == 2 else min(2, numba.config.NUMBA_NUM_THREADS)
+    try:
+        numba.set_num_threads(caller)
+        pool = BandWorkerPool(1, nthreads=worker)
+        assert pool.actors is None
+        assert numba.get_num_threads() == caller
+        assert thread_pool_size() == ducc_threads
+
+        # Probe the mask at dispatch without compiling a dictionary.
+        pool._local.psi_dot = lambda image: numba.get_num_threads()
+        coeffs = np.empty((1, 1, 2, 2))
+        pool.psi_dot(np.zeros((1, 2, 2)), coeffs)
+        np.testing.assert_array_equal(coeffs, min(worker, numba.config.NUMBA_NUM_THREADS))
+        assert numba.get_num_threads() == caller
+
+        with pytest.raises(ValueError, match="even image dimensions"):
+            pool.init_psi(3, 2, ("db1",), 1)
+        assert numba.get_num_threads() == caller
+        pool.shutdown()  # No actors to kill.
+        assert pool.actors is None
+    finally:
+        numba.set_num_threads(original)
 
 
 def test_band_pool_shutdown_is_idempotent():
@@ -149,19 +172,23 @@ def test_driver_work_overlapping_dual_begin_is_not_its_round_trip(band_pool):
             lines.append(msg)
 
     pool = band_pool(2)
-    nxmax, nymax = pool.init_psi(16, 16, ("self", "db1"), 1)
+    nx, ny = 16, 12
+    nymax, nxmax = pool.init_psi(nx, ny, ("self", "db1"), 1)
+    image = np.ones((2, ny, nx))
+    scale = np.ones((2, nymax, nxmax))
+    out = np.empty_like(image)
     pool.init_dual()
     pool.call_stats()
     t0 = time.perf_counter()
-    pending = pool.dual_begin(np.ones((2, 16, 16)), 1.0)
+    pending = pool.dual_begin(image, 1.0)
     time.sleep(0.5)  # stands in for the driver's own analysis
-    pool.dual_finish(pending, np.ones((2, nxmax, nymax)), np.empty((2, 16, 16)))
+    pool.dual_finish(pending, scale, out)
     wall = time.perf_counter() - t0
     db = pool.call_stats()["dual_begin"]
     assert db["overlap_s"] >= 0.5
     assert db["roundtrip_s"] + db["overlap_s"] <= wall
-    pending = pool.dual_begin(np.ones((2, 16, 16)), 1.0)
-    pool.dual_finish(pending, np.ones((2, nxmax, nymax)), np.empty((2, 16, 16)))
+    pending = pool.dual_begin(image, 1.0)
+    pool.dual_finish(pending, scale, out)
     pool.log_telemetry(Log())
     (line,) = [line for line in lines if line.startswith("band workers dual_begin:")]
     assert "driver work overlapped" in line and "Ray overhead" not in line

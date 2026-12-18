@@ -8,6 +8,12 @@ class LogoGroup(typer.core.TyperGroup):
     """Custom Typer group that prints the logo before help."""
 
     def format_help(self, ctx, formatter):
+        """Print the logo before Typer formats the help page.
+
+        Args:
+            ctx: Active command context.
+            formatter: Destination for the command help.
+        """
         typer.echo(text)
         super().format_help(ctx, formatter)
 

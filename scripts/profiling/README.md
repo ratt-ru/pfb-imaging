@@ -57,8 +57,8 @@ only). All take `--shape`, `--maxit`, `--warmup` and `--nthreads`.
   script checks they agree.
 - **`profile_primal_dual.py`** — the legacy `primal_dual_numba` oracle against
   `PrimalDual` + `L21`, over a real in-process wavelet dictionary. The two take
-  different steps for more than one basis (D57); `--bases self` makes them
-  agree exactly.
+  different steps for more than one basis (D57). Use `--bases self` to check
+  agreement. Pass `--shape` in band, row, column order.
 - **`profile_power_method.py`** — `power_method` (numpy) against
   `power_method_numba`.
 
@@ -72,20 +72,23 @@ number.
    Daubechies filter length. `--simd-only` inspects the generated ASM and LLVM
    IR for packed SSE/AVX and FMA instructions.
 2. **`profile_polyphase.py`** — axis-0 polyphase convolutions against plain
-   row-wise ones. The no-transpose DWT depends on the strided access being
-   competitive.
-3. **`profile_dwt2d.py`** — the full 2D DWT, transposing (`dwt2d`) against
-   no-transpose (`dwt2d_nocopyt`): forward, inverse, round trip, and that the
-   two agree.
-4. **`profile_wavelets.py`** — the `Psi` operator across bands: `Psi`,
-   `PsiNocopyt` and the Ray-actor `PsiNocopytRay`, with `dot`/`hdot` timings
-   and per-actor RSS/USS. This is the number deconv feels, twice per iteration.
+   row-wise ones. The 2D DWT uses strided reads to filter each column.
+3. **`profile_dwt2d.py`** — forward, in-place inverse and round-trip timings for the
+   production 2D DWT kernels, using the band's filters and scratch buffers.
+   The report includes the maximum reconstruction error for each wavelet.
+4. **`profile_wavelets.py`** — `WaveletDictionary` and `WaveletDictionaryRay` on the same
+   cube, with `dot` and `hdot` timings. A single band runs in process. Multiple
+   bands use Ray actors for the worker pool and report each actor's RSS and
+   USS. Pass `--no-ray` to run only the threaded dictionary.
+
+The two image benchmarks (3 and 4) take `--nx` for columns and `--ny` for rows. For example,
+`--nx 512 --ny 256` produces image planes with shape `(256, 512)`.
 
 ### What the SIMD check does not cover
 
 `--simd-only` looks at the 1D kernels only. The polyphase kernels (strided
 access, which may vectorise differently), the `prange` wrappers and the
-composed `dwt2d_nocopyt`/`Psi` operators are not inspected, and nothing in CI
+composed `dwt2d` and dictionary operators are not inspected, and nothing in CI
 would catch a numba or LLVM upgrade that silently dropped vectorisation.
 
 ## Writing a new one

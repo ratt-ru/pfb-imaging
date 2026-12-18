@@ -1,3 +1,5 @@
+"""Apply the Gaussian frequency prior across imaging bands."""
+
 import numpy as np
 from numba import njit, prange
 

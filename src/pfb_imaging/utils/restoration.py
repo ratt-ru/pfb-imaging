@@ -8,7 +8,7 @@ must say which scale it is on. Three are offered, keyed by their CLI letter.
 import numpy as np
 from scipy.linalg import eigh
 
-from pfb_imaging.utils.misc import convolve2gaussres, fitcleanbeam, gauss_cov
+from pfb_imaging.utils.gaussian import convolve2gaussres, fitcleanbeam, gauss_cov
 
 # CLI letter -> DataTree variable name. The B prefix follows the tree's
 # convention for beam-attenuated quantities (BDIRTY, BRESIDUAL); the C prefix on
@@ -120,7 +120,7 @@ def lowest_resolution(gausspars):
                 shape = gauss_cov((emaj, emaj * ratio, pa))
                 # smallest s with s * shape >= cov, i.e. the largest generalised
                 # eigenvalue of the pencil (cov, shape). A margin keeps the
-                # binding input inside gauss_ratio_hat's definiteness check.
+                # binding input inside the covariance definiteness check.
                 scale = (1.0 + 1e-6) * max(eigh(cov, shape, eigvals_only=True).max() for cov in covs)
                 area = emaj * emaj * ratio * scale
                 if best is None or area < best[0]:

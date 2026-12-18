@@ -15,7 +15,7 @@ from hip_cargo import (
 
 @stimela_cab(
     name="hci",
-    info="High cadence imaging of MSv4 data.",
+    info="Make a time and frequency cube of high-cadence images from MSv4 data.",
 )
 @stimela_output(
     dtype="Directory",
@@ -51,9 +51,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="numba-cache-dir",
-    info="Implicit output ensuring the numba cache location is mounted. "
-    "The cache defaults to a per-user directory under /tmp. "
-    "Override it by setting the NUMBA_CACHE_DIR environment variable.",
+    info="Stimela mount hint for the Numba cache. The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.",
     implicit="/tmp/numba-cache",
     must_exist=False,
     mkdir=False,
@@ -62,9 +60,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="beam-cache-dir",
-    info="Implicit output ensuring the beam cache location is mounted. "
-    "The cache defaults to a per-user directory under /tmp. "
-    "Override it by setting the MBEAMS_CACHE_DIR environment variable.",
+    info="Stimela mount hint for beam data. The runtime uses /tmp/mbeams-cache-UID unless MBEAMS_CACHE_DIR is set.",
     implicit="/tmp/mbeams-cache",
     must_exist=False,
     path_policies={"write_parent": True},
@@ -98,7 +94,7 @@ def hci(
     product: Annotated[
         str,
         typer.Option(
-            help="String specifying which Stokes products to produce. Outputs are always be alphabetically ordered.",
+            help="Stokes parameters to image, for example I or IQUV. Output planes are in alphabetical order.",
             rich_help_panel="Data Selection",
         ),
     ] = "I",
@@ -242,15 +238,14 @@ def hci(
     integrations_per_image: Annotated[
         int,
         typer.Option(
-            help="Number of time integrations per image. Default (-1, 0, None) -> dataset per scan.",
+            help="Time integrations per image. Use -1 or 0 to combine all integrations in each scan.",
             rich_help_panel="Imaging",
         ),
     ] = 1,
     channels_per_image: Annotated[
         int,
         typer.Option(
-            help="Number of channels per image for gridding resolution. "
-            "Default of (-1, 0, None) implies a single dataset per spw.",
+            help="Channels per image. Use -1 or 0 for the full selected spectral window.",
             rich_help_panel="Imaging",
         ),
     ] = -1,
@@ -616,7 +611,7 @@ def hci(
     ] = False,
 ):
     """
-    High cadence imaging of MSv4 data.
+    Make a time and frequency cube of high-cadence images from MSv4 data.
     """
     params = dict(
         ms=ms,

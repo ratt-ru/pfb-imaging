@@ -66,9 +66,7 @@ def test_dot_matches_hess_psf_single_partition(band_pool):
     abspsf = np.concatenate([p[0]["psfhat"] for p in parts], axis=0)
 
     tree = HessTreeRay(parts, nx, ny, 2 * nx, 2 * ny, etas=0.0, workers=band_pool(nband))
-    # taper_width only affects HessPSF.idot (unused here); the default (32)
-    # errors for nx=ny=16 (taperf slices [:taper_width] on a length-nx axis),
-    # so shrink it as tests/test_protocols.py already does for small images.
+    # The default taper width (32) exceeds the image size.
     ref = HessPSF(nx, ny, abspsf, eta=0.0, taper_width=2)
 
     x = rng.standard_normal((nband, nx, ny))

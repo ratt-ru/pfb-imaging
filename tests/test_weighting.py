@@ -54,96 +54,24 @@ def _counts_grid(value):
     return np.full((1, 4, 4), float(value))
 
 
-@pmp("srf", [1.0, 2.0, 3.2])
-@pmp("fov", [0.1, 0.33, 1.0])
-def test_counts(ms_meta, srf, fov):
-    """
-    Compares _compute_counts to memory greedy numpy implementation
-    """
+def test_uniform_weighting_normalises_each_occupied_cell_per_correlation():
+    # Unit wavelength and unit cell spacing. A conjugate pair shares one cell.
+    # The third sample in that cell is flagged. The last lies on the upper edge.
+    n = 8
+    cell = 1 / n
+    freq = np.array([lightspeed])
+    uvw = np.array([[1.25, 0.75, 0], [-1.25, -0.75, 0], [1.5, 0.25, 0], [-3.5, 1.25, 0], [4.0, 0.5, 0]])
+    mask = np.array([[1], [1], [0], [1], [1]], dtype=np.uint8)
+    natural = np.array([[1.0, 3.0, 9.0, 5.0, 7.0], [6.0, 2.0, 8.0, 4.0, 3.0]])[:, :, None]
+    signs = dict(usign=1.0, vsign=1.0)
+    density = _compute_counts(uvw, freq, mask, natural, n, n, cell, cell, np.float64, **signs)
+    np.testing.assert_array_equal(density[:, 5, 4], [4, 8])
+    applied = counts_to_weights(density, uvw, freq, natural.copy(), mask, n, n, cell, cell, -3.0, **signs)
+    np.testing.assert_allclose(applied[:, :, 0], [[0.25, 0.75, 9, 1, 7], [0.75, 0.25, 8, 1, 3]])
 
-    import numpy as np
-
-    np.random.seed(420)
-    from africanus.constants import c as lightspeed
-
-    freq = ms_meta.freq
-    nchan = ms_meta.nchan
-    ncorr = ms_meta.ncorr
-    uvw = ms_meta.uvw
-    nrow = ms_meta.nrow
-    max_blength = ms_meta.max_blength
-
-    # image size
-    cell_n = 1.0 / (2 * max_blength * freq.max() / lightspeed)
-    cell_rad = cell_n / srf
-    cell_deg = cell_rad * 180 / np.pi
-    cell_size = cell_deg * 3600
-    print("Cell size set to %5.5e arcseconds" % cell_size)
-
-    from ducc0.fft import good_size
-
-    npix = good_size(int(fov / cell_deg))
-    while npix % 2:
-        npix += 1
-        npix = good_size(npix)
-
-    nx = npix
-    ny = npix
-
-    print("Image size set to (%i, %i, %i)" % (ncorr, nx, ny))
-    flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(0.0, 0.0)
-    usign = 1.0 if not flip_u else -1.0
-    vsign = 1.0 if not flip_v else -1.0
-    mask = np.ones((nrow, nchan), dtype=np.uint8)
-    # wgt = np.ones((ncorr, nrow, nchan), dtype=uvw.dtype)
-    wgt = np.exp(np.random.randn(ncorr, nrow, nchan))
-
-    counts = _compute_counts(
-        uvw, freq, mask, wgt, nx, ny, cell_rad, cell_rad, dtype=np.float64, usign=usign, vsign=vsign
-    )
-
-    # convert counts to imaging weights
-    imwgt = counts_to_weights(
-        counts, uvw, freq, np.ones_like(wgt), mask, nx, ny, cell_rad, cell_rad, -3, usign=usign, vsign=vsign
-    )
-
-    # computing counts with uniform weights should yield
-    # ones everywhere
-    counts2 = _compute_counts(
-        uvw,
-        freq,
-        mask,
-        wgt * imwgt,
-        nx,
-        ny,
-        cell_rad,
-        cell_rad,
-        dtype=np.float64,
-        usign=usign,
-        vsign=vsign,
-    )
-
-    ic, ix, iy = np.where(counts2 > 0)
-    assert np.allclose(counts2[ic, ix, iy], 1.0, rtol=1e-8, atol=1e-8)
-
-
-@pmp("nx", [128, 1034, 44, 10000])
-@pmp("cellx", [1.0, 0.01, 100, 1e-5])
-def test_uv2xy(nx, cellx):
-    import numpy as np
-
-    np.random.seed(42)
-    x = np.arange(0, nx)
-
-    ucell = 1.0 / (nx * cellx)  # 1/fov
-    umax = np.abs(1 / cellx / 2)
-    u = (-(nx // 2) + np.arange(nx)) * ucell
-
-    utmp = u + np.random.random(nx) * ucell
-
-    ug = (utmp + umax) / ucell
-
-    assert ((np.floor(ug) - x) == 0).all()
+    sums = _counts_reference(uvw, freq, mask, applied, n, n, cell, **signs)
+    assert np.count_nonzero(sums) == 4  # two occupied cells per correlation
+    np.testing.assert_allclose(sums[sums != 0], 1.0)
 
 
 def test_box_sum_counts_identity():
@@ -196,24 +124,6 @@ def test_box_sum_counts_3x3():
     # Shape preserved and dtype preserved
     assert out.shape == counts.shape
     assert out.dtype == counts.dtype
-
-
-def test_as_contiguous_readonly_view_flags():
-    from pfb_imaging.utils.weighting import as_contiguous_readonly_view
-
-    # contiguous input: no copy, readonly view
-    a = np.ones((4, 3, 2), dtype=np.float32)
-    v = as_contiguous_readonly_view(a)
-    assert v.flags["C_CONTIGUOUS"] and not v.flags["WRITEABLE"]
-    assert np.shares_memory(a, v)
-    assert a.flags["WRITEABLE"]  # original untouched
-
-    # non-contiguous input (like the jones swapaxes view): copied contiguous
-    b = np.ones((4, 3, 2), dtype=np.complex64).swapaxes(0, 1)
-    assert not b.flags["C_CONTIGUOUS"]
-    w = as_contiguous_readonly_view(b)
-    assert w.flags["C_CONTIGUOUS"] and not w.flags["WRITEABLE"]
-    assert not np.shares_memory(b, w)
 
 
 def _write_piece(store, path, grids, wsum_offgrid=0.0, data_vars=None):
@@ -339,7 +249,7 @@ def test_compute_counts_matches_reference(usign, vsign):
 def test_folded_v_origin_in_density_and_weight_lookup(ny: int, expected_rows: list[int]) -> None:
     """Zero v belongs to the stored half; odd grids place it at the central cell's centre."""
     # Deferred: only this diagnostic exercises HCI's export alongside the shared kernels.
-    from pfb_imaging.utils.stokes2im import weight_grid_factors
+    from pfb_imaging.hci.weights import weight_grid_factors
 
     cell = 13.75 * np.pi / 60 / 60 / 180  # 56 pixels padded 2x used to bin v=0 at row 55.
     uvw = np.zeros((3, 3))

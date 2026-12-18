@@ -1,9 +1,24 @@
+"""Filter kernels that write individual rows or pairs of wavelet coefficient blocks."""
+
 import numba as nb
 from numba import prange
 
+# Keep the filter-length branches in separately compiled row kernels.
+# Inlining them into prange lets Numba hoist tap reads from longer filters
+# above their length guards, e.g. filter[2] on a two-tap Haar filter.
 
-@nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
+
+@nb.njit(nogil=True, cache=True, fastmath=True)
 def downsampling_convolution(input, output, filter, step):
+    """Convolve a zero-extended row and keep every ``step``-th sample.
+
+    Args:
+        input: One-dimensional signal.
+        output: Buffer for ``(len(input) + len(filter) - 1) // step`` samples
+            starting at convolution index ``step - 1``.
+        filter: Analysis filter taps.
+        step: Positive sample stride, normally two.
+    """
     i = step - 1
     o = 0
     input_size = input.shape[0]
@@ -122,11 +137,20 @@ def downsampling_convolution(input, output, filter, step):
         o += 1
 
 
-@nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
+@nb.njit(nogil=True, cache=True, fastmath=True)
 def upsampling_convolution_valid_sf(input, filter, output):
+    """Add one synthesis filter's contribution to the reconstructed row.
+
+    Args:
+        input: One row of approximation or detail coefficients.
+        filter: Even-length synthesis filter taps.
+        output: Even-length accumulator. Initialise it before the first addition.
+    """
     input_size = input.shape[0]
     filter_size = filter.shape[0]
     output_size = output.shape[0]
+    if output_size % 2:
+        raise ValueError("Wavelet synthesis requires an even output length")
 
     o = 0
     i = (filter_size // 2) - 1
@@ -210,16 +234,20 @@ def upsampling_convolution_valid_sf(input, filter, output):
             o += 2
 
 
-@nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
+@nb.njit(nogil=True, cache=True, fastmath=True)
 def upsampling_convolution_valid_sf_set(input, filter, output):
-    """Like upsampling_convolution_valid_sf but writes (=) instead of accumulating (+=).
+    """Write the first synthesis contribution before adding the second filter.
 
-    Used as the first filter call in idwt2d_level, eliminating the need to zero
-    the output buffer before the convolution pair.
+    Args:
+        input: One row of approximation or detail coefficients.
+        filter: Even-length synthesis filter taps.
+        output: Even-length reconstruction buffer. Its previous contents are discarded.
     """
     input_size = input.shape[0]
     filter_size = filter.shape[0]
     output_size = output.shape[0]
+    if output_size % 2:
+        raise ValueError("Wavelet synthesis requires an even output length")
 
     o = 0
     i = (filter_size // 2) - 1
@@ -329,300 +357,178 @@ def upsampling_convolution_valid_sf_set(input, filter, output):
 
 @nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
 def conv_downsample_axis0_polyphase_pair(x, dec_lo, dec_hi, y0, y1):
-    """
-    In-place analysis for a filter pair (lo+hi) in a single prange.
-    Both filters share the same gather indices — only the weights differ.
+    """Filter and decimate each column, writing both outputs in one pass.
 
-    Parameters
-    ----------
-    x       : (n, n_cols)     input array, C-contiguous
-    dec_lo, dec_hi  : (k,)       filter pair — must have same length
-    y0, y1  : (n_out, n_cols) pre-allocated outputs for dec_lo and dec_hi respectively
-              n_out = (n-1)//2 + k//2
+    Args:
+        x: Input array with ``n`` rows.
+        dec_lo: Low-pass analysis filter of even length ``k``.
+        dec_hi: High-pass analysis filter of the same length.
+        y0: Low-pass output with ``(n - 1) // 2 + k // 2`` rows and the same column count.
+        y1: High-pass output of the same shape as ``y0``.
     """
+    n_out = y0.shape[0]
+
+    for i in prange(n_out):
+        _downsample_row(i, x, dec_lo, dec_hi, y0, y1)
+
+
+@nb.njit(cache=True, fastmath=True)
+def _downsample_row(i, x, dec_lo, dec_hi, y0, y1):
     n = x.shape[0]
     n_cols = x.shape[1]
     k = dec_lo.shape[0]
     k0 = (k + 1) // 2
     k1 = k // 2
-    n_out = y0.shape[0]
     i_lo = k0 - 1
     i_hi = (n - 2) // 2
 
-    for i in prange(n_out):
-        if i_lo <= i <= i_hi:
-            # --- Interior: unrolled for common filter sizes ---
-            if k == 2:
-                l0, l1 = dec_lo[0], dec_lo[1]
-                h0, h1 = dec_hi[0], dec_hi[1]
-                for j in range(n_cols):
-                    xe = x[2 * i + 1, j]
-                    xo = x[2 * i, j]
-                    y0[i, j] = l0 * xe + l1 * xo
-                    y1[i, j] = h0 * xe + h1 * xo
-            elif k == 4:
-                l0, l1, l2, l3 = dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3]
-                h0, h1, h2, h3 = dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3]
-                for j in range(n_cols):
-                    xe0 = x[2 * i + 1, j]
-                    xe1 = x[2 * i - 1, j]
-                    xo0 = x[2 * i, j]
-                    xo1 = x[2 * i - 2, j]
-                    y0[i, j] = l0 * xe0 + l2 * xe1 + l1 * xo0 + l3 * xo1
-                    y1[i, j] = h0 * xe0 + h2 * xe1 + h1 * xo0 + h3 * xo1
-            elif k == 6:
-                l0, l1, l2, l3, l4, l5 = (dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3], dec_lo[4], dec_lo[5])
-                h0, h1, h2, h3, h4, h5 = (dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3], dec_hi[4], dec_hi[5])
-                for j in range(n_cols):
-                    xe0 = x[2 * i + 1, j]
-                    xe1 = x[2 * i - 1, j]
-                    xe2 = x[2 * i - 3, j]
-                    xo0 = x[2 * i, j]
-                    xo1 = x[2 * i - 2, j]
-                    xo2 = x[2 * i - 4, j]
-                    y0[i, j] = l0 * xe0 + l2 * xe1 + l4 * xe2 + l1 * xo0 + l3 * xo1 + l5 * xo2
-                    y1[i, j] = h0 * xe0 + h2 * xe1 + h4 * xe2 + h1 * xo0 + h3 * xo1 + h5 * xo2
-            elif k == 8:
-                l0, l1, l2, l3 = dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3]
-                l4, l5, l6, l7 = dec_lo[4], dec_lo[5], dec_lo[6], dec_lo[7]
-                h0, h1, h2, h3 = dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3]
-                h4, h5, h6, h7 = dec_hi[4], dec_hi[5], dec_hi[6], dec_hi[7]
-                for j in range(n_cols):
-                    xe0 = x[2 * i + 1, j]
-                    xe1 = x[2 * i - 1, j]
-                    xe2 = x[2 * i - 3, j]
-                    xe3 = x[2 * i - 5, j]
-                    xo0 = x[2 * i, j]
-                    xo1 = x[2 * i - 2, j]
-                    xo2 = x[2 * i - 4, j]
-                    xo3 = x[2 * i - 6, j]
-                    y0[i, j] = l0 * xe0 + l2 * xe1 + l4 * xe2 + l6 * xe3 + l1 * xo0 + l3 * xo1 + l5 * xo2 + l7 * xo3
-                    y1[i, j] = h0 * xe0 + h2 * xe1 + h4 * xe2 + h6 * xe3 + h1 * xo0 + h3 * xo1 + h5 * xo2 + h7 * xo3
-            elif k == 10:
-                l0, l1, l2, l3, l4 = (dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3], dec_lo[4])
-                l5, l6, l7, l8, l9 = (dec_lo[5], dec_lo[6], dec_lo[7], dec_lo[8], dec_lo[9])
-                h0, h1, h2, h3, h4 = (dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3], dec_hi[4])
-                h5, h6, h7, h8, h9 = (dec_hi[5], dec_hi[6], dec_hi[7], dec_hi[8], dec_hi[9])
-                for j in range(n_cols):
-                    xe0 = x[2 * i + 1, j]
-                    xe1 = x[2 * i - 1, j]
-                    xe2 = x[2 * i - 3, j]
-                    xe3 = x[2 * i - 5, j]
-                    xe4 = x[2 * i - 7, j]
-                    xo0 = x[2 * i, j]
-                    xo1 = x[2 * i - 2, j]
-                    xo2 = x[2 * i - 4, j]
-                    xo3 = x[2 * i - 6, j]
-                    xo4 = x[2 * i - 8, j]
-                    y0[i, j] = (
-                        l0 * xe0
-                        + l2 * xe1
-                        + l4 * xe2
-                        + l6 * xe3
-                        + l8 * xe4
-                        + l1 * xo0
-                        + l3 * xo1
-                        + l5 * xo2
-                        + l7 * xo3
-                        + l9 * xo4
-                    )
-                    y1[i, j] = (
-                        h0 * xe0
-                        + h2 * xe1
-                        + h4 * xe2
-                        + h6 * xe3
-                        + h8 * xe4
-                        + h1 * xo0
-                        + h3 * xo1
-                        + h5 * xo2
-                        + h7 * xo3
-                        + h9 * xo4
-                    )
-            else:
-                for j in range(n_cols):
-                    acc0 = 0.0
-                    acc1 = 0.0
-                    for m in range(k0):
-                        xval = x[2 * i + 1 - 2 * m, j]
-                        acc0 += dec_lo[2 * m] * xval
-                        acc1 += dec_hi[2 * m] * xval
-                    for m in range(k1):
-                        xval = x[2 * i - 2 * m, j]
-                        acc0 += dec_lo[2 * m + 1] * xval
-                        acc1 += dec_hi[2 * m + 1] * xval
-                    y0[i, j] = acc0
-                    y1[i, j] = acc1
+    if i_lo <= i <= i_hi:
+        # --- Interior: unrolled for common filter sizes ---
+        if k == 2:
+            l0, l1 = dec_lo[0], dec_lo[1]
+            h0, h1 = dec_hi[0], dec_hi[1]
+            for j in range(n_cols):
+                xe = x[2 * i + 1, j]
+                xo = x[2 * i, j]
+                y0[i, j] = l0 * xe + l1 * xo
+                y1[i, j] = h0 * xe + h1 * xo
+        elif k == 4:
+            l0, l1, l2, l3 = dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3]
+            h0, h1, h2, h3 = dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3]
+            for j in range(n_cols):
+                xe0 = x[2 * i + 1, j]
+                xe1 = x[2 * i - 1, j]
+                xo0 = x[2 * i, j]
+                xo1 = x[2 * i - 2, j]
+                y0[i, j] = l0 * xe0 + l2 * xe1 + l1 * xo0 + l3 * xo1
+                y1[i, j] = h0 * xe0 + h2 * xe1 + h1 * xo0 + h3 * xo1
+        elif k == 6:
+            l0, l1, l2, l3, l4, l5 = (dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3], dec_lo[4], dec_lo[5])
+            h0, h1, h2, h3, h4, h5 = (dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3], dec_hi[4], dec_hi[5])
+            for j in range(n_cols):
+                xe0 = x[2 * i + 1, j]
+                xe1 = x[2 * i - 1, j]
+                xe2 = x[2 * i - 3, j]
+                xo0 = x[2 * i, j]
+                xo1 = x[2 * i - 2, j]
+                xo2 = x[2 * i - 4, j]
+                y0[i, j] = l0 * xe0 + l2 * xe1 + l4 * xe2 + l1 * xo0 + l3 * xo1 + l5 * xo2
+                y1[i, j] = h0 * xe0 + h2 * xe1 + h4 * xe2 + h1 * xo0 + h3 * xo1 + h5 * xo2
+        elif k == 8:
+            l0, l1, l2, l3 = dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3]
+            l4, l5, l6, l7 = dec_lo[4], dec_lo[5], dec_lo[6], dec_lo[7]
+            h0, h1, h2, h3 = dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3]
+            h4, h5, h6, h7 = dec_hi[4], dec_hi[5], dec_hi[6], dec_hi[7]
+            for j in range(n_cols):
+                xe0 = x[2 * i + 1, j]
+                xe1 = x[2 * i - 1, j]
+                xe2 = x[2 * i - 3, j]
+                xe3 = x[2 * i - 5, j]
+                xo0 = x[2 * i, j]
+                xo1 = x[2 * i - 2, j]
+                xo2 = x[2 * i - 4, j]
+                xo3 = x[2 * i - 6, j]
+                y0[i, j] = l0 * xe0 + l2 * xe1 + l4 * xe2 + l6 * xe3 + l1 * xo0 + l3 * xo1 + l5 * xo2 + l7 * xo3
+                y1[i, j] = h0 * xe0 + h2 * xe1 + h4 * xe2 + h6 * xe3 + h1 * xo0 + h3 * xo1 + h5 * xo2 + h7 * xo3
+        elif k == 10:
+            l0, l1, l2, l3, l4 = (dec_lo[0], dec_lo[1], dec_lo[2], dec_lo[3], dec_lo[4])
+            l5, l6, l7, l8, l9 = (dec_lo[5], dec_lo[6], dec_lo[7], dec_lo[8], dec_lo[9])
+            h0, h1, h2, h3, h4 = (dec_hi[0], dec_hi[1], dec_hi[2], dec_hi[3], dec_hi[4])
+            h5, h6, h7, h8, h9 = (dec_hi[5], dec_hi[6], dec_hi[7], dec_hi[8], dec_hi[9])
+            for j in range(n_cols):
+                xe0 = x[2 * i + 1, j]
+                xe1 = x[2 * i - 1, j]
+                xe2 = x[2 * i - 3, j]
+                xe3 = x[2 * i - 5, j]
+                xe4 = x[2 * i - 7, j]
+                xo0 = x[2 * i, j]
+                xo1 = x[2 * i - 2, j]
+                xo2 = x[2 * i - 4, j]
+                xo3 = x[2 * i - 6, j]
+                xo4 = x[2 * i - 8, j]
+                y0[i, j] = (
+                    l0 * xe0
+                    + l2 * xe1
+                    + l4 * xe2
+                    + l6 * xe3
+                    + l8 * xe4
+                    + l1 * xo0
+                    + l3 * xo1
+                    + l5 * xo2
+                    + l7 * xo3
+                    + l9 * xo4
+                )
+                y1[i, j] = (
+                    h0 * xe0
+                    + h2 * xe1
+                    + h4 * xe2
+                    + h6 * xe3
+                    + h8 * xe4
+                    + h1 * xo0
+                    + h3 * xo1
+                    + h5 * xo2
+                    + h7 * xo3
+                    + h9 * xo4
+                )
         else:
-            # --- Boundary: generic with bounds checks ---
             for j in range(n_cols):
                 acc0 = 0.0
                 acc1 = 0.0
                 for m in range(k0):
-                    r = 2 * i + 1 - 2 * m
-                    if 0 <= r < n:
-                        xval = x[r, j]
-                        acc0 += dec_lo[2 * m] * xval
-                        acc1 += dec_hi[2 * m] * xval
+                    xval = x[2 * i + 1 - 2 * m, j]
+                    acc0 += dec_lo[2 * m] * xval
+                    acc1 += dec_hi[2 * m] * xval
                 for m in range(k1):
-                    r = 2 * i - 2 * m
-                    if 0 <= r < n:
-                        xval = x[r, j]
-                        acc0 += dec_lo[2 * m + 1] * xval
-                        acc1 += dec_hi[2 * m + 1] * xval
+                    xval = x[2 * i - 2 * m, j]
+                    acc0 += dec_lo[2 * m + 1] * xval
+                    acc1 += dec_hi[2 * m + 1] * xval
                 y0[i, j] = acc0
                 y1[i, j] = acc1
+    else:
+        # --- Boundary: generic with bounds checks ---
+        for j in range(n_cols):
+            acc0 = 0.0
+            acc1 = 0.0
+            for m in range(k0):
+                r = 2 * i + 1 - 2 * m
+                if 0 <= r < n:
+                    xval = x[r, j]
+                    acc0 += dec_lo[2 * m] * xval
+                    acc1 += dec_hi[2 * m] * xval
+            for m in range(k1):
+                r = 2 * i - 2 * m
+                if 0 <= r < n:
+                    xval = x[r, j]
+                    acc0 += dec_lo[2 * m + 1] * xval
+                    acc1 += dec_hi[2 * m + 1] * xval
+            y0[i, j] = acc0
+            y1[i, j] = acc1
 
 
 @nb.njit(nogil=True, cache=True, inline="always", fastmath=True)
 def conv_upsample_axis0_polyphase_pair(x0, x1, rec_lo, rec_hi, y):
-    """
-    In-place synthesis for a filter pair in a single prange.
-    y = upsample(x0, rec_lo) + upsample(x1, rec_hi)
-    Accumulates both contributions into y in one pass.
+    """Reconstruct each column from its low- and high-pass coefficients.
 
-    Parameters
-    ----------
-    x0, x1  : (n, n_cols)      lo and hi subband arrays
-    rec_lo, rec_hi  : (k,)        rec_lo and rec_hi — must have same length
-    y       : (out_size, n_cols)    pre-allocated output, will be overwritten
+    Args:
+        x0: Low-pass coefficient matrix.
+        x1: High-pass coefficients with the same shape.
+        rec_lo: Low-pass synthesis filter.
+        rec_hi: High-pass synthesis filter of the same length.
+        y: Output matrix overwritten with the sum of the two contributions.
     """
     n = x0.shape[0]
     n_cols = x0.shape[1]
     k = rec_lo.shape[0]
     k0 = (k + 1) // 2
-    k1 = k // 2
     half = k // 2
     out_size = y.shape[0]
     n_half = out_size // 2
-    i_lo = k0 - half
-    i_hi = n - half
 
     for i in prange(n_half):
-        if i_lo <= i < i_hi:
-            # --- Interior: unrolled for common filter sizes ---
-            if k == 2:
-                rl0, rl1 = rec_lo[0], rec_lo[1]
-                rh0, rh1 = rec_hi[0], rec_hi[1]
-                for j in range(n_cols):
-                    a = x0[i, j]
-                    b = x1[i, j]
-                    y[2 * i, j] = rl0 * a + rh0 * b
-                    y[2 * i + 1, j] = rl1 * a + rh1 * b
-            elif k == 4:
-                rl0, rl1, rl2, rl3 = rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3]
-                rh0, rh1, rh2, rh3 = rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3]
-                for j in range(n_cols):
-                    a0 = x0[i + 1, j]
-                    a1 = x0[i, j]
-                    b0 = x1[i + 1, j]
-                    b1 = x1[i, j]
-                    y[2 * i, j] = rl0 * a0 + rl2 * a1 + rh0 * b0 + rh2 * b1
-                    y[2 * i + 1, j] = rl1 * a0 + rl3 * a1 + rh1 * b0 + rh3 * b1
-            elif k == 6:
-                rl0, rl1, rl2, rl3, rl4, rl5 = (rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3], rec_lo[4], rec_lo[5])
-                rh0, rh1, rh2, rh3, rh4, rh5 = (rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3], rec_hi[4], rec_hi[5])
-                for j in range(n_cols):
-                    a0 = x0[i + 2, j]
-                    a1 = x0[i + 1, j]
-                    a2 = x0[i, j]
-                    b0 = x1[i + 2, j]
-                    b1 = x1[i + 1, j]
-                    b2 = x1[i, j]
-                    y[2 * i, j] = rl0 * a0 + rl2 * a1 + rl4 * a2 + rh0 * b0 + rh2 * b1 + rh4 * b2
-                    y[2 * i + 1, j] = rl1 * a0 + rl3 * a1 + rl5 * a2 + rh1 * b0 + rh3 * b1 + rh5 * b2
-            elif k == 8:
-                rl0, rl1, rl2, rl3 = rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3]
-                rl4, rl5, rl6, rl7 = rec_lo[4], rec_lo[5], rec_lo[6], rec_lo[7]
-                rh0, rh1, rh2, rh3 = rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3]
-                rh4, rh5, rh6, rh7 = rec_hi[4], rec_hi[5], rec_hi[6], rec_hi[7]
-                for j in range(n_cols):
-                    a0 = x0[i + 3, j]
-                    a1 = x0[i + 2, j]
-                    a2 = x0[i + 1, j]
-                    a3 = x0[i, j]
-                    b0 = x1[i + 3, j]
-                    b1 = x1[i + 2, j]
-                    b2 = x1[i + 1, j]
-                    b3 = x1[i, j]
-                    y[2 * i, j] = rl0 * a0 + rl2 * a1 + rl4 * a2 + rl6 * a3 + rh0 * b0 + rh2 * b1 + rh4 * b2 + rh6 * b3
-                    y[2 * i + 1, j] = (
-                        rl1 * a0 + rl3 * a1 + rl5 * a2 + rl7 * a3 + rh1 * b0 + rh3 * b1 + rh5 * b2 + rh7 * b3
-                    )
-            elif k == 10:
-                rl0, rl1, rl2, rl3, rl4 = (rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3], rec_lo[4])
-                rl5, rl6, rl7, rl8, rl9 = (rec_lo[5], rec_lo[6], rec_lo[7], rec_lo[8], rec_lo[9])
-                rh0, rh1, rh2, rh3, rh4 = (rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3], rec_hi[4])
-                rh5, rh6, rh7, rh8, rh9 = (rec_hi[5], rec_hi[6], rec_hi[7], rec_hi[8], rec_hi[9])
-                for j in range(n_cols):
-                    a0 = x0[i + 4, j]
-                    a1 = x0[i + 3, j]
-                    a2 = x0[i + 2, j]
-                    a3 = x0[i + 1, j]
-                    a4 = x0[i, j]
-                    b0 = x1[i + 4, j]
-                    b1 = x1[i + 3, j]
-                    b2 = x1[i + 2, j]
-                    b3 = x1[i + 1, j]
-                    b4 = x1[i, j]
-                    y[2 * i, j] = (
-                        rl0 * a0
-                        + rl2 * a1
-                        + rl4 * a2
-                        + rl6 * a3
-                        + rl8 * a4
-                        + rh0 * b0
-                        + rh2 * b1
-                        + rh4 * b2
-                        + rh6 * b3
-                        + rh8 * b4
-                    )
-                    y[2 * i + 1, j] = (
-                        rl1 * a0
-                        + rl3 * a1
-                        + rl5 * a2
-                        + rl7 * a3
-                        + rl9 * a4
-                        + rh1 * b0
-                        + rh3 * b1
-                        + rh5 * b2
-                        + rh7 * b3
-                        + rh9 * b4
-                    )
-            else:
-                for j in range(n_cols):
-                    acc_e = 0.0
-                    acc_o = 0.0
-                    for m in range(k0):
-                        x0val = x0[i - m + half - 1, j]
-                        x1val = x1[i - m + half - 1, j]
-                        acc_e += rec_lo[2 * m] * x0val + rec_hi[2 * m] * x1val
-                    for m in range(k1):
-                        x0val = x0[i - m + half - 1, j]
-                        x1val = x1[i - m + half - 1, j]
-                        acc_o += rec_lo[2 * m + 1] * x0val + rec_hi[2 * m + 1] * x1val
-                    y[2 * i, j] = acc_e
-                    y[2 * i + 1, j] = acc_o
-        else:
-            # --- Boundary: generic with bounds checks ---
-            for j in range(n_cols):
-                acc_e = 0.0
-                acc_o = 0.0
-                for m in range(k0):
-                    idx = i - m + half - 1
-                    if 0 <= idx < n:
-                        x0val = x0[idx, j]
-                        x1val = x1[idx, j]
-                        acc_e += rec_lo[2 * m] * x0val + rec_hi[2 * m] * x1val
-                for m in range(k1):
-                    idx = i - m + half - 1
-                    if 0 <= idx < n:
-                        x0val = x0[idx, j]
-                        x1val = x1[idx, j]
-                        acc_o += rec_lo[2 * m + 1] * x0val + rec_hi[2 * m + 1] * x1val
-                y[2 * i, j] = acc_e
-                y[2 * i + 1, j] = acc_o
+        _upsample_row(i, x0, x1, rec_lo, rec_hi, y)
 
-    # --- Trailing odd row (if out_size is odd) ---
+    # Only direct kernel callers can request a trailing row. The dictionary
+    # synthesises even lengths and crops any odd intermediate block afterwards.
     if out_size % 2 == 1:
         i = n_half
         for j in range(n_cols):
@@ -632,3 +538,137 @@ def conv_upsample_axis0_polyphase_pair(x0, x1, rec_lo, rec_hi, y):
                 if 0 <= idx < n:
                     acc += rec_lo[2 * m] * x0[idx, j] + rec_hi[2 * m] * x1[idx, j]
             y[2 * i, j] = acc
+
+
+@nb.njit(cache=True, fastmath=True)
+def _upsample_row(i, x0, x1, rec_lo, rec_hi, y):
+    n = x0.shape[0]
+    n_cols = x0.shape[1]
+    k = rec_lo.shape[0]
+    k0 = (k + 1) // 2
+    k1 = k // 2
+    half = k // 2
+    i_lo = k0 - half
+    i_hi = n - half
+
+    if i_lo <= i < i_hi:
+        # --- Interior: unrolled for common filter sizes ---
+        if k == 2:
+            rl0, rl1 = rec_lo[0], rec_lo[1]
+            rh0, rh1 = rec_hi[0], rec_hi[1]
+            for j in range(n_cols):
+                a = x0[i, j]
+                b = x1[i, j]
+                y[2 * i, j] = rl0 * a + rh0 * b
+                y[2 * i + 1, j] = rl1 * a + rh1 * b
+        elif k == 4:
+            rl0, rl1, rl2, rl3 = rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3]
+            rh0, rh1, rh2, rh3 = rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3]
+            for j in range(n_cols):
+                a0 = x0[i + 1, j]
+                a1 = x0[i, j]
+                b0 = x1[i + 1, j]
+                b1 = x1[i, j]
+                y[2 * i, j] = rl0 * a0 + rl2 * a1 + rh0 * b0 + rh2 * b1
+                y[2 * i + 1, j] = rl1 * a0 + rl3 * a1 + rh1 * b0 + rh3 * b1
+        elif k == 6:
+            rl0, rl1, rl2, rl3, rl4, rl5 = (rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3], rec_lo[4], rec_lo[5])
+            rh0, rh1, rh2, rh3, rh4, rh5 = (rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3], rec_hi[4], rec_hi[5])
+            for j in range(n_cols):
+                a0 = x0[i + 2, j]
+                a1 = x0[i + 1, j]
+                a2 = x0[i, j]
+                b0 = x1[i + 2, j]
+                b1 = x1[i + 1, j]
+                b2 = x1[i, j]
+                y[2 * i, j] = rl0 * a0 + rl2 * a1 + rl4 * a2 + rh0 * b0 + rh2 * b1 + rh4 * b2
+                y[2 * i + 1, j] = rl1 * a0 + rl3 * a1 + rl5 * a2 + rh1 * b0 + rh3 * b1 + rh5 * b2
+        elif k == 8:
+            rl0, rl1, rl2, rl3 = rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3]
+            rl4, rl5, rl6, rl7 = rec_lo[4], rec_lo[5], rec_lo[6], rec_lo[7]
+            rh0, rh1, rh2, rh3 = rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3]
+            rh4, rh5, rh6, rh7 = rec_hi[4], rec_hi[5], rec_hi[6], rec_hi[7]
+            for j in range(n_cols):
+                a0 = x0[i + 3, j]
+                a1 = x0[i + 2, j]
+                a2 = x0[i + 1, j]
+                a3 = x0[i, j]
+                b0 = x1[i + 3, j]
+                b1 = x1[i + 2, j]
+                b2 = x1[i + 1, j]
+                b3 = x1[i, j]
+                y[2 * i, j] = rl0 * a0 + rl2 * a1 + rl4 * a2 + rl6 * a3 + rh0 * b0 + rh2 * b1 + rh4 * b2 + rh6 * b3
+                y[2 * i + 1, j] = rl1 * a0 + rl3 * a1 + rl5 * a2 + rl7 * a3 + rh1 * b0 + rh3 * b1 + rh5 * b2 + rh7 * b3
+        elif k == 10:
+            rl0, rl1, rl2, rl3, rl4 = (rec_lo[0], rec_lo[1], rec_lo[2], rec_lo[3], rec_lo[4])
+            rl5, rl6, rl7, rl8, rl9 = (rec_lo[5], rec_lo[6], rec_lo[7], rec_lo[8], rec_lo[9])
+            rh0, rh1, rh2, rh3, rh4 = (rec_hi[0], rec_hi[1], rec_hi[2], rec_hi[3], rec_hi[4])
+            rh5, rh6, rh7, rh8, rh9 = (rec_hi[5], rec_hi[6], rec_hi[7], rec_hi[8], rec_hi[9])
+            for j in range(n_cols):
+                a0 = x0[i + 4, j]
+                a1 = x0[i + 3, j]
+                a2 = x0[i + 2, j]
+                a3 = x0[i + 1, j]
+                a4 = x0[i, j]
+                b0 = x1[i + 4, j]
+                b1 = x1[i + 3, j]
+                b2 = x1[i + 2, j]
+                b3 = x1[i + 1, j]
+                b4 = x1[i, j]
+                y[2 * i, j] = (
+                    rl0 * a0
+                    + rl2 * a1
+                    + rl4 * a2
+                    + rl6 * a3
+                    + rl8 * a4
+                    + rh0 * b0
+                    + rh2 * b1
+                    + rh4 * b2
+                    + rh6 * b3
+                    + rh8 * b4
+                )
+                y[2 * i + 1, j] = (
+                    rl1 * a0
+                    + rl3 * a1
+                    + rl5 * a2
+                    + rl7 * a3
+                    + rl9 * a4
+                    + rh1 * b0
+                    + rh3 * b1
+                    + rh5 * b2
+                    + rh7 * b3
+                    + rh9 * b4
+                )
+        else:
+            for j in range(n_cols):
+                acc_e = 0.0
+                acc_o = 0.0
+                for m in range(k0):
+                    x0val = x0[i - m + half - 1, j]
+                    x1val = x1[i - m + half - 1, j]
+                    acc_e += rec_lo[2 * m] * x0val + rec_hi[2 * m] * x1val
+                for m in range(k1):
+                    x0val = x0[i - m + half - 1, j]
+                    x1val = x1[i - m + half - 1, j]
+                    acc_o += rec_lo[2 * m + 1] * x0val + rec_hi[2 * m + 1] * x1val
+                y[2 * i, j] = acc_e
+                y[2 * i + 1, j] = acc_o
+    else:
+        # --- Boundary: generic with bounds checks ---
+        for j in range(n_cols):
+            acc_e = 0.0
+            acc_o = 0.0
+            for m in range(k0):
+                idx = i - m + half - 1
+                if 0 <= idx < n:
+                    x0val = x0[idx, j]
+                    x1val = x1[idx, j]
+                    acc_e += rec_lo[2 * m] * x0val + rec_hi[2 * m] * x1val
+            for m in range(k1):
+                idx = i - m + half - 1
+                if 0 <= idx < n:
+                    x0val = x0[idx, j]
+                    x1val = x1[idx, j]
+                    acc_o += rec_lo[2 * m + 1] * x0val + rec_hi[2 * m + 1] * x1val
+            y[2 * i, j] = acc_e
+            y[2 * i + 1, j] = acc_o

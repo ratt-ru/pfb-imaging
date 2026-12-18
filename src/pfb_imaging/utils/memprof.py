@@ -59,7 +59,16 @@ def task_memory() -> dict:
 
 
 def format_memory(mem: dict) -> str:
-    """Render ``task_memory`` output for a progress line, with the task's times if present."""
+    """Format a process memory snapshot for a progress line.
+
+    Args:
+        mem: Snapshot from ``task_memory()``, optionally augmented with
+            both ``wall_s`` and ``cpu_s`` from ``profile_task()``.
+
+    Returns:
+        Process ID, resident memory split and peak, followed by elapsed
+        time, CPU time and average busy cores when timings are available.
+    """
     line = (
         f"pid {mem['pid']} rss {mem['rss_gb']:.2f} GB "
         f"(anon {mem.get('anon_gb', 0.0):.2f} shm {mem.get('shmem_gb', 0.0):.2f}) "
@@ -73,7 +82,7 @@ def format_memory(mem: dict) -> str:
 
 
 def cpu_seconds() -> float:
-    """This process's user plus system CPU time, in seconds, counting every thread."""
+    """Return cumulative user and system CPU seconds across all threads of this process."""
     ru = resource.getrusage(resource.RUSAGE_SELF)
     return ru.ru_utime + ru.ru_stime
 
@@ -85,11 +94,14 @@ def _capture_stem(name: str) -> str:
 
 
 def memray_env() -> dict:
-    """The memray switches to forward to Ray workers, if set in this process.
+    """Return the validated allocation profiling settings to forward to Ray.
+
+    Returns:
+        A dictionary containing the values of ``PFB_MEMRAY_DIR`` and
+        ``PFB_MEMRAY_NATIVE`` present in the environment.
 
     Raises:
-        ImportError: ``PFB_MEMRAY_DIR`` is set but memray is not importable --
-            raised here, in the driver, rather than in every task.
+        ImportError: If a capture directory is requested and memray cannot be imported.
     """
     env = {k: os.environ[k] for k in (MEMRAY_DIR_ENV, MEMRAY_NATIVE_ENV) if k in os.environ}
     if env.get(MEMRAY_DIR_ENV):
@@ -135,10 +147,14 @@ def memray_task(name: str):
 
 
 def profile_env() -> dict:
-    """The profiling switches to forward to Ray workers, if set in this process.
+    """Collect profiling settings to forward to Ray tasks and actors.
+
+    Returns:
+        The settings from :func:`memray_env` plus ``PFB_CPROFILE_DIR``
+        when a cProfile output directory is configured.
 
     Raises:
-        ImportError: see ``memray_env``.
+        ImportError: If allocation profiling is requested and memray cannot be imported.
     """
     env = memray_env()
     if os.environ.get(CPROFILE_DIR_ENV):
@@ -198,12 +214,13 @@ def profile_task(name: str):
 
 
 class PhaseClock:
-    """Driver-side phase timer: each ``lap`` logs the time since the previous one.
+    """Measure driver wall time between successive calls to ``lap``.
 
-    The driver's own work (planning, task submission, which pickles every task's
-    arguments, and the reductions between passes) is invisible to the task
-    timeline and to per-task profiles; this is what accounts for it. A phase
-    that recurs (one lap per deconv major cycle) is totalled in the summary.
+    Timing starts at construction. Repeated phases, such as the forward
+    solve of each major cycle, contribute to one total in the summary.
+
+    Args:
+        log: Logger for the per-phase durations and summary.
     """
 
     def __init__(self, log):
@@ -227,6 +244,7 @@ class PhaseClock:
         self.log.info(line)
 
     def summary(self) -> None:
+        """Log each phase's total time and share of the elapsed time through the last completed lap."""
         total = self.last - self.start
         totals, counts = {}, {}
         for n, dt in self.laps:
@@ -256,7 +274,11 @@ class CallClock:
 
     @contextlib.contextmanager
     def call(self, method: str):
-        """Time the block as one call of ``method``; CPU is the whole process's."""
+        """Record wall and process-wide CPU seconds for one call, including failed calls.
+
+        Args:
+            method: Method name used to group measurements in ``take()``.
+        """
         wall0, cpu0 = time.perf_counter(), cpu_seconds()
         try:
             yield
@@ -326,15 +348,13 @@ class ActorCapture:
 
 
 class SectionClock:
-    """Accumulated wall time per named section of an iterative loop.
+    """Accumulate wall time by section across iterations of a solver loop.
 
-    ``start`` at the top of an iteration, then ``tick(name)`` after each
-    section charges the time since the previous mark to ``name``. Two
-    ``perf_counter`` calls per section, so it is cheap enough to leave on in
-    loops whose sections take milliseconds (the deconv backward solvers).
+    Call ``start()`` at the beginning of each iteration and ``tick(name)``
+    at the end of each timed section.
 
     Args:
-        names: the sections, in the order they are reported.
+        names: Section names in reporting order.
     """
 
     def __init__(self, names):
@@ -342,31 +362,48 @@ class SectionClock:
         self._mark = time.perf_counter()
 
     def start(self) -> None:
+        """Mark the start of an iteration without clearing the accumulated section times."""
         self._mark = time.perf_counter()
 
     def tick(self, name: str) -> None:
+        """Charge the time since the last mark to a section and advance the mark.
+
+        Args:
+            name: Section that just finished.
+
+        Raises:
+            KeyError: If the name was not registered at construction.
+        """
         now = time.perf_counter()
         self.totals[name] += now - self._mark
         self._mark = now
 
     def summary(self, niter: int) -> str:
-        """``<total> s over <niter> iterations (<ms>/iter): <section> <share>, ...``."""
+        """Format the accumulated timings without resetting the clock.
+
+        Args:
+            niter: Number of iterations covered by the totals.
+
+        Returns:
+            Total seconds, milliseconds per iteration and each section's
+            percentage of the measured time.
+        """
         total = sum(self.totals.values())
         parts = ", ".join(f"{n} {100 * dt / total if total > 0 else 0:.0f}%" for n, dt in self.totals.items())
         return f"{total:.1f} s over {niter} iterations ({1e3 * total / max(niter, 1):.1f} ms/iter): {parts}"
 
 
 def dump_timeline(log=None) -> None:
-    """Write Ray's task timeline to ``PFB_RAY_TIMELINE`` if it is set.
+    """Write Ray's task timeline to ``PFB_RAY_TIMELINE`` when set.
 
-    Call from the driver while Ray is still up. The file is Chrome trace JSON:
-    open it in https://ui.perfetto.dev or summarise it with
-    ``scripts/profiling/profile_report.py``. It covers every task the cluster still
-    remembers, so on a shared ``--ray-address`` cluster it includes other jobs.
+    Call from the driver before shutting down Ray. The Chrome trace JSON
+    contains all tasks still recorded on the cluster, including other jobs
+    on a shared cluster. Use ``scripts/profiling/profile_report.py`` to
+    summarise it. A write failure issues a warning and lets shutdown proceed.
 
-    A failure to write it is reported, not raised: the run's work is done by
-    the time this is called, and a diagnostic must not fail it or skip the
-    caller's ``ray.shutdown()``.
+    Args:
+        log: Logger for success and failure messages. If omitted, write
+            failures use Python warnings and success is silent.
     """
     path = os.environ.get(TIMELINE_ENV)
     if not path:

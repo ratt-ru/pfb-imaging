@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from pfb_imaging.utils.weighting import weight_data
+from pfb_imaging.utils.stokes import as_contiguous_readonly_view, weight_data
 
 pmp = pytest.mark.parametrize
 
@@ -52,18 +52,25 @@ def _corrupt(jones, kind, ncorr):
     return vis if ncorr == 4 else vis[..., [0, 3]]
 
 
-# full Jones needs four correlations, and so do U and V; minvar is not implemented for full Jones
-_CASES = [
-    (kind, ncorr, product, gtime, gchan)
-    for kind in ("scalar", "diag", "full")
-    for ncorr in (2, 4)
-    for product in ("I", "IQ", "IQUV")
-    for gtime, gchan in ((NTIME, NCHAN), (1, NCHAN), (NTIME, 1), (1, 1))
-    if not (kind == "full" and ncorr == 2) and not (product == "IQUV" and ncorr == 2)
-]
-
-
-@pmp("kind,ncorr,product,gtime,gchan", _CASES)
+# Cover all four time/channel layouts in both compiled branches. Scalar and
+# diagonal gains share the five-dimensional branch but index different hands.
+@pmp(
+    "kind,ncorr,product,gtime,gchan",
+    [
+        ("scalar", 2, "I", NTIME, NCHAN),
+        ("scalar", 2, "IQ", 1, NCHAN),
+        ("scalar", 4, "IQUV", NTIME, 1),
+        ("scalar", 4, "IQ", 1, 1),
+        ("diag", 2, "IQ", NTIME, NCHAN),
+        ("diag", 2, "I", 1, 1),
+        ("diag", 4, "IQUV", 1, NCHAN),
+        ("diag", 4, "I", NTIME, 1),
+        ("full", 4, "IQUV", NTIME, NCHAN),
+        ("full", 4, "IQ", 1, NCHAN),
+        ("full", 4, "I", NTIME, 1),
+        ("full", 4, "IQUV", 1, 1),
+    ],
+)
 def test_recovers_the_sky_through_gains(kind, ncorr, product, gtime, gchan):
     rng = np.random.default_rng(42)
     jones = _jones(rng, kind, gtime, gchan)
@@ -144,3 +151,19 @@ def test_refuses_a_jones_it_would_misread(shape):
     flag = np.zeros(data.shape, bool)
     with pytest.raises(ValueError):
         weight_data(data, weight, flag, np.ones(shape, np.complex128), ANT1, ANT2, "linear", "I", str(ncorr), "l2")
+
+
+def test_as_contiguous_readonly_view_flags():
+    # contiguous input: no copy, readonly view
+    a = np.ones((4, 3, 2), dtype=np.float32)
+    v = as_contiguous_readonly_view(a)
+    assert v.flags["C_CONTIGUOUS"] and not v.flags["WRITEABLE"]
+    assert np.shares_memory(a, v)
+    assert a.flags["WRITEABLE"]  # original untouched
+
+    # non-contiguous input (like the jones swapaxes view): copied contiguous
+    b = np.ones((4, 3, 2), dtype=np.complex64).swapaxes(0, 1)
+    assert not b.flags["C_CONTIGUOUS"]
+    w = as_contiguous_readonly_view(b)
+    assert w.flags["C_CONTIGUOUS"] and not w.flags["WRITEABLE"]
+    assert not np.shares_memory(b, w)

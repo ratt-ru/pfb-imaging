@@ -1,3 +1,5 @@
+"""Select MeerKAT receiver bands and place primary beams on output image grids."""
+
 from collections.abc import Iterable
 
 import numpy as np
@@ -44,6 +46,15 @@ def detect_beam_band(node: xr.DataTree) -> str:
     its D23). This reads what they need from the MSv4 node: the window's frequency
     extent, the receiver labels in its spectral-window and frequency-group names,
     and the widths of its two edge channels.
+
+    Args:
+        node: MSv4 partition before frequency selection.
+
+    Returns:
+        Receiver band name for the beam model.
+
+    Raises:
+        ValueError: Telescope, frequencies or receiver metadata prevent identification.
     """
     telescope = node["antenna_xds"].attrs.get("overall_telescope_name")
     if str(telescope).strip().lower() not in MEERKAT_TELESCOPE_NAMES:
@@ -67,6 +78,12 @@ def beam_frequency_ranges(nodes: Iterable[tuple[str, np.ndarray]]) -> dict[str, 
 
     Automatic detection already checked that each full spectral window is finite.
     The beam wizard checks a continuous interval, so its two extrema suffice.
+
+    Args:
+        nodes: Receiver names paired with nonempty arrays of selected frequencies in Hz.
+
+    Returns:
+        Lowest and highest selected frequency in Hz for each receiver.
     """
     ranges = {}
     for band, freq in nodes:
@@ -76,7 +93,15 @@ def beam_frequency_ranges(nodes: Iterable[tuple[str, np.ndarray]]) -> dict[str, 
 
 
 def beam_wizard_options(band: str, group: str | None = None) -> dict[str, str]:
-    """Build a detached wizard recipe for the requested band and baseline group."""
+    """Build a detached wizard recipe for the requested band and baseline group.
+
+    Args:
+        band: Receiver band name.
+        group: Dish-pair class, or None or ``"all"`` for the default beam.
+
+    Returns:
+        BeamWizard keyword arguments, including the band-edge extrapolation policy.
+    """
     options = {"band": band, "freq_extrapolation": BEAM_FREQ_EXTRAPOLATION}
     if group not in (None, "all"):
         options["group"] = group

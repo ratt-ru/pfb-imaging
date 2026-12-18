@@ -20,7 +20,7 @@ import pytest
 import xarray as xr
 
 from pfb_imaging.core.imager import imager as imager_core
-from pfb_imaging.utils.misc import GRIDDER_EPSILON_FLOOR, check_gridder_epsilon
+from pfb_imaging.utils.grid import GRIDDER_EPSILON_FLOOR, check_gridder_epsilon
 
 # ducc takes these as f8 whatever the vis precision; MASK is a uint8 flag array
 # COUNTS_INDEX is the scratch counts' flat cell index and COUNTS_VALUE the sample
@@ -132,7 +132,7 @@ def test_single_precision_matches_double(precision_trees):
 #
 # ducc0's wgridder picks its gridding kernel from (epsilon, dtype, kernel
 # dimension), where the dimension is 3 with w-gridding on and 2 with it off.
-# `utils.misc.GRIDDER_EPSILON_FLOOR` holds the exact boundary for each of the
+# `utils.grid.GRIDDER_EPSILON_FLOOR` holds the exact boundary for each of the
 # four combinations; the first test below is what makes them trustworthy, by
 # asserting each value is accepted and the next representable double beneath it
 # is not. A ducc upgrade that moves the table fails there, with the real number

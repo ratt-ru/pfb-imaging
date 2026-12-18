@@ -15,10 +15,10 @@ import zarr
 from numba import njit
 from rarg_python_patterns.multiton import Multiton
 
-from pfb_imaging.utils.hci_xradio import HciArray
+from pfb_imaging.hci.stokes2im import IMAGE_SECTIONS, image_item, read_item
+from pfb_imaging.hci.xradio import HciArray
 from pfb_imaging.utils.memprof import ActorCapture, SectionClock, cpu_seconds, task_memory
 from pfb_imaging.utils.msv4 import get_engine, ignore_xarray_ms_warnings
-from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS, image_item, read_item
 from pfb_imaging.utils.uvw import UVWPlan
 
 # module scope so the Ray workers, which import this module to build the actors, filter too
@@ -120,7 +120,7 @@ class CubeWriterImpl:
         gc.freeze()
 
     def open_blocks(self) -> int:
-        """Number of slabs currently held in memory."""
+        """Return the number of slabs currently held in memory."""
         return len(self._slabs)
 
     def stats(self) -> dict:
@@ -374,7 +374,7 @@ class HciWorkerImpl:
             next_item: The item the driver will send next, or None.
 
         Returns:
-            (result, mem): the image result dict plus ``time_index``/``band_index``, and the
+            A pair ``(result, mem)`` containing the image with its time and band indices and the
             post-gc ``task_memory()`` telemetry with the call's times: ``wall_s``/``cpu_s`` (the
             whole call; CPU counts the prefetch thread), ``read_s`` (this item's read, wherever
             it ran), ``wait_s`` (time this call blocked on it: the unhidden part of the read) and

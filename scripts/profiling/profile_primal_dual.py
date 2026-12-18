@@ -6,14 +6,14 @@ Compares the two loops that solve deconv's backward step:
   - ``PrimalDual`` + ``L21``: the composable solver `pfb deconv` runs.
 
 The smooth term is ``0.5 ||D x - dirty||^2`` with a positive diagonal ``D``; the
-regulariser is the weighted l21 norm over a SARA dictionary (``PsiNocopyt``,
+regulariser is the weighted l21 norm over a SARA dictionary (``WaveletDictionary``,
 in-process). Wavelet and gradient time are reported separately, so "solver"
 time is the dual update, extrapolation, primal step and convergence test.
 
 The two solvers take different primal steps unless the dictionary has a single
 basis (the legacy one squares ``nu``, D57), so their iterates are only expected
-to agree with ``--bases self``. ``PrimalDual`` also logs its own per-section
-clock, which splits its time further.
+to agree with ``--bases self``. Both solvers run with logging disabled to keep
+logger setup out of the timed region.
 
 Usage:
     uv run python scripts/profiling/profile_primal_dual.py [--shape 4,2048,2048] [--maxit 50] [--nthreads N]
@@ -27,7 +27,7 @@ from _common import ClockedOp, compare, parse_shape, rdiff, section, setup_threa
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--shape", default="4,2048,2048", help="Image cube (nband, nx, ny), comma separated")
+    parser.add_argument("--shape", default="4,2048,2048", help="Image cube (nband, ny, nx), comma separated")
     parser.add_argument("--bases", default="self,db1,db2,db3", help="Wavelet bases, comma separated")
     parser.add_argument("--nlevel", type=int, default=3, help="Wavelet decomposition levels")
     parser.add_argument("--maxit", type=int, default=50, help="Iterations of the timed run")
@@ -39,16 +39,16 @@ def main():
     # deferred: after setup_threads, which sets the BLAS/numba thread environment
     import numpy as np
 
-    from pfb_imaging.operators.psi import PsiNocopyt
+    from pfb_imaging.operators.psi import WaveletDictionary
     from pfb_imaging.opt.primal_dual import PrimalDual, primal_dual_numba
     from pfb_imaging.prox.l21 import L21
     from pfb_imaging.prox.positivity import positivity
 
-    nband, nx, ny = parse_shape(args.shape)
+    shape_x = parse_shape(args.shape)
+    nband, ny, nx = shape_x
     bases = tuple(args.bases.split(","))
     nbasis = len(bases)
-    psi = PsiNocopyt(nband, nx, ny, list(bases), args.nlevel, nthreads)
-    shape_x = (nband, nx, ny)
+    psi = WaveletDictionary(nband, nx, ny, bases, args.nlevel, nthreads)
     shape_v = (nband, nbasis, psi.nymax, psi.nxmax)
     gb = (int(np.prod(shape_x)) * 4 + int(np.prod(shape_v)) * 2) * 8 / 1e9
     print(f"Image {shape_x}, dual {shape_v}, bases {bases}, {nthreads} numba threads, ~{gb:.1f} GB")
@@ -95,13 +95,14 @@ def main():
     def run_composed(niter):
         reg = L21(clocked_psi, bases=bases, nu=nu)
         reg.l1weight = l1weight
-        pd = PrimalDual(tol=0.0, maxit=niter, verbosity=1 if niter > 3 else 0, primal_prox=positivity)
+        pd = PrimalDual(tol=0.0, maxit=niter, verbosity=0, primal_prox=positivity)
         pd.setup(reg, hessnorm)
         pd.set_grad(grad)
         return pd.solve(np.zeros(shape_x), lam), pd._v
 
-    legacy = timed(run_legacy, "primal_dual_numba (legacy oracle)", args.maxit, args.warmup, ops)
-    composed = timed(run_composed, "PrimalDual + L21 (pfb deconv)", args.maxit, args.warmup, ops)
+    with psi:
+        legacy = timed(run_legacy, "primal_dual_numba (legacy oracle)", args.maxit, args.warmup, ops)
+        composed = timed(run_composed, "PrimalDual + L21 (pfb deconv)", args.maxit, args.warmup, ops)
 
     section("Agreement")
     d_x = rdiff(legacy[0][0], composed[0][0])

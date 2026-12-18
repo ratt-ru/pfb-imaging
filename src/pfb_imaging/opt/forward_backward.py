@@ -10,7 +10,7 @@ import numpy as np
 
 from pfb_imaging.deconv import Regulariser
 from pfb_imaging.operators import PsiOperator, require_protocol
-from pfb_imaging.opt.primal_dual import _nb_any_nonzero, _nb_norm_diff
+from pfb_imaging.opt._convergence import any_nonzero, relative_change
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.memprof import SectionClock
 
@@ -20,15 +20,25 @@ log = pfb_logging.get_logger("FB")
 class ForwardBackward:
     """Forward-backward solver for ``min_x f(x) + lam * R(x)``.
 
-    At each iteration computes ``x = tight_frame_prox(y - step * grad(y), lam)``
-    with optional FISTA momentum on ``y``.
+    Each iteration takes a gradient step from ``y``, then applies the
+    tight-frame proximal operator with strength ``step * lam``.
+
+    Warning:
+        FISTA acceleration is on by default. For the PFB gradient with
+        Lipschitz constant ``L = ‖H‖ / gamma``, the standard FISTA step bound
+        is ``1 / L``. This solver uses ``2 * gamma / hessnorm`` without
+        backtracking or restart. An exact user-supplied Hessian norm
+        gives ``2 / L``. PFB multiplies its power estimate by 1.05, giving
+        approximately ``1.905 / L`` if the estimate is accurate. Both exceed
+        the bound and can lead to divergence. Changing ``gamma`` alone also
+        rescales the gradient and leaves the ratio unchanged.
 
     Args:
         tol: Convergence tolerance on relative primal change.
         maxit: Maximum iterations, at least 1.
         report_freq: Log every this many iterations at verbosity > 1.
         verbosity: 0 silent, 1 convergence message, 2 per-iter logging.
-        gamma: Step-size safety factor; ``step = 2 * gamma / hessnorm``.
+        gamma: Positive factor in the gradient step ``2 * gamma / hessnorm``.
         acceleration: Enable FISTA momentum (ISTA when False).
         on_converge: Optional ``cb(x, k, eps) -> bool`` fired when
             ``eps < tol``; return False to continue iterating.
@@ -65,7 +75,16 @@ class ForwardBackward:
         self._reg = None
 
     def setup(self, prox, hessnorm: float) -> None:
-        """Bind the regulariser, compute the step size, size buffers."""
+        """Bind the regulariser and size the coefficient buffers.
+
+        Args:
+            prox: Regulariser supplying the dictionary, its squared frame bound
+                and the coefficient proximal operator.
+            hessnorm: Positive spectral norm estimate for the cube Hessian.
+
+        Raises:
+            TypeError: If the regulariser or its dictionary fails the protocol check.
+        """
         require_protocol(prox, Regulariser, "prox")
         require_protocol(prox.psi, PsiOperator, "prox.psi")
         self._reg = prox
@@ -74,10 +93,15 @@ class ForwardBackward:
         psi = prox.psi
         self._alpha = np.zeros((psi.nband, psi.nbasis, psi.nymax, psi.nxmax))
         self._alpha_buf = np.zeros_like(self._alpha)
-        self._xout = None  # sized from the first iterate: psi.nx/ny order is per-operator
+        self._xout = None  # sized from the first iterate
 
     def set_grad(self, grad) -> None:
-        """Set the gradient of the smooth data-fidelity term."""
+        """Set the gradient for this major cycle.
+
+        Args:
+            grad: Callable mapping an image cube to its smooth-term gradient.
+                The result may be a buffer reused on the next call.
+        """
         self._grad = grad
 
     def reset(self) -> None:
@@ -106,7 +130,20 @@ class ForwardBackward:
         return x
 
     def solve(self, x, lam: float):
-        """Run the forward-backward loop; returns the final iterate."""
+        """Run ISTA or FISTA from a copy of the initial model.
+
+        Args:
+            x: Initial image cube in band, Y, X order. Remains unchanged.
+            lam: Regularisation strength.
+
+        Returns:
+            The final image cube. The loop stops at the iteration limit or when relative
+            primal change falls below the tolerance and the optional convergence
+            callback accepts the result. A zero iterate has relative change one.
+
+        Raises:
+            RuntimeError: If setup or the gradient is missing.
+        """
         if self._reg is None:
             raise RuntimeError("regulariser not bound; call setup() before solve()")
         if self._grad is None:
@@ -129,7 +166,7 @@ class ForwardBackward:
             clock.tick("gradient_step")
             x = self._apply_prox(x, lam, clock)
 
-            eps = _nb_norm_diff(x, xp) if _nb_any_nonzero(x) else 1.0
+            eps = relative_change(x, xp) if any_nonzero(x) else 1.0
             clock.tick("convergence")
             if eps < self.tol:
                 stop = self.on_converge is None or self.on_converge(x, k, eps)

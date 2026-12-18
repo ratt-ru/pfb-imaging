@@ -27,7 +27,7 @@ from scipy.interpolate import RegularGridInterpolator
 
 from pfb_imaging import set_envs
 from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BEAM_PA_TOLERANCE_DEG
-from pfb_imaging.utils.misc import to_mjd_time
+from pfb_imaging.utils.coordinates import to_mjd_time
 
 STRIDES = (16, 8, 4, 2)  # candidate cells dx, dx/2, dx/4, dx/8 on a dx/16 reference
 

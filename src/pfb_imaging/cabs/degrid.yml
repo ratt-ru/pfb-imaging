@@ -213,9 +213,8 @@ cabs:
           rich_help_panel: Performance
       nthreads:
         info:
-          Number of threads used to scale vertically (for FFTs and gridding).
-          Each dask thread can in principle spawn this many threads.
-          Will attempt to use half the available threads by default.
+          Gridding threads per Ray Serve replica.
+          Defaults to half the logical CPU count.
         dtype: Optional[int]
         metadata:
           rich_help_panel: Performance
@@ -241,10 +240,9 @@ cabs:
       numba-cache-dir:
         dtype: Directory
         info:
-          Implicit output ensuring the numba cache location is mounted.
-          The cache defaults to a per-user directory under the system temp directory.
-          Override it by setting the NUMBA_CACHE_DIR environment variable.
-        implicit: '/tmp/numba'
+          Stimela mount hint for the Numba cache.
+          The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.
+        implicit: '/tmp/numba-cache'
         must_exist: false
         mkdir: false
         path_policies:
@@ -252,9 +250,8 @@ cabs:
       beam-cache-dir:
         dtype: Directory
         info:
-          Implicit output ensuring the beam cache location is mounted.
-          The cache defaults to a per-user directory under /tmp.
-          Override it by setting the MBEAMS_CACHE_DIR environment variable.
+          Stimela mount hint for beam data.
+          The runtime uses /tmp/mbeams-cache-UID unless MBEAMS_CACHE_DIR is set.
         implicit: '/tmp/mbeams-cache'
         must_exist: false
         path_policies:

@@ -15,12 +15,12 @@ from scipy.constants import c as lightspeed
 
 from pfb_imaging.core.hci import plan_images, plan_ms
 from pfb_imaging.core.imager import scan_ms
+from pfb_imaging.hci.stokes2im import HciConfig, image_item, read_item
+from pfb_imaging.hci.weights import padded_axis_size, weight_grid_axes, weight_grid_factors
 from pfb_imaging.utils import gains as gains_module
+from pfb_imaging.utils.coordinates import parse_sky_coords, to_mjd_time
 from pfb_imaging.utils.gains import NodeGains
-from pfb_imaging.utils.hci_common import padded_axis_size, weight_grid_axes
-from pfb_imaging.utils.misc import parse_sky_coords, to_mjd_time
 from pfb_imaging.utils.msv4 import VisibilityColumns, get_engine, select_vis_nodes
-from pfb_imaging.utils.stokes2im import HciConfig, image_item, read_item, weight_grid_factors
 from pfb_imaging.utils.stokes2vis import needed_variables, stokes_vis
 from pfb_imaging.utils.uvw import UVWPlan
 from pfb_imaging.utils.weighting import UVSelection, _compute_counts, box_sum_counts, counts_to_weights
@@ -230,7 +230,8 @@ def test_shuffled_ms_keeps_transient_in_its_chronological_plane(tmp_path, node):
 
 @pytest.mark.parametrize("invalid", ["model_dims", "reversed_hands", "cross_hand_pair"])
 def test_imaging_rejects_ambiguous_visibility_layout_before_reads(node, ms_name, invalid, monkeypatch):
-    from pfb_imaging.utils import stokes2im, stokes2vis
+    from pfb_imaging.hci import stokes2im
+    from pfb_imaging.utils import stokes2vis
 
     tree, _ = node
     tree = tree.isel(time=slice(0, 4), frequency=slice(0, 4))
@@ -546,9 +547,9 @@ def test_worker_telemetry_times_the_read_and_each_imaging_section(ms_name, node,
     import pstats
 
     from pfb_imaging.core.hci import WorkItem
-    from pfb_imaging.utils.hci_actors import HciWorkerImpl
+    from pfb_imaging.hci.actors import HciWorkerImpl
+    from pfb_imaging.hci.stokes2im import IMAGE_SECTIONS
     from pfb_imaging.utils.memprof import CPROFILE_DIR_ENV, MEMRAY_DIR_ENV
-    from pfb_imaging.utils.stokes2im import IMAGE_SECTIONS
 
     monkeypatch.delenv(MEMRAY_DIR_ENV, raising=False)
     monkeypatch.setenv(CPROFILE_DIR_ENV, str(tmp_path))

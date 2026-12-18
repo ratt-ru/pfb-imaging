@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from pfb_imaging.utils.misc import (
-    parse_sky_coords,
+from pfb_imaging.utils.coordinates import (
     radec_barycentre,
     radec_to_lm,
+    resolve_target_radec,
     to_mjd_time,
     to_unix_time,
 )
@@ -70,5 +70,9 @@ def test_barycentre_wraps_ra():
 
 def test_parse_sky_coords():
     # 12h == 180 deg
-    radec = parse_sky_coords("12:00:00,-30:00:00")
-    assert_allclose(radec, [np.pi, np.deg2rad(-30.0)], atol=1e-12)
+    target = "12:00:00,-30:00:00"
+    ra, dec, moving = resolve_target_radec(target, 0.0)
+    assert not moving
+    assert_allclose([ra, dec], [np.pi, np.deg2rad(-30.0)], atol=1e-12)
+    with pytest.raises(ValueError, match="sky coordinates"):
+        resolve_target_radec(target + ",extra", 0.0)

@@ -83,9 +83,22 @@ with that, each established by breaking it:
 
 `tests/test_band_pool.py` pins the reuse equivalence. Why each of these holds: **D44**.
 
-### Dependency groups: `dev` and `test`, with the extras as the heavy axis
+### Checking wavelet kernel bounds
 
-Two groups, as in the hip-cargo template: `dev` is tooling (ruff, pre-commit, tbump, mypy,
+To diagnose filter reads under parallel Numba, run the existing wavelet comparisons
+with bounds checking and a fresh cache. This keeps the normal development cache intact.
+
+```bash
+NUMBA_CACHE_DIR="$(mktemp -d)" NUMBA_BOUNDSCHECK=1 NUMBA_FULL_TRACEBACKS=1 uv run pytest tests/test_wavelets.py
+```
+
+Keep JIT enabled for this check. Inlining unrolled filters into `prange` previously
+let Numba move reads of longer filters outside their length checks. Even the
+two-tap Haar filter could then read a third tap while producing correct coefficients.
+
+### Dependency groups and scientific extras
+
+The `docs` group contains Sphinx and its extensions. The `dev` group is tooling (ruff, pre-commit, tbump, mypy,
 ipdb) and `test` is what the suite needs on top of an extra (pytest, pytest-timeout,
 pytest-cov, memray). `dev` is a uv default group, so every `uv sync` installs it and the
 test jobs get it too; the split keeps the test dependencies out of the Code Quality job.
@@ -102,9 +115,48 @@ Code Quality job, whose entire body is `ruff format --check .` and `ruff check .
 `update-cabs`, which only needs hip-cargo. Jobs that need the stack name their extras
 explicitly.
 
+### Building the API reference
+
+Use a separate environment for the docs. CI and Read the Docs use Python 3.12
+on x86_64. The project’s Python 3.11 also works locally. Recursive autosummary
+needs the real scientific extras (including pyrap) and the installed wheel,
+which excludes local experiments such as `convolutions_jax.py`.
+
+In a dedicated shell at the repo root, build with
+
+```bash
+export UV_PYTHON=3.12 UV_PROJECT_ENVIRONMENT="$PWD/docs-env"
+uv sync --frozen --no-default-groups --group docs --no-editable --extra full --extra casacore --reinstall-package pfb-imaging
+uv run --no-sync sphinx-build -n -W --keep-going -b html docs docs/_build/html
+```
+
+For live reload at <http://127.0.0.1:8000>, use the same shell and run
+
+```bash
+uv run --no-sync --with sphinx-autobuild sphinx-autobuild docs docs/_build/html \
+  --pre-build "uv sync --frozen --no-default-groups --group docs --no-editable --extra full --extra casacore --reinstall-package pfb-imaging" \
+  --watch src --watch README.md --ignore docs/index.md --ignore docs/readme.md \
+  --ignore docs/glossary.md --ignore docs/reference --re-ignore __pycache__
+```
+
+Repeat the sync before each standalone build after changing package sources.
+The forced reinstall picks up changes to docstrings and CLI metadata. Keep the
+same extras and group in `.readthedocs.yaml` and the Docs job of `ci.yml`.
+The strict build retrieves external type inventories over HTTPS.
+
+The Code Quality job runs Ruff's D100–D104 checks on the package. Document
+public modules, classes, methods and functions at their definitions. Generated
+CLI modules omit the module docstring for the hip-cargo round trip.
+
+`docs/conf.py` lists the public API roots and generates the navigation, homepage,
+command and glossary pages. Autosummary generates the module pages. Commit the
+generators, template and CSS. Generated Markdown, reStructuredText and HTML stay
+ignored. Test generator changes with `uv run pytest tests/test_docs_generators.py`
+in the normal test environment.
+
 ### arcae / python-casacore coexistence
 
-As of **arcae 0.5.2** (ratt-ru/arcae#211, #212) arcae and python-casacore coexist in one
+As of **arcae 0.5.2** (ratt-ru/arcae#211, ratt-ru/arcae#212) arcae and python-casacore coexist in one
 process, so there is one pytest session — no special placement for new tests, and no
 casacore-related import restrictions (the historical casacore-free discipline was retired —
 wiki design-decisions D14).
@@ -114,7 +166,7 @@ wiki design-decisions D14).
 `pyproject.toml`'s `addopts` carries `-m "not slow"`, so the bare command is the loop:
 
 ```bash
-uv run pytest tests/          # 1482 tests, ~115 s -- run THIS
+uv run pytest tests/          # 1179 tests, historical warm run ~115 s -- run THIS
 ```
 
 (Without `[casacore]`, tests requiring its write API or measures skip. Counts here are *collected*
@@ -157,7 +209,7 @@ since setup-uv prunes pre-built wheels before saving. The numba cache is not war
 because that means running the suite, so a PR's first run JIT-compiles cold and its later
 pushes restore their own cache.
 
-The slow set is 85 of the 1567 collected tests and ~80% of the suite's wall time, so running it
+The slow set is 85 of the 1264 collected tests and historically ~80% of the suite's wall time, so running it
 on every leg of every push was the bulk of the repo's CI bill. `ci.yml` still runs
 `pytest -m slow --collect-only` as a guard, so a broken marker or `-m` override cannot silently
 empty `acceptance.yml` (pytest exits 5 when a selection collects nothing) — that guard matters
@@ -217,7 +269,7 @@ The CI pipeline uses a custom `[skip checks]` tag (not GitHub's `[skip ci]`).
 
 ## 5. GitHub Actions Workflows
 
-* **`ci.yml`**: Code quality (ruff) and the fast test set on pull requests, across Python
+* **`ci.yml`**: Code quality (ruff), the Python 3.12 Docs build and the fast test set on pull requests, across Python
   3.11 and 3.14 on x86_64 and 3.14 on aarch64, plus a lightweight-install job on 3.10, as a single `pytest tests/` invocation (arcae and python-casacore coexist as of
   arcae 0.5.2; see §1).
 * **`warm-caches.yml`**: on push to `main`, refreshes the aarch64 source-build and CASA measures

@@ -1,20 +1,11 @@
-"""Per-band Ray worker co-locating all of a band's deconvolution state.
+"""Keep each band's deconvolution state together across major cycles.
 
-Bands couple only through the prox, so everything else a deconv run needs —
-the PSF-convolution Hessian (with its in-actor CG), the wavelet dictionary,
-and the gridding inputs for the exact residual — is per-band state. One
-``_BandWorkerImpl`` actor per band owns all three roles, so a run needs
-exactly ``nband`` worker processes (instead of one process per role per
-band): one numba JIT warm-up, one FFT-plan set and one thread pool per band,
-and the partition data for the residual stays pinned in its actor for the
-life of the run instead of being re-fetched every major cycle.
-
-``BandWorkerPool`` spawns the actors and exposes cube-level role methods.
-The ``HessTreeRay`` and ``PsiNocopytRay`` facades (and the driver's residual
-step) share one pool; roles are initialised on demand, so e.g. an ista
-solver never pays for the wavelet machinery. For ``nband == 1`` the pool
-runs a single in-process worker (no Ray overhead), matching the facades'
-historical local fallback.
+A :class:`BandWorkerPool` shares the same per-band actors between PSF
+convolution, wavelet transforms and exact residual calculations.
+Each actor retains its partition data, FFT plans and compiled kernels
+between iterations, so each band pays the setup cost once. Only the
+requested roles are initialized. A single band runs in the caller's
+process without Ray.
 """
 
 import functools
@@ -22,6 +13,7 @@ import time
 
 import numpy as np
 
+from pfb_imaging import scoped_numba_threads, set_numba_threads
 from pfb_imaging.utils import inplace
 from pfb_imaging.utils.memprof import ActorCapture, CallClock, format_memory, task_memory
 
@@ -77,24 +69,14 @@ class _BandWorkerImpl:
     facades construct a ``BandWorkerPool``.
     """
 
-    def __init__(self, nthreads, capture=False):
-        # Load TBB in this process — ctypes.CDLL in the driver process does
-        # not carry over to forked/spawned Ray workers. Off x86_64 there is no
-        # TBB to load (no wheel, no sdist) and _load_tbb() is a no-op returning
-        # None; numba uses its OpenMP layer there instead.
-        # deferred: worker-side setup; keeps driver-side import of this module light
-        import numba
+    def __init__(self, nthreads, capture=False, *, in_process=False):
+        if not in_process:
+            # deferred: only a Ray actor owns the process-wide DUCC pool
+            from ducc0.misc import resize_thread_pool
 
-        from pfb_imaging import _load_tbb
+            set_numba_threads(nthreads)
+            resize_thread_pool(nthreads)
 
-        _load_tbb()
-        numba.set_num_threads(min(nthreads, numba.config.NUMBA_NUM_THREADS))
-
-        # deferred: worker-side setup; keeps driver-side import light
-        # resize ducc thread pool for worker
-        from ducc0.misc import resize_thread_pool
-
-        resize_thread_pool(nthreads)
         self._nthreads = nthreads
         self._clock = CallClock()
         # PFB_CPROFILE_DIR / PFB_MEMRAY_DIR captures for the actor's life;
@@ -247,19 +229,19 @@ class _BandWorkerImpl:
     @_timed
     def init_psi(self, nx, ny, bases, nlevel):
         # deferred: import cycle with operators.psi
-        from pfb_imaging.operators.psi import psi_band_maker_nocopyt
+        from pfb_imaging.operators.psi import make_band_dictionary
 
         # rasters are (Y, X)-ordered end to end (wiki D19): axis 0 = ny
         # every synthesis here consumes its coefficients (hdot_inplace), so
         # the jitclass needs no coefficient-sized working copy
-        self._psib = psi_band_maker_nocopyt(ny, nx, bases, nlevel, synthesis_scratch=False)
+        self._psib = make_band_dictionary(nx, ny, bases, nlevel, synthesis_scratch=False)
         # pre-allocate output buffers (reused every call; the jitclass zeros
         # them internally) and trigger JIT compilation
-        self._alphao = np.empty((self._psib.nbasis, self._psib.nxmax, self._psib.nymax))
+        self._alphao = np.empty((self._psib.nbasis, self._psib.nymax, self._psib.nxmax))
         self._xo = self._image_out(1, ny, nx)[0]
         self._psib.dot(np.zeros((ny, nx)), self._alphao)
         self._psib.hdot_inplace(self._alphao, self._xo)
-        return int(self._psib.nxmax), int(self._psib.nymax)
+        return int(self._psib.nymax), int(self._psib.nxmax)
 
     @_timed
     def psi_dot(self, x):
@@ -273,7 +255,7 @@ class _BandWorkerImpl:
         self._psib.hdot_inplace(self._alphao, self._xo)
         return self._xo
 
-    # --- worker-held l21 dual (PsiNocopytRay.dual_begin/dual_finish) ---
+    # --- worker-held l21 dual (WaveletDictionaryRay.dual_begin/dual_finish) ---
 
     def init_dual(self, dtype=np.float64):
         """Allocate this band's dual at zero; it persists across solves (warm start).
@@ -513,11 +495,18 @@ class _BandWorkerImpl:
 
 
 class BandWorkerPool:
-    """nband band workers plus cube-level dispatch for their role methods.
+    """Dispatch image cubes to one local implementation or one Ray actor per band.
+
+    Call :meth:`load_bands` before requesting residuals or diagnostics.
+    Initialize the Hessian and wavelet transforms separately as needed.
+    Each initialization replaces that role's state for every user of the pool.
 
     Args:
-        nband: Number of imaging bands (one worker each).
-        nthreads: Total thread budget, divided across the workers.
+        nband: Number of imaging bands.
+        nthreads: Number of compute threads per band. A single band applies
+            this Numba limit only during worker calls and restores the caller's
+            thread count afterwards. It passes the requested count to DUCC
+            operations without resizing the caller's process-wide pool.
     """
 
     def __init__(self, nband, nthreads=1):
@@ -525,7 +514,7 @@ class BandWorkerPool:
         self.nthreads_per_band = max(1, nthreads)
         if nband == 1:
             # single band: in-process worker, no Ray overhead
-            self._local = _BandWorkerImpl(nthreads)
+            self._local = _BandWorkerImpl(self.nthreads_per_band, in_process=True)
             self.actors = None
         else:
             # deferred: optional heavy runtime (ray); the single-band local path never needs it
@@ -553,7 +542,8 @@ class BandWorkerPool:
         t0 = time.perf_counter()
         try:
             if self.actors is None:
-                return [getattr(self._local, method)(*per_band_args[0])]
+                with scoped_numba_threads(self.nthreads_per_band):
+                    return [getattr(self._local, method)(*per_band_args[0])]
             # deferred: optional heavy runtime (ray)
             import ray
 
@@ -564,7 +554,16 @@ class BandWorkerPool:
     # --- band loading ---
 
     def load_bands(self, store_url, node_names):
-        """Each worker reads its own band node from the ``.dt`` store."""
+        """Load each band's partition arrays directly from the imaging store.
+
+        Args:
+            store_url: Zarr DataTree location accessible to all actors.
+            node_names: One band node name per band, in cube order.
+
+        Raises:
+            ValueError: If the node count differs from the band count or a
+                band lacks the dirty image or its beam-weighted counterpart.
+        """
         if len(node_names) != self.nband:
             raise ValueError(f"got {len(node_names)} band nodes for {self.nband} workers")
         self._map("load_band", [(store_url, node_names[b]) for b in range(self.nband)])
@@ -572,7 +571,24 @@ class BandWorkerPool:
     # --- Hessian role ---
 
     def init_hess(self, partitions_per_band, nx, ny, nx_psf, ny_psf, etas, wsums, eta_mode=None, eta_cap=1e2):
-        """Build per-band HessianTrees; ``partitions_per_band=None`` uses load_bands data."""
+        """Build one PSF-convolution Hessian per band.
+
+        Args:
+            partitions_per_band: Partition lists for each band, or ``None``
+                to use the data from :meth:`load_bands`.
+            nx: Image width in pixels.
+            ny: Image height in pixels.
+            nx_psf: PSF width in pixels.
+            ny_psf: PSF height in pixels.
+            etas: Tikhonov coefficients in band order.
+            wsums: Normalisation overrides in band order. A ``None`` entry
+                uses that band's weight sum.
+            eta_mode: Optional spatial regularisation profile.
+            eta_cap: Upper bound on the spatial multiplier.
+
+        Raises:
+            RuntimeError: If no partition data are supplied or loaded.
+        """
         self._map(
             "init_hess",
             [
@@ -592,6 +608,18 @@ class BandWorkerPool:
         )
 
     def hess_dot(self, x, out=None):
+        """Apply each band's Hessian independently.
+
+        Args:
+            x: Input image cube in band, Y, X order.
+            out: Optional destination cube with the same shape.
+
+        Returns:
+            The transformed cube in ``out`` if supplied.
+
+        Raises:
+            ValueError: If the number of input or output bands differs from the pool size.
+        """
         # empty, not zeros: every band is overwritten below, and zeroing costs a
         # full pass over the cube -- 1.07 s at 8 bands x 8000^2, paid once per
         # CG iteration on the band-coupled forward path. That makes "every band
@@ -613,10 +641,14 @@ class BandWorkerPool:
         return out
 
     def get_eta(self, ny, nx):
-        """Per-band Tikhonov coefficient as an ``(nband, ny, nx)`` cube.
+        """Collect the Tikhonov profiles and broadcast uniform coefficients.
 
-        Scalar etas are broadcast so the caller (the FITS dump) does not have to
-        branch on whether a profile is in use.
+        Args:
+            ny: Image height in pixels.
+            nx: Image width in pixels.
+
+        Returns:
+            A new coefficient cube of shape ``(nband, ny, nx)``.
         """
         out = np.zeros((self.nband, ny, nx))
         for b, e in enumerate(self._map("get_eta", [()] * self.nband)):
@@ -625,7 +657,19 @@ class BandWorkerPool:
         return out
 
     def hess_cg(self, rhs, x0, tol, maxit, minit, verbosity):
-        """Band-parallel CG; returns the solution cube and one ``info`` dict per band."""
+        """Run independent conjugate gradient solves in parallel across bands.
+
+        Args:
+            rhs: Right-hand side in band, Y, X order.
+            x0: Initial iterate copied per band, or ``None`` for a zero start.
+            tol: Convergence tolerance.
+            maxit: Maximum iteration count.
+            minit: Minimum iteration count.
+            verbosity: Solver logging verbosity.
+
+        Returns:
+            The solution cube and a list of convergence records in band order.
+        """
         out = np.zeros_like(rhs)
         args = [(rhs[b], None if x0 is None else x0[b], tol, maxit, minit, verbosity) for b in range(self.nband)]
         infos = []
@@ -637,26 +681,56 @@ class BandWorkerPool:
     # --- Psi role ---
 
     def init_psi(self, nx, ny, bases, nlevel):
+        """Build a wavelet dictionary and allocate transform buffers per band.
+
+        Args:
+            nx: Image width in pixels.
+            ny: Image height in pixels.
+            bases: Ordered dictionary basis names.
+            nlevel: Number of wavelet levels.
+
+        Returns:
+            The two packed coefficient dimensions in buffer order,
+            ``(nymax, nxmax)`` on the cube operator.
+        """
         shapes = self._map("init_psi", [(nx, ny, bases, nlevel)] * self.nband)
-        return shapes[0]  # (nxmax, nymax), identical across bands
+        return shapes[0]  # Identical across bands.
 
     def psi_dot(self, x, alphao):
+        """Analyse all bands into the supplied coefficient buffer.
+
+        Args:
+            x: Image cube in band, Y, X order.
+            alphao: Destination with band and basis axes followed by
+                the two dimensions returned by :meth:`init_psi`.
+        """
         for b, res in enumerate(self._map("psi_dot", [(x[b],) for b in range(self.nband)])):
             alphao[b] = res
 
     def psi_hdot(self, alpha, xo):
+        """Synthesize each image from its packed coefficients.
+
+        Args:
+            alpha: Coefficient buffer in the layout used by :meth:`psi_dot`.
+            xo: Output image cube in band, Y, X order.
+        """
         for b, res in enumerate(self._map("psi_hdot", [(alpha[b],) for b in range(self.nband)])):
             xo[b] = res
 
     def init_dual(self, dtype=np.float64):
-        """Allocate every band's worker-held dual at zero, in ``dtype``."""
+        """Allocate or reset the dual coefficients after :meth:`init_psi`.
+
+        Args:
+            dtype: Storage dtype for the per-band duals. Updates use float64.
+        """
         self._map("init_dual", [(dtype,)] * self.nband)
 
     def dual_sum(self, out):
-        """``out = sum_b v_b`` over the held duals, fetching one band at a time.
+        """Sum the current duals, fetching one band at a time.
 
-        One band's dual is in flight at a time, so the object store holds one
-        coefficient buffer rather than ``nband`` of them.
+        Args:
+            out: Destination for one band's worth of coefficient data.
+                Previous values are overwritten.
         """
         if self.actors is None:
             out[...] = self._local.dual_value()
@@ -669,11 +743,19 @@ class BandWorkerPool:
             np.add(out, ray.get(a.dual_value.remote()), out=out)
 
     def dual_begin(self, x, sigma):
-        """Start every band's dual update without waiting for it.
+        """Start the dual update for each band.
 
-        Returns a handle for ``dual_finish``, so the driver can do its own work
-        (the band-summed analysis) while the workers run. On the in-process path
-        the call completes here and the handle is this band's ``Psi^T x``.
+        Pair this with :meth:`dual_finish` before reusing the wavelet
+        buffers. A multi-band call dispatches asynchronously so the
+        driver can analyse the sum of the images in parallel.
+
+        Args:
+            x: Image cube in band, Y, X order.
+            sigma: Dual step size.
+
+        Returns:
+            A handle for :meth:`dual_finish`. With one band the update runs
+            synchronously and the handle contains the analysis coefficients.
         """
         if self.actors is None:
             return self._map("dual_begin", [(x[0], sigma, True)])[0]
@@ -682,7 +764,13 @@ class BandWorkerPool:
         return t0, time.perf_counter(), refs
 
     def dual_finish(self, pending, scale, xo):
-        """Finish every band's dual update with the shared ``scale``; ``xo[b] = Psi(2 v_new - v)``."""
+        """Shrink the held duals and synthesize the extrapolated update.
+
+        Args:
+            pending: Handle from the matching :meth:`dual_begin`.
+            scale: Per-coefficient shrink factor shared by all bands.
+            xo: Output cube for the synthesis of ``2 * v_new - v`` in band, Y, X order.
+        """
         if self.actors is not None:
             # deferred: optional heavy runtime (ray)
             import ray
@@ -706,12 +794,19 @@ class BandWorkerPool:
     # --- exact residual role ---
 
     def residual(self, model, cell_rad, epsilon=1e-7, do_wgridding=True, double_accum=True, out=None):
-        """Exact per-band ``(residual, bresidual)`` for a ``(nband, corr, nx, ny)`` model cube.
+        """Compute apparent and beam-weighted residuals by exact prediction and gridding.
 
-        ``residual`` is the apparent (once-attenuated) image; ``bresidual`` the
-        beam-attenuated gradient the forward solver consumes (D23). Pass
-        ``out=(residual, bresidual)`` to fill the caller's cubes rather than
-        allocate two.
+        Args:
+            model: Intrinsic sky model in band, correlation, Y, X order.
+            cell_rad: Pixel size in radians.
+            epsilon: Requested relative gridder accuracy.
+            do_wgridding: Include the non-coplanar baseline correction.
+            double_accum: Accumulate gridded values in double precision.
+            out: Optional pair of destination cubes with the model shape.
+
+        Returns:
+            The apparent residual and the beam-weighted residual used in
+            the gradient, in the supplied buffers if given.
         """
         args = [(model[b], cell_rad, epsilon, do_wgridding, double_accum) for b in range(self.nband)]
         results = self._map("residual", args)
@@ -724,17 +819,52 @@ class BandWorkerPool:
         return res, bres
 
     def partition_debug(self, model, cell_rad, epsilon=1e-7, do_wgridding=True, double_accum=True):
-        """Per-band lists of per-partition debug products (see the worker impl)."""
+        """Regrid stored data and model residuals for each partition.
+
+        Args:
+            model: Intrinsic sky model in band, correlation, Y, X order.
+            cell_rad: Pixel size in radians.
+            epsilon: Requested relative gridder accuracy.
+            do_wgridding: Include the non-coplanar baseline correction.
+            double_accum: Accumulate gridded values in double precision.
+
+        Returns:
+            Partition records grouped by band, including dirty, residual and
+            apparent model images, weight sums and visibility misfit.
+        """
         args = [(model[b], cell_rad, epsilon, do_wgridding, double_accum) for b in range(self.nband)]
         return self._map("partition_debug", args)
 
     def partition_chi2(self, model, cell_rad, epsilon=1e-7, do_wgridding=True):
-        """Per-band lists of per-partition vis-space chi2 stats (see the worker impl)."""
+        """Measure visibility misfit without gridding residual images.
+
+        Args:
+            model: Intrinsic sky model in band, correlation, Y, X order.
+            cell_rad: Pixel size in radians.
+            epsilon: Requested relative gridder accuracy.
+            do_wgridding: Include the non-coplanar baseline correction.
+
+        Returns:
+            Partition records grouped by band with weighted squared residual
+            sums per correlation, weight sums and unflagged sample counts.
+        """
         args = [(model[b], cell_rad, epsilon, do_wgridding) for b in range(self.nband)]
         return self._map("partition_chi2", args)
 
     def partition_uvprofile(self, model, cell_rad, epsilon=1e-7, do_wgridding=True, nbins=20):
-        """Per-band lists of baseline-binned residual profiles (see the worker impl)."""
+        """Measure residual power against projected baseline length for correlation zero.
+
+        Args:
+            model: Intrinsic sky model in band, correlation, Y, X order.
+            cell_rad: Pixel size in radians.
+            epsilon: Requested relative gridder accuracy.
+            do_wgridding: Include the non-coplanar baseline correction.
+            nbins: Number of equal-width bins per partition.
+
+        Returns:
+            Partition records grouped by band with bin edges in wavelengths,
+            weighted mean residual power, weight sums and counts.
+        """
         args = [(model[b], cell_rad, epsilon, do_wgridding, nbins) for b in range(self.nband)]
         return self._map("partition_uvprofile", args)
 
@@ -795,7 +925,11 @@ class BandWorkerPool:
         return stats
 
     def log_telemetry(self, log):
-        """Log ``call_stats`` (which resets them) and every worker's ``get_mem``."""
+        """Log and reset the call statistics, then report actor memory usage.
+
+        Args:
+            log: Logger receiving informational messages.
+        """
         for method, s in self.call_stats().items():
             line = f"band workers {method}: {s['calls']} calls, round trip {s['roundtrip_s']:.1f} s"
             if "overlap_s" in s:

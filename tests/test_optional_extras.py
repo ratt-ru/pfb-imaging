@@ -18,7 +18,10 @@ None needs the optional packages installed, so all run everywhere.
 """
 
 import ast
+import os
 import platform
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -173,26 +176,21 @@ def test_load_tbb_is_a_noop_when_tbb_is_absent(monkeypatch):
     assert pfb_imaging._load_tbb() is None
 
 
-def test_numba_actually_gets_a_threading_layer():
-    """The end-to-end invariant: parallel dispatch must not raise.
-
-    This is the regression that the tbb split introduced and that the unit
-    tests above cannot catch -- numba only raises at first dispatch, in
-    whichever process hits it.
-    """
-    import numba
-    import numpy as np
-    from numba import njit, prange
-
-    @njit(parallel=True, cache=False)
-    def _sum(a):
-        total = 0.0
-        for i in prange(a.size):
-            total += a[i]
-        return total
-
-    assert _sum(np.ones(128)) == 128.0
-    assert numba.threading_layer() in ("tbb", "omp", "workqueue")
+def test_numba_actually_gets_a_threading_layer() -> None:
+    """A library user's first Numba call must work without conftest's set_envs."""
+    env = os.environ.copy()
+    for key in ("NUMBA_THREADING_LAYER", "PFB_NUMBA_THREADING_LAYER", "LD_PRELOAD", "LD_LIBRARY_PATH"):
+        env.pop(key, None)
+    env["NUMBA_NUM_THREADS"] = "1"
+    script = """
+import sys
+import pfb_imaging
+assert "numba" not in sys.modules
+import numba
+numba.set_num_threads(1)  # starts the thread pool without compiling a kernel
+assert numba.threading_layer() in ("tbb", "omp", "workqueue")
+"""
+    subprocess.run([sys.executable, "-c", script], env=env, check=True)
 
 
 @pytest.mark.xfail(

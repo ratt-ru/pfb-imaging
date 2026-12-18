@@ -10,10 +10,27 @@ import katpoint
 import numpy as np
 import pytest
 import xarray as xr
+from astropy import units as u
+from astropy.coordinates import EarthLocation, angular_separation, get_body
+from astropy.time import Time
+from astropy.utils import iers
 
 from pfb_imaging.utils import uvw as uvw_module
 from pfb_imaging.utils.msv4 import get_engine, select_vis_nodes
 from pfb_imaging.utils.uvw import UVWPlan, baseline_antennas, choose_uvw_plan
+
+
+def test_moon_direction_from_meerkat(needs_measures: None) -> None:
+    """Lunar parallax makes a latitude/longitude swap visible at the degree scale."""
+    # Deferred: astrometry imports the optional measures runtime.
+    from pfb_imaging.utils.astrometry import get_coordinates
+
+    site = EarthLocation(lon=21.443001467965008 * u.deg, lat=-30.71323598930457 * u.deg)
+    time = Time(60000.5, format="mjd", scale="utc")
+    with iers.conf.set_temp("auto_download", False):
+        moon = get_body("moon", time, site, ephemeris="builtin")
+        ra, dec = get_coordinates(time.mjd * 86400, target="moon")
+    assert angular_separation(ra * u.rad, dec * u.rad, moon.ra, moon.dec) < 1 * u.arcsec
 
 
 def test_measures_uses_absolute_station_indices(needs_measures: None) -> None:

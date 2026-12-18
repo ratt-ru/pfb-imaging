@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-17T14:19:26Z
-last_verified_commit: ea980f9
+timestamp: 2026-12-18T08:26:19Z
+last_verified_commit: da057dd
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -148,11 +148,11 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 ### D9 — One band worker co-locates Hessian + Psi + residual
 
-- **Context:** Separate `HessTreeRay`/`PsiNocopytRay` actor pools plus per-cycle
+- **Context:** Separate Hessian and wavelet actor pools plus per-cycle
   residual tasks spawned ~3×nband processes (34 observed for nband=4), each with its
   own JIT warm-up, FFT plans and mostly-idle thread pool.
 - **Decision:** `operators/band_worker.BandWorkerPool`: one `_BandWorkerImpl` actor per
-  band owning all per-band state; `HessTreeRay`/`PsiNocopytRay` are thin facades over a
+  band owning all per-band state; `HessTreeRay`/`WaveletDictionaryRay` are thin facades over a
   shared pool; roles initialise on demand.
 - **Rationale:** Within a band the three roles never run concurrently (the PD iteration
   and major-cycle phases are sequential per band), so co-location loses no parallelism
@@ -250,9 +250,9 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Decision:** Per-Stokes expression functions are pre-generated into
   `radiomesh.generated._stokes_expr` (radiomesh ≥ 0.1.2; diag-jones/minvar variants
   included) and `register_jitable`'d; the overload closure holds **only plain
-  module-level functions and ints**; the outer njit is `cache=True`; every front-end
-  call site (`stokes2im`, `stokes2vis`) feeds `weight_data`
-  C-contiguous readonly views via `utils/weighting.as_contiguous_readonly_view` so
+  module-level functions and ints**; the outer njit is `cache=True`. The Python entry point
+  `utils/stokes.weight_data` converts all six arrays to C-contiguous read-only views
+  before dispatching to the compiled kernel so
   Ray's per-task readonly/writable mix doesn't multiply compiled signatures. The sympy
   derivation and its oracle test live in radiomesh
   (`radiomesh/tests/test_stokes_expr.py`), not here.
@@ -302,7 +302,7 @@ update it (and this page's `last_verified_commit`) in the same session.
 
 - **Context:** The `hci` BeamWizard beam path historically carried a transpose+flip "hack to
   get the images to align" (`547458f`), later removed (`330bc5d`), and then bypassed
-  reprojection entirely (`a516530`) during the jagged-beam-gain investigation (breifast#208).
+  reprojection entirely (`a516530`) during the jagged-beam-gain investigation (ratt-ru/breifast#208).
   The hack compensated three real bugs in `reproject_and_interp_scat_beam` (transposed array
   feed, target `crpix` off by one, wrong target `CDELT1` sign) and was only approximately
   correct because the MeerKAT beam is nearly circular — measured errors: 4.3 % of peak
@@ -331,10 +331,10 @@ update it (and this page's `last_verified_commit`) in the same session.
   (`reproject_and_interp_beam` + its surviving hack + the feed→sky parity question) was the one
   exception on the hci path; D25 deleted it, so no transpose or flip remains there either.
   Changing any transpose/flip on this path must keep `tests/test_beam_orientation.py` green.
-- **Source:** `src/pfb_imaging/utils/beam.py`; `src/pfb_imaging/utils/stokes2im.py`
+- **Source:** `src/pfb_imaging/utils/beam.py`; `src/pfb_imaging/hci/stokes2im.py`
   (`image_item`, ported verbatim from the retired `stokes_image`, D61);
-  `src/pfb_imaging/utils/hci_common.py` (`beam_for_band`);
-  `src/pfb_imaging/utils/misc.py` (`fitcleanbeam`);
+  `src/pfb_imaging/hci/beam.py` (`beam_for_band`);
+  `src/pfb_imaging/utils/gaussian.py` (`fitcleanbeam`);
   `tests/test_beam_orientation.py`; image-and-beam-orientation.md; commits `547458f`,
   `330bc5d`, `a516530`; meerkat-beams `616906b` / PR landmanbester/meerkat-beams#8;
   ratt-ru/breifast#208.
@@ -369,17 +369,15 @@ update it (and this page's `last_verified_commit`) in the same session.
   tests (WCS positions/fluxes, brute-force DFT oracle, per-Stokes fluxes, deconv recovery — all
   written order-agnostically via WCS and dims names *before* the switch) pass unchanged across
   it, and non-square shapes are pinned in `tests/test_imager_pass2.py` and
-  `tests/test_hessian_tree.py`. The wavelet jitclasses keep their pre-switch naming: built
-  on the `(Y, X)` raster, a jitclass's `nxmax` is the **y** extent and it writes
-  `(nbasis, nxmax, nymax)`. A `PsiOperator`'s `nymax`/`nxmax` instead name the axes of the
-  `(nband, nbasis, nymax, nxmax)` buffer its `dot` fills, which is what `L21`, `PrimalDual`
-  and `ForwardBackward` allocate, so `PsiNocopytRay` and `PsiNocopyt` cross the names at
-  the facade. Square images hid the missing cross until #376 (`sara` failed on `nx != ny`
-  on both backends); `tests/test_primal_dual.py` now pins non-square shapes, including a
-  round trip that does not depend on the names.
-- **Source:** commits `1a99dfb`, `0aac1d0`, `4b571e9`; `tests/test_imager.py` (ground truth +
-  DFT oracle), `tests/test_imager_pol.py`, `tests/test_deconv.py`; spec/plan of 2026-07-17
-  (ephemeral).
+  `tests/test_hessian_tree.py`. In #376, crossed wavelet coefficient extents broke
+  `sara` on rectangular images. The band factory and cube dictionaries now all take
+  `nx` columns and `ny` rows. A band writes `(nbasis, nymax, nxmax)`, and a
+  `PsiOperator` writes `(nband, nbasis, nymax, nxmax)`. `tests/test_primal_dual.py`
+  checks the same rectangular round trip with `WaveletDictionary` and
+  `WaveletDictionaryRay`. `tests/test_wavelets.py` checks packing against PyWavelets.
+- **Source:** commits `1a99dfb`, `0aac1d0`, `4b571e9`, `79fca8d`, `tests/test_imager.py`
+  (ground truth + DFT oracle), `tests/test_imager_pol.py`, `tests/test_deconv.py`,
+  `operators/psi.py`.
 
 
 ### D21 — Mosaics rephase to a common tangent plane; --target is an in-plane offset
@@ -489,7 +487,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   for CG) — both far larger than the n-term at any fov, sub-percent for realistic decaying PSFs —
   and PSF truncation, below.
 - **PSF truncation vs preconditioner rate/stability (issue #287).**
-  `nx_psf = good_size(psf_oversize·nx)` (`utils/misc.py`), default `psf_oversize=1.4` — the
+  `nx_psf = good_size(psf_oversize·nx)` (`utils/grid.py`), default `psf_oversize=1.4` — the
   shipped PSF is **not** the `2·nx` that makes the periodic convolution aliasing-exact, so the
   default is already truncated. Truncation degrades **only the preconditioner** (the gradient is
   exact degrid/grid, D23), so it changes convergence rate and stability, never the fixed point.
@@ -543,12 +541,12 @@ update it (and this page's `last_verified_commit`) in the same session.
 ### D24 — hci transient injection: fringe sign, differential rephasing, 1/n, w-term sign
 
 - **Context:** `pfb hci --inject-transients` adds analytic point-source transients into the
-  visibilities before imaging (`utils/stokes2im.image_item`). The source is built in the
+  visibilities before imaging (`hci/stokes2im.image_item`). The source is built in the
   ORIGINAL (field-centre) frame at the MS uvw — so a per-field beam can be applied there — then
   carried to the rephased frame when `--phase-dir` is set. Four convention traps live in that
   ~15-line block; each mis-places or mis-scales injected sources and none is caught by imaging
   real data. Two of them independently drove "localisation error grows with distance from the
-  phase centre" reports (breifast#263).
+  phase centre" reports (ratt-ru/breifast#263).
 - **Decision — the four conventions:**
   1. **Fringe sign.** The data is rephased by `exp(+freqfactor·w_diff)`
      (`freqfactor = -2πi·f/c`); the injected fringe is applied as `exp(-freqfactor·phase)`, so
@@ -591,7 +589,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   `tests/test_hessian_approx.py::test_inject_transient_fringe_wterm` (snapshot; trap 4, drifts
   ≥2 px before the w-sign fix).
 - **Source:** commits bb76c03 (1/n), 68d7f19 (sign + tests), 1909bfa (differential), plus the
-  w-term sign fix and snapshot guard; `utils/stokes2im.image_item`; breifast#263, #280.
+  w-term sign fix and snapshot guard; `hci/stokes2im.image_item`; ratt-ru/breifast#263, #280.
 
 ### D25 — `hci` beams are meerkat-beams only (band named separately until #358)
 
@@ -629,11 +627,11 @@ update it (and this page's `last_verified_commit`) in the same session.
   meerkat-beams wizard, and "no beam" is unset rather than a band. Anything else, `katbeam`
   and the old `meerkat-beams` value included, raises `ValueError` before Ray starts. The
   wizard is built with `freq_extrapolation="scale"` like imager's and degrid's, so band-edge
-  channels no longer raise. Validation and construction live in `hci_common.hci_beam_band`
+  channels no longer raise. Validation and construction live in `hci.beam.hci_beam_band`
   and `hci_beam_wizard` (shared by both hci drivers while two existed, D61). A recipe passing
   `beam-model: meerkat-beams` with `primary-beam-band: L` must become `beam-model: L`.
 - **Source:** `src/pfb_imaging/core/hci.py`; `src/pfb_imaging/cli/hci.py`;
-  `src/pfb_imaging/utils/hci_common.py` (`hci_beam_band`, `hci_beam_wizard`, `beam_for_band`,
+  `src/pfb_imaging/hci/beam.py` (`hci_beam_band`, `hci_beam_wizard`, `beam_for_band`,
   `beam_gain_for_source`); `tests/test_hci_common.py::test_hci_beam_band_*`,
   `tests/test_hci.py::test_hci_refusals_before_ray`;
   image-and-beam-orientation.md §5, §7.
@@ -654,7 +652,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   Ambiguous, contradictory or non-MeerKAT metadata raises before imaging or MS
   column creation. A mixed-band job builds one recipe per detected band and baseline group.
   The actual frequencies checked are those used on the selected channels (D28, D59).
-  `MEERKAT_BEAM_BANDS` in `utils/hci_common.py` is meerkat-beams' `cache.SUPPORTED_BANDS`.
+  `MEERKAT_BEAM_BANDS` in `hci/beam.py` is meerkat-beams' `cache.SUPPORTED_BANDS`.
   Sources: `utils/beam.detect_beam_band`, `tests/test_beam.py`.
 
 ### D26 — `--eta-mode` shapes eta over the image, in the preconditioner only
@@ -757,7 +755,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   vs `T = double`) tells you which side ducc believed.
 - **Source:** `src/pfb_imaging/operators/gridder.py` (`grid_partition`);
   `src/pfb_imaging/core/imager.py` (`_grid_image` accumulators, MFS PSF reduction);
-  `src/pfb_imaging/utils/stokes2im.py` (`image_item`'s `real_type`, the pattern this
+  `src/pfb_imaging/hci/stokes2im.py` (`image_item`'s `real_type`, the pattern this
   restores); `tests/test_imager_precision.py`.
 
 ### D28 — `freq_out` is the effective (weighted) frequency, reduced at three levels
@@ -869,7 +867,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   is `(corr, y, x)` (D19/D20). Dropped bands are omitted from cubes rather than zeroed,
   which can leave a non-uniform FITS frequency axis — restore warns and defers to #302.
 - **Source:** issue #303; `src/pfb_imaging/core/restore.py`;
-  `src/pfb_imaging/utils/restoration.py`; `src/pfb_imaging/utils/misc.py`
+  `src/pfb_imaging/utils/restoration.py`; `src/pfb_imaging/utils/gaussian.py`
   (`convolve2gaussres`); `src/pfb_imaging/utils/fits.py` (`dt2fits` `drop_bands`,
   `psfpars_var`); commits 84dd88b, 8501dee, 4b41d26, a4a6b08, 7b66502, d0bdd6b;
   `tests/test_restore.py`, `tests/test_convolve2gaussres.py`, `tests/test_fits_tree.py`.
@@ -1003,7 +1001,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   asked for — `pfb restore --gausspar` and the lowest-resolution mode.
 - **Decision:** the ratio of two Gaussian transforms is itself a Gaussian, so write it
   down: `Kf(k)/Ki(k) = sqrt(|Σf|/|Σi|)·exp(−2π²·kᵀ(Σf−Σi)k)`, evaluated directly on the
-  padded rfft grid (`gauss_cov`, `gauss_ratio_hat`). `gaussian2d`'s support returns to
+  padded rfft grid (`gauss_cov`, `_gauss_ratio_hat`). `gaussian2d`'s support returns to
   `nfwhm` major-axis FWHMs, and the parameter is renamed from `nsigma` to say so. A
   non-positive-semi-definite `Σf − Σi` now raises `ValueError` instead of being applied.
   The `gausspari=None` path (a plain convolution by the sampled kernel) is untouched.
@@ -1029,7 +1027,7 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Source:** issue #312; landmanbester/spimple#50 and `landmanbester/spimple@27a4bc8`
   (where the same regression was found first); the `gaussian2d` regression entered in
   `1bde45d` (#218), which fixed a genuine width bug and narrowed the support in passing;
-  `src/pfb_imaging/utils/misc.py` (`gauss_cov`, `gauss_ratio_hat`, `convolve2gaussres`,
+  `src/pfb_imaging/utils/gaussian.py` (`gauss_cov`, `_gauss_ratio_hat`, `convolve2gaussres`,
   `gaussian2d`); `src/pfb_imaging/utils/restoration.py`;
   `tests/test_convolve2gaussres.py::test_convolve2gaussres_preserves_position_when_deconvolving`,
   `…_conserves_flux_through_a_resolution_change`, `…_two_step_matches_direct_across_srf`,
@@ -1240,6 +1238,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   `region="auto"` write and the ulp-hostile-centre test are gone. Nothing now looks coordinates
   up, so the quantisation and `image_centre_deg`'s `rad2deg(deg2rad(...))` survive only to keep
   `X`/`Y` bit-identical to cubes the old command wrote. The **Source** above is historical.
+  The current scaffold and centre calculation live in `hci/cube.py`.
 
 ### D37 — `--target` recentres hci's grid, so one resolver serves the driver and the worker
 
@@ -1253,10 +1252,10 @@ update it (and this page's `last_verified_commit`) in the same session.
   whose implementation unpacks it as two scalars (`pc_ra, pc_dec = …`), so the whole path died
   in numba type inference before ever reaching the coords. `--target` had no test coverage on
   this path.
-- **Decision:** one resolver, `astrometry.resolve_target_radec(target, obs_time) ->
+- **Decision:** one resolver, `coordinates.resolve_target_radec(target, obs_time) ->
   (ra, dec, moving)`, called by **both** `stokes_image` and `make_dummy_dataset`; the driver
   sets both the scaffold coords and the header `CRVAL` from it. `stokes2im` now uses the
-  repo's own pure-numpy `misc.radec_to_lm` (identical formula, 1-D `(2,)` convention, already
+  repo's own pure-numpy `coordinates.radec_to_lm` (identical formula, 1-D `(2,)` convention, already
   what the imager path uses) instead of africanus's numba version, at both call sites.
 - **Rationale:** the reference coordinate is exactly the quantity D36 shows must not be
   computed twice. Making it one function removes the possibility of the two sides drifting
@@ -1289,11 +1288,16 @@ update it (and this page's `last_verified_commit`) in the same session.
   the target land at their predicted pixels about the image centre),
   `…::test_hci_rejects_a_moving_target_across_multiple_time_bins`,
   `…::test_hci_accepts_a_moving_target_in_a_single_time_bin`.
-- **Amendment (D61):** with the dask hci gone the worker side is `utils/stokes2im.image_item`
-  (centred on `resolve_target_radec`), and the driver side `hci_common.image_centre_deg`. The
+- **Amendment (D61):** with the dask hci gone the worker side is `hci/stokes2im.image_item`
+  (centred on `resolve_target_radec`), and the driver side `hci.cube.image_centre_deg`. The
   three tests were ported: `tests/test_hci.py::test_hci_target_recentres_the_grid`,
   `…::test_hci_rejects_a_moving_target_across_several_images`,
   `…::test_hci_accepts_a_moving_target_in_a_single_image`.
+
+- **Current resolver.** Both commands use `utils/coordinates.resolve_target_radec` with MJD
+  seconds. The imager's `target_offset` converts Unix seconds at this seam. Fixed targets
+  require exactly two fields. Named targets use `utils/astrometry.get_coordinates` with
+  explicit MeerKAT longitude and latitude (#459, `tests/test_uvw.py::test_moon_direction_from_meerkat`).
 
 ### D38 — degrid writes its own regions; no load/compute/write split
 
@@ -1338,7 +1342,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   and ducc asserts an even grid extent, so an odd bounding box must grow by a pixel *into real
   model pixels* — zero-padding would misplace the window. Pinned over all four flip combinations
   by pfb-model-spec's `test_crop_phase_centre_reproduces_the_full_grid_degrid`.
-- **Open question (2026-09-23): does the fused write survive concurrent writers?** tricolour#106
+- **Open question (2026-09-23): does the fused write survive concurrent writers?** ratt-ru/tricolour#106
   has since gone the other way — a *single* `DataWriter` replica — because concurrent writers
   block on the CASA table lock and one eventually wedges, fails its health check and is
   force-killed (`4872aa0c`). That is a throughput and liveness argument, not a correctness one,
@@ -1347,11 +1351,11 @@ update it (and this page's `last_verified_commit`) in the same session.
   and no deadlock over 200 writes (`scripts/msv4_issues/to_msv2_write_loop.py`), which does
   **not** cover the concurrent case. Do not resolve this from first principles — it wants a
   measurement under lock contention, and upstream expects arcae deadlock fixes shortly.
-- **Future:** per-region evaluation probably belongs in pfb-model-spec (pfb-model-spec#27) —
+- **Future:** per-region evaluation probably belongs in pfb-model-spec (landmanbester/pfb-model-spec#27) —
   QuartiCal consumes all regions simultaneously, so a multi-region entry point that renders once
   and degrids N cropped sub-grids serves both consumers. Filed, not scheduled.
 - **Source:** `src/pfb_imaging/core/degrid.py`, `src/pfb_imaging/utils/degrid.py`,
-  ratt-ru/tricolour#106, issue #278, PR #331, pfb-model-spec#27.
+  ratt-ru/tricolour#106, issue #278, PR #331, landmanbester/pfb-model-spec#27.
 
 ### D39 — the degrid chunk's representative time and frequency are unweighted means
 
@@ -1403,7 +1407,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   single-plane image into every Stokes slot, so `--product IQ` emitted `XX = 2I, YY = 0` —
   silently wrong output rather than an error.
 - **Consequences:** a deliberate, documented behaviour change from `degrid`. Revisit when
-  pfb-model-spec#19/#20 add a Stokes axis to the spec.
+  landmanbester/pfb-model-spec#19 and landmanbester/pfb-model-spec#20 add a Stokes axis to the spec.
 - **Source:** `src/pfb_imaging/core/degrid.py::check_model`,
   `tests/test_degrid.py::test_check_model_refuses_a_multi_stokes_product` (removed with the
   rule, D51), issue #278.
@@ -1602,7 +1606,7 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Decision:** the default is `1e-5` for every command (`imager`, `deconv`,
   `degrid`, `hci`), rather than branching the default on `--precision`. An
   explicit `--epsilon` is additionally checked against the measured floor by
-  `utils/misc.check_gridder_epsilon`, called before `init_ray` in both
+  `utils/grid.check_gridder_epsilon`, called before `init_ray` in both
   `core/imager` and `core/hci`.
 - **Rationale:** a precision-dependent default makes the same command line mean
   two different accuracies, which is worse than one honest number — and 1e-5 is
@@ -1645,7 +1649,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   precision now works out of the box and costs ~30% less peak memory in pass 2
   (4.06-5.18 GB double vs 3.05-3.62 GB single, nx=ny=2560, 4 bands,
   `--nworkers 2`), which is the reach when a large image will not fit (#339).
-- **Source:** `src/pfb_imaging/utils/misc.py`
+- **Source:** `src/pfb_imaging/utils/grid.py`
   (`GRIDDER_EPSILON_FLOOR`, `check_gridder_epsilon`);
   `src/pfb_imaging/core/imager.py`, `src/pfb_imaging/core/hci.py` (the guards);
   `tests/test_imager_precision.py`; issue #340.
@@ -1745,7 +1749,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   remap provides. The refusal runs after the MS metadata read but before Ray starts, so a bad
   request costs neither a cluster nor any gridding. `"tent"` is not used: it is smoother only
   when refining extended emission, and peaked at ~10x its output in memory against ~4x for box
-  (4096^2, pfb-model-spec#32 review).
+  (4096^2, landmanbester/pfb-model-spec#32 review).
 - **Consequences:** flux outside the run's footprint is dropped, never wrapped. Because pixel
   centres sit at `n//2`, a coarser grid of half the pixels does not cover the model's last
   half-row and half-column (2.4e-4 of a uniform model's flux at 4096^2). On a coarser grid the residual does
@@ -1877,7 +1881,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   evaluates the beam at its band's weighted frequency, a linear one at its two end channels.
 - **Source:** issues #353, #355; `src/pfb_imaging/utils/degrid.py` (`chunk_beam_terms`,
   `_coarse_axes`, `degrid_region`), `src/pfb_imaging/core/degrid.py`,
-  `src/pfb_imaging/utils/baselines.py`; pfb-model-spec#27 (`pixel_lm`, `interp_mueller`,
+  `src/pfb_imaging/utils/baselines.py`; landmanbester/pfb-model-spec#27 (`pixel_lm`, `interp_mueller`,
   `BeamTerm`, `model_to_apparent_vis_for_regions` and the crop helpers moved there in
   landmanbester/pfb-model-spec#36); landmanbester/pfb-model-spec#22; landmanbester/meerkat-beams#31, #33. Tests in
   `tests/test_degrid.py`: `test_degrid_region_divides_by_n_without_a_beam`,
@@ -1979,7 +1983,7 @@ update it (and this page's `last_verified_commit`) in the same session.
     no model copy for eps, and drops the forward step's rhs once consumed;
   - `PrimalDual` holds no copy of the iterate: `x` is the previous iterate at the top of
     each iteration, and the primal step parks it in `xout` for the convergence test;
-  - l1 reweighting reads only `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)` (`PsiNocopytRay.dot_sum`), so the
+  - l1 reweighting reads only `Σ_b Ψᵀx_b = Ψᵀ(Σ_b x_b)` (`WaveletDictionaryRay.dot_sum`), so the
     `(nband, nbasis, …)` `L21._outvar` cube is gone;
   - the band-coupled CG is `opt.pcg.cg_inplace`: `pcg_numba`'s iterates in `x`, `r`, `p` plus the
     operator's output, using `‖x − xp‖ = |α|‖p‖`;
@@ -2162,7 +2166,7 @@ update it (and this page's `last_verified_commit`) in the same session.
 - **Decision:** `HciWorker` actors read and image one image per call, prefetching the next item
   on a thread, and return only the image to a single `CubeWriter` actor. The writer assembles
   `(band, time-block)` slabs, so each slab is one set of zarr chunks with exactly one writer, and
-  writes each once to integer regions (`core/hci.py`, `utils/hci_actors.py`). No
+  writes each once to integer regions (`core/hci.py`, `hci/actors.py`). No
   synchronizer, no `region="auto"`. The driver kills all actors in its `finally`, on success and
   on failure, and shuts Ray down unless `keep_ray_alive`; it does not `ray.cancel`, because Ray
   rejects `force=True` for actor tasks ("Only `force=False` is allowed for an Actor Task" in
@@ -2237,7 +2241,7 @@ update it (and this page's `last_verified_commit`) in the same session.
     model-column and l2 tests (numba compiles); the fast set has the refusals and the unit tests
     of the gain reader, writer, worker refusals and dispatch loop.
 - **Source:** #279, #257, #320 (fix 77978ce); `src/pfb_imaging/core/hci.py` (was `hci_msv4.py`),
-  `src/pfb_imaging/utils/hci_actors.py`, `src/pfb_imaging/utils/gains.py`,
+  `src/pfb_imaging/hci/actors.py`, `src/pfb_imaging/utils/gains.py`,
   `tests/test_hci_writer.py`, `tests/test_hci_dispatch.py`, `tests/test_gains.py`,
   `tests/test_hci.py::test_hci_refuses_off_grid_gains_before_ray`, `…::test_hci_refusals_before_ray`,
   `…::test_hci_overwrite_keeps_the_cube_when_validation_fails`;
@@ -2261,6 +2265,10 @@ update it (and this page's `last_verified_commit`) in the same session.
   in the same change, and the `_msv4` suffix was dropped from the survivors:
   `core/hci_msv4.py` -> `core/hci.py`, `utils/stokes2im_msv4.py` -> `utils/stokes2im.py`,
   `utils/stokes2vis_msv4.py` -> `utils/stokes2vis.py`, and their tests.
+- **Current layout.** The driver remains in `core/hci.py`. The `hci/` package holds
+  `stokes2im.py` for one image, `actors.py` for the reader and slab writer, and `xradio.py`
+  for the storage adapter. The former `utils/hci_common.py` responsibilities now live in
+  `hci/cube.py`, `hci/beam.py`, `hci/weights.py` and `hci/transients.py`.
 - **Current option contract** of `pfb hci` (all from `hci-msv4`): selection by
   `--field-names`/`--spw-names`/`--scan-names`; `--temp-dir` and `--check-ants` gone;
   `--sigma-column` supported since #458, `--transfer-model-from` refused, gain flags honoured,
@@ -2347,7 +2355,7 @@ update it (and this page's `last_verified_commit`) in the same session.
   direction, a time or channel axis that is neither length one nor the data's, and
   correlation axes that are not 1, 2 or 2x2, rather than misreading it. The antenna axis
   is not checked against `ant1`/`ant2`.
-- **Source:** `utils/weighting.weight_data`; `tests/test_weight_data.py`, which simulates
+- **Source:** `utils/stokes.weight_data`; `tests/test_weight_data.py`, which simulates
   `V_pq = J_p B J_q^H` and checks the kernel returns the Stokes parameters of `B`.
 
 ### D64 — The pass-1 beam grid is sized per run, and images past the beam cube are refused
@@ -2729,8 +2737,8 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     `check_tangent_point`. #402 suggested the beam's `phase_centre=` would let degrid drop
     it, but the guard is about the w-phase (D21): predicting a model on another tangent
     point needs per-row rephasing, which degrid does not do.
-- **Source:** `src/pfb_imaging/utils/hci_common.py` (`hci_beam_wizard`,
-  `beam_gain_for_source`, `beam_for_band`), `src/pfb_imaging/utils/stokes2im.py`
+- **Source:** `src/pfb_imaging/hci/beam.py` (`hci_beam_wizard`,
+  `beam_gain_for_source`, `beam_for_band`), `src/pfb_imaging/hci/stokes2im.py`
   (`image_item`), `src/pfb_imaging/utils/beam.py` (`beam_on_image_grid`);
   `tests/test_hci_common.py::test_beam_for_band_places_the_beam_about_pointing_and_target`,
   `::test_hci_wizard_has_no_default_pointing`, `::test_injection_gain_follows_the_snapshot_pointing`,
@@ -3179,7 +3187,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
 - **Transient-injection checks must read the raw `cube`, not `cube_mean`.** With zeroed
   base data (`data_column="DATA-DATA"`), hci's per-bin RMS flag (`rms > 1.5·median_rms`,
   median ≈ 0) flags exactly the bright transient bins and suppresses them in
-  `cube_mean`; the raw `cube` is unaffected. (`utils/transients.py`;
+  `cube_mean`; the raw `cube` is unaffected. (`hci/transients.py`;
   `tests/test_hci.py::test_hci_injected_transient_has_the_analytic_dynamic_spectrum`.)
 - **Never write the skip-checks tag into a commit message you want tested.** Every
   `ci.yml` job greps the head commit's message for the literal tag and sets

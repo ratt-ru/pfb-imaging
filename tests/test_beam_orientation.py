@@ -23,7 +23,7 @@ from scipy.constants import c as lightspeed
 
 from pfb_imaging.operators.gridder import wgridder_conventions
 from pfb_imaging.utils.beam import beam_on_image_grid
-from pfb_imaging.utils.misc import fitcleanbeam
+from pfb_imaging.utils.gaussian import fitcleanbeam, gaussian2d
 
 pmp = pytest.mark.parametrize
 
@@ -171,8 +171,6 @@ def test_fitcleanbeam_axis_ordering_and_quiet(emaj_true, ar, pa_deg, capsys):
     marginally-resolved super-resolution beam, whose level 0.5 main lobe spans
     ~1 px). fitcleanbeam must un-swap to emaj >= emin every time and must NOT
     print a warning for this expected, correctly-handled outcome."""
-    from pfb_imaging.utils.misc import gaussian2d
-
     npix = 129
     x = -(npix // 2) + np.arange(npix)
     xx, yy = np.meshgrid(x, x, indexing="ij")

@@ -12,10 +12,10 @@ import xarray as xr
 from astropy.io import fits
 from numpy.testing import assert_allclose
 
+from pfb_imaging.hci.actors import CubeWriterImpl
+from pfb_imaging.hci.cube import build_scaffold
 from pfb_imaging.utils.fits import write_fits_vars
-from pfb_imaging.utils.hci_actors import CubeWriterImpl
-from pfb_imaging.utils.hci_common import build_scaffold
-from pfb_imaging.utils.misc import fitcleanbeam
+from pfb_imaging.utils.gaussian import fitcleanbeam
 
 NY = NX = 16
 
@@ -112,7 +112,7 @@ def test_writer_profile_capture_is_written_at_finalise(tmp_path, monkeypatch):
 
 
 def test_accumulate_matches_the_numpy_expression_bit_for_bit():
-    from pfb_imaging.utils.hci_actors import _accumulate
+    from pfb_imaging.hci.actors import _accumulate
 
     rng = np.random.default_rng(3)
     img = rng.standard_normal((2, 33, 17)).astype(np.float32)

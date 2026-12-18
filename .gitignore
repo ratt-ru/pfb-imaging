@@ -69,6 +69,10 @@ instance/
 
 # Sphinx and documentation
 docs/_build/
+docs/index.md
+docs/readme.md
+docs/glossary.md
+docs/reference/
 docs-env
 
 # PyBuilder

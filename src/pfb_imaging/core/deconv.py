@@ -1,3 +1,5 @@
+"""Iterative deconvolution of a gridded image tree with a configurable solver."""
+
 import gc
 import json
 import os
@@ -30,7 +32,7 @@ log = pfb_logging.get_logger("DECONV")
 # of a different operator.
 _M_OPTS = ("eta", "eta_mode", "eta_cap", "gp_length_scale", "gp_cap")
 
-# pfb-model-spec fit_image_cube methods for the .mds frequency axis (pfb-model-spec#33)
+# pfb-model-spec fit_image_cube methods for the .mds frequency axis (landmanbester/pfb-model-spec#33)
 FIT_MODES = ("tent", "box", "fakenodes", "Legendre", "poly")
 
 
@@ -186,11 +188,20 @@ def deconv(
     robust_rms: bool = False,
     coefficient_rms_per: str = "basis",
 ):
-    """
-    General preconditioned forward-backward deconvolution of the imager DataTree.
+    """Fit a sky model to the image tree produced by the imager.
 
-    The minor_cycle preset assembles (hess, forward_alg, backward_alg, prox) into
-    a PFBSolver; any object satisfying the DeconvSolver Protocol can drive the loop.
+    The minor cycle combines a Hessian, forward and backward algorithms
+    and a regulariser. See ``pfb deconv --help`` for solver controls and
+    output options. Use the Python signature for defaults. The command
+    uses different defaults for ``nlevels``, ``gamma``, ``nworkers``,
+    ``pd_maxit``, ``fb_maxit``, ``pd_report_freq``, ``fb_report_freq``
+    and ``pm_maxit``.
+
+    Args:
+        output_filename: Base name shared with the imager run.
+        product: Single Stokes parameter of the input image tree.
+        suffix: Identifier for this model and its residuals.
+        minor_cycle: Preset used to assemble the solver.
     """
     opts_dict = locals().copy()
     if coefficient_rms_per not in ("basis", "level"):

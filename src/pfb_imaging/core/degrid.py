@@ -231,7 +231,7 @@ class Degridder:
     The write is fused into the compute deliberately: the visibilities are the
     large object here (~413 MB of complex64 for a 100x2016x64x4 chunk), so
     shipping them to a separate writer would cost an object-store round trip
-    per item for nothing. We keep tricolour#106's vocabulary -- WorkItem,
+    per item for nothing. We keep ratt-ru/tricolour#106's vocabulary -- WorkItem,
     region driving both isel and the write, Multiton, a bounded in-flight
     queue -- and drop its three-way load/compute/write split, which suits a
     read-heavy pipeline rather than this write-heavy one.
@@ -310,7 +310,13 @@ class Degridder:
         """Degrid and write one region. Returns post-gc memory telemetry.
 
         Async purely so the replica's event loop stays free to answer health
-        probes; all the work happens on `_executor`'s single thread.
+        probes. A single executor thread handles the region.
+
+        Args:
+            item: Measurement set node and selection to predict and write.
+
+        Returns:
+            Task timings and memory usage after garbage collection.
         """
         return await asyncio.get_running_loop().run_in_executor(self._executor, self._degrid, item)
 
@@ -454,7 +460,9 @@ def degrid(
         suffix: Product suffix used to build the default `.mds` path.
         model_column: Column to write. `--region-file` adds
             `{model_column}1`, `{model_column}2`, ... one per region.
-        product: Stokes product; must be a subset of the model's `stokes` coord.
+        product: Stokes parameters to predict. Without a beam model these
+            must be present in the model. With a beam model, any of IQUV
+            can be selected to predict leakage into those planes.
         field_names: Field names to degrid into. Defaults to all.
         spw_names: Spectral window names. Defaults to all.
         scan_names: Scan names. Defaults to all.

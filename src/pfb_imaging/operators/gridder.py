@@ -1,10 +1,16 @@
+"""Grid weighted visibilities, predict an apparent sky and form exact residuals.
+
+Image arrays use Y, X order. Partition beams already include the projection
+factor ``1/n``, so gridding and prediction both disable ducc's division by n.
+"""
+
 import numpy as np
 from ducc0.fft import r2c
 from ducc0.misc import resize_thread_pool
 from ducc0.wgridder.experimental import dirty2vis, vis2dirty
 
+from pfb_imaging.utils.gaussian import fitcleanbeam
 from pfb_imaging.utils.l2reweight import apply_l2
-from pfb_imaging.utils.misc import fitcleanbeam
 from pfb_imaging.utils.weighting import counts_to_weights
 
 ifftshift = np.fft.ifftshift
@@ -12,15 +18,16 @@ fftshift = np.fft.fftshift
 
 
 def wgridder_conventions(l0, m0):
-    """
-    Returns
+    """Translate phase-centre offsets to the ducc gridder convention.
 
-    flip_u, flip_v, flip_w, x0, y0
+    Args:
+        l0: Offset along the l direction cosine.
+        m0: Offset along the m direction cosine.
 
-    according to the conventions documented here https://github.com/mreineck/ducc/issues/34
-
-    Note that these conventions are stored as dataset attributes in order
-    to call the operators acting on datasets with a consistent convention.
+    Returns:
+        The U, V and W flip flags and two centre coordinates as
+        ``(False, True, False, -l0, -m0)``. Use the same settings for
+        prediction and gridding.
     """
     return False, True, False, -l0, -m0
 
@@ -49,8 +56,11 @@ def degrid_apparent(uvw, freq, mask, beam, model, geom):
     call it, so the two compute the same model visibilities.
 
     Args:
-        uvw, freq, mask: The partition's ``(row, 3)``, ``(chan,)`` and ``(row, chan)``.
-        beam, model: ``(ny, nx)`` image-grid beam (``B/n``, D22) and model.
+        uvw: Baseline coordinates in metres, one triple per row.
+        freq: Channel frequencies in Hz.
+        mask: Unsigned byte array of shape ``(row, chan)``, nonzero for valid samples.
+        beam: Effective beam on the image grid, including ``1/n``.
+        model: Intrinsic sky image of shape ``(ny, nx)`` for one Stokes parameter.
         geom: ducc geometry and accuracy keywords (``pixsize_*``, ``center_*``,
             ``flip_*``, ``epsilon``, ``do_wgridding``, ``nthreads``).
 
@@ -83,9 +93,12 @@ def residual_vis(uvw, freq, mask, vis, beam, model, geom):
     enough.
 
     Args:
-        uvw, freq, mask: The partition's ``(row, 3)``, ``(chan,)`` and ``(row, chan)``.
+        uvw: Baseline coordinates in metres, one triple per row.
+        freq: Channel frequencies in Hz.
+        mask: Unsigned byte array of shape ``(row, chan)``, nonzero for valid samples.
         vis: ``(row, chan)`` visibilities of one Stokes.
-        beam, model: ``(ny, nx)`` image-grid beam and model of that Stokes.
+        beam: Effective beam on the image grid, including ``1/n``.
+        model: Intrinsic sky image of shape ``(ny, nx)`` for one Stokes parameter.
         geom: ducc geometry and accuracy keywords (``_ducc_geom``).
 
     Returns:
@@ -152,22 +165,30 @@ def grid_partition(
             ``MASK`` ``(row,chan)``, ``UVW`` ``(row,3)``, ``FREQ`` ``(chan,)`` and
             ``BEAM`` ``(corr, ny, nx)`` already on the output image grid
             (placed by ``stokes2vis.partition_beam`` in pass 2).
-        counts: Reduced counts grid ``(ncorr, counts_nx, counts_ny)`` (already passed
-            through ``filter_extreme_counts``/``box_sum_counts`` by the caller).
-            Ignored when ``robustness`` is ``None``; copied before in-place use.
-        nx, ny, nx_psf, ny_psf: Image and PSF sizes.
+        counts: Reduced density grid in plane, U, V order. A single plane
+            can serve all correlations. Ignored for natural weighting.
+        nx: Image width in pixels.
+        ny: Image height in pixels.
+        nx_psf: PSF width in pixels.
+        ny_psf: PSF height in pixels.
         cell_rad: Image cell size (rad).
-        robustness: Briggs robustness; ``None`` (or ``> 2``) leaves natural weights.
-        counts_nx, counts_ny, counts_cell: ``counts`` is the padded uv grid of a
-            ``counts_nx`` x ``counts_ny`` image of cell ``counts_cell`` (rad);
-            ``counts_cell`` defaults to ``cell_rad`` (weights on the image grid).
-        l0, m0: Partition phase-centre offset (rad).
-        nthreads, epsilon, do_wgridding, double_accum: gridder controls.
+        robustness: Briggs robustness, or ``None`` for natural weighting.
+        counts_nx: Padded density grid size along U.
+        counts_ny: Padded density grid size along V.
+        counts_cell: Image cell size defining the density grid in radians.
+            Defaults to ``cell_rad``.
+        l0: Partition phase-centre offset along l.
+        m0: Partition phase-centre offset along m.
+        nthreads: Number of gridder threads.
+        epsilon: Requested relative gridder accuracy.
+        do_wgridding: Include the non-coplanar baseline correction.
+        double_accum: Accumulate gridded values in double precision.
         do_psf: skip the PSF/PSFHAT/PSFPARSN products entirely when False
             (quicklook mode).
         overwrite_weight: compute the imaging weights in ``part.WEIGHT``'s own
             buffer instead of a copy -- for callers that own ``part`` and do
-            not need its natural weights afterwards. Saves a vis-sized array.
+            not need its natural weights afterwards. Read-only weights and
+            L2 reweighting always use a copy.
         model: Optional band model ``(corr, ny, nx)``. When given, the
             residual visibilities ``r = V - G(BEAM * model)`` are formed while
             ``VIS`` is in memory and gridded into ``RESIDUAL``: the same
@@ -192,10 +213,12 @@ def grid_partition(
         ``RESIDUAL`` ``(corr,ny,nx)`` only when ``model`` is given. Under ``l2``
         also: ``L2_DOWN`` ``(corr,)``, the fraction of samples down-weighted below
         ``l2reweight.L2_DOWN``; ``WSUM_PRE`` ``(corr,)``, the imaging wsum
-        before tau; and ``FREQ_SHIFT``, how far tau moved the channel-weighted
-        frequency of the imaging weights (Hz).
-        Image-space arrays are (Y, X)-ordered (wiki D19); ducc's x-major
-        layout exists only behind transposed views.
+        before L2 reweighting, and ``FREQ_SHIFT``, the resulting shift
+        in weighted frequency in Hz.
+
+    Raises:
+        ValueError: If L2 reweighting lacks the model or required fit
+            density or Briggs floor.
     """
     if l2 is not None and model is None:
         raise ValueError("L2 reweighting needs a model to form the residual visibilities")
@@ -463,7 +486,10 @@ def residual_from_partitions(
             image-grid ``BEAM`` ``(corr,ny,nx)``, plus ``l0``/``m0`` attrs (0 if absent).
         model: Band model image ``(corr, ny, nx)``.
         cell_rad: Image cell size (rad).
-        nthreads, epsilon, do_wgridding, double_accum: gridder controls.
+        nthreads: Number of gridder threads.
+        epsilon: Requested relative gridder accuracy.
+        do_wgridding: Include the non-coplanar baseline correction.
+        double_accum: Accumulate gridded values in double precision.
         bdirty: Optional beam-attenuated dirty ``Σ_p beam_p * dirty_p``
             ``(corr, ny, nx)`` (the imager's ``BDIRTY`` band product).
 
@@ -473,7 +499,8 @@ def residual_from_partitions(
         ``bresidual = bdirty - Σ_p beam_p · G_pᵀ W_p G_p (beam_p * model)`` when
         ``bdirty`` is given.
     """
-    resize_thread_pool(nthreads)
+    # The worker may share the driver's process. Both gridder calls receive
+    # nthreads through _ducc_geom, leaving the process-wide DUCC pool alone.
     ncorr, ny, nx = dirty.shape
     convim = np.zeros_like(dirty)
     bconvim = np.zeros_like(dirty) if bdirty is not None else None

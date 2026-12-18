@@ -1,0 +1,17 @@
+/* Tables span the text column and start at its left edge, so short ones do not float in the middle. */
+article table.docutils {
+  width: 100%;
+  margin-left: 0;
+}
+article table.docutils th {
+  text-align: left;
+}
+/* An option, type or command name in the first column stays on one line instead of breaking at a
+   hyphen; the cell wraps between names. */
+article table.docutils td:first-child code {
+  white-space: nowrap;
+}
+/* Let long output path templates wrap inside the table. */
+article table.docutils td:not(:first-child) code {
+  overflow-wrap: anywhere;
+}

@@ -1,3 +1,9 @@
+"""Estimate the spectral norm of a real positive semidefinite Hessian.
+
+Deconvolution uses :func:`power_method_numba`. The NumPy implementation
+:func:`power_method` is a reference for benchmarking the fused reduction.
+"""
+
 from time import time
 
 import numpy as np
@@ -28,12 +34,33 @@ def _nb_vdot_triple(bp, b):
     return num, den, bsq
 
 
+def _initial_vector(imsize: tuple[int, ...], b0: np.ndarray | None) -> np.ndarray:
+    """Normalise the caller's vector or draw the same local probe for each fresh estimate."""
+    if b0 is not None:
+        return b0 / norm(b0)
+    b = np.random.default_rng(42).standard_normal(imsize)
+    b /= norm(b)
+    return b
+
+
 def power_method_numba(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_freq=25):
-    if b0 is None:
-        b = np.random.randn(*imsize)
-        b /= norm(b)
-    else:
-        b = b0 / norm(b0)
+    """Estimate the dominant eigenpair using a fused Numba reduction.
+
+    Args:
+        aop: Linear operator returning a real array of the input shape.
+            Its output buffer can be reused on successive calls.
+        imsize: Shape of the real image or cube used for a random start.
+        b0: Optional nonzero initial vector, left unchanged. Defaults to a Gaussian
+            draw from a local generator seeded with 42.
+        tol: Stop when the relative change in the Rayleigh quotient reaches this tolerance.
+        maxit: Maximum number of operator applications.
+        verbosity: Zero for silence, one for final status, two for progress and timings.
+        report_freq: Positive interval between progress messages.
+
+    Returns:
+        Estimated dominant eigenvalue and the last normalised iterate.
+    """
+    b = _initial_vector(imsize, b0)
     beta = 1.0
     eps = 1.0
     k = 0
@@ -79,11 +106,24 @@ def power_method_numba(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, r
 
 
 def power_method(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_freq=25):
-    if b0 is None:
-        b = np.random.randn(*imsize)
-        b /= norm(b)
-    else:
-        b = b0 / norm(b0)
+    """Estimate the dominant eigenpair using NumPy reductions.
+
+    Args:
+        aop: Linear operator returning a writable array of the input shape.
+            The loop normalises this result in place.
+        imsize: Shape of the real image or cube used for a random start.
+        b0: Optional nonzero initial vector, left unchanged. Defaults to a Gaussian
+            draw from a local generator seeded with 42.
+        tol: Stop when the relative change in the Rayleigh quotient reaches this tolerance.
+        maxit: Maximum number of operator applications.
+        verbosity: Zero for silence, one for final status, two for progress and timings.
+        report_freq: Positive interval between progress messages.
+
+    Returns:
+        Estimated dominant eigenvalue and the last normalised iterate.
+        The iterate may alias the operator's output buffer.
+    """
+    b = _initial_vector(imsize, b0)
     beta = 1.0
     eps = 1.0
     k = 0
@@ -130,13 +170,3 @@ def power_method(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_
         if verbosity:
             log.info(f"Success, converged after {k} iterations. beta = {beta:.3e}")
     return beta, b
-
-
-def power(aop, bp, bnorm, eta):
-    bp /= bnorm
-    b = aop(bp, eta)
-    bsumsq = np.sum(b**2)
-    beta_num = np.vdot(b, bp)
-    beta_den = np.vdot(bp, bp)
-
-    return b, bsumsq, beta_num, beta_den

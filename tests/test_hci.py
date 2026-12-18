@@ -21,9 +21,10 @@ from numpy.testing import assert_allclose
 
 from pfb_imaging.core import hci as hci_module
 from pfb_imaging.core.hci import hci as hci_core
-from pfb_imaging.utils.misc import radec_barycentre, radec_to_lm, set_image_size, to_mjd_time
+from pfb_imaging.hci.transients import generate_transient_spectra
+from pfb_imaging.utils.coordinates import radec_barycentre, radec_to_lm, resolve_target_radec, to_mjd_time
+from pfb_imaging.utils.grid import set_image_size
 from pfb_imaging.utils.msv4 import get_engine
-from pfb_imaging.utils.transients import generate_transient_spectra
 
 COMMON = dict(
     product="I",
@@ -662,8 +663,6 @@ def test_hci_rejects_a_moving_target_across_several_images(ms_name, tmp_path, ne
 @pytest.mark.slow
 def test_hci_accepts_a_moving_target_in_a_single_image(ms_name, ms_meta, tmp_path, needs_measures):
     """One image has one target position: coords and FITS CRVAL are the body's at that time."""
-    from pfb_imaging.utils.astrometry import resolve_target_radec  # deferred: pyrap ([casacore]) at module scope
-
     out = str(tmp_path / "cube.zarr")
     hci_core(
         [ms_name],
@@ -685,7 +684,7 @@ def test_hci_accepts_a_moving_target_in_a_single_image(ms_name, ms_meta, tmp_pat
     assert_allclose(hdr["CRVAL2"], np.rad2deg(dec_sun), atol=1e-9)
 
 
-@pytest.mark.parametrize("module", ["pfb_imaging.core.hci", "pfb_imaging.utils.hci_actors"])
+@pytest.mark.parametrize("module", ["pfb_imaging.core.hci", "pfb_imaging.hci.actors"])
 def test_hci_modules_silence_xarray_ms_warnings(module):
     """Importing either module installs the filters, so the driver, the spawned
     planning processes and the Ray actors all keep the log readable."""

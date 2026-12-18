@@ -224,7 +224,7 @@ From the M1 plan. Five tasks, each with its tests first:
    - `grid_dirty(uvw, freq, vis, wgt, mask, nx, ny, cell_rad, l0, m0, ...) -> (corr, ny, nx)`
    - `grid_psf(uvw, freq, wgt, mask, nx_psf, ny_psf, cell_rad, l0, m0, ...) -> (PSF, PSFHAT, PSFPARSN)`
    - `facet_psf_size(n, psf_oversize)`, the PSF-size rule factored out of
-     `utils/misc.set_image_size`, which then calls it.
+     `utils/grid.set_image_size`, which then calls it.
 4. **Faceted pass 2** in `core/imager._grid_image_body`, plus the consumer filtering to
    `part*` (§2).
 5. **Driver, CLI and docs.** Adds `--facets` and `--tessellation`, and refuses a moving-body

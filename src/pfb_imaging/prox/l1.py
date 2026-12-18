@@ -20,7 +20,16 @@ class L1:
         self.weight = np.ones((psi.nbasis, psi.nymax, psi.nxmax))
 
     def prox(self, v, vout, lam, sigma=1.0):
-        """vout = prox_{(lam/sigma) ||W .||_1}(v/sigma), in-place."""
+        """Soft-threshold each coefficient of ``v / sigma`` independently.
+
+        The threshold is ``lam * weight / sigma``, with weights shared across bands.
+
+        Args:
+            v: Real coefficient cube in band, basis, Y, X order.
+            vout: Writable coefficient buffer of the same shape.
+            lam: Regularisation strength.
+            sigma: Positive divisor for both the coefficients and threshold.
+        """
         np.divide(v, sigma, out=vout)
         thresh = (lam / sigma) * self.weight  # broadcasts over the band axis
         np.copysign(np.maximum(np.abs(vout) - thresh, 0.0), vout, out=vout)

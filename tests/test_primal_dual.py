@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from pfb_imaging.operators.psi import IdentityPsi
+from pfb_imaging.operators import PsiOperator
+from pfb_imaging.operators.psi import IdentityPsi, WaveletDictionary, WaveletDictionaryRay
 from pfb_imaging.opt import BackwardSolver
 from pfb_imaging.opt.primal_dual import PrimalDual, primal_dual_numba
 from pfb_imaging.prox.l1 import L1
@@ -17,12 +18,12 @@ pmp = pytest.mark.parametrize
 
 def _l21_problem(nband, nx, ny, nbasis=2, npad=0, seed=42):
     """Small diagonal-Hessian imaging problem (mirrors the old test helper)."""
-    nymax, nxmax = nx + npad, ny + npad
+    nymax, nxmax = ny + npad, nx + npad
     rng = np.random.default_rng(seed)
-    diag = rng.uniform(0.5, 2.0, size=(nband, nx, ny))
+    diag = rng.uniform(0.5, 2.0, size=(nband, ny, nx))
     diag_sq = diag * diag
     hessnorm = float(np.max(diag_sq))
-    dirty = rng.uniform(1.0, 5.0, size=(nband, nx, ny))
+    dirty = rng.uniform(1.0, 5.0, size=(nband, ny, nx))
     diag_dirty = diag * dirty
 
     def grad(x):
@@ -38,7 +39,7 @@ def _l21_problem(nband, nx, ny, nbasis=2, npad=0, seed=42):
 def test_lasso_identity_analytic(n, lam):
     """PD + L1 + IdentityPsi recovers the soft-threshold solution (Moreau path)."""
     rng = np.random.default_rng(0)
-    b = rng.standard_normal((1, n, 1))
+    b = rng.standard_normal((1, 1, n))
     x_star = np.sign(b) * np.maximum(np.abs(b) - lam, 0.0)
 
     reg = L1(IdentityPsi(1, n, 1))
@@ -55,7 +56,7 @@ def test_lasso_identity_analytic(n, lam):
 @pmp("positivity_mode", [0, 1])
 def test_l21_matches_primal_dual_numba(nband, nx, positivity_mode):
     """New PrimalDual + L21 reproduces the legacy primal_dual_numba trajectories."""
-    ny = nx
+    ny = 16
     psi, grad, l1weight, hessnorm = _l21_problem(nband, nx, ny)
     lam, tol, maxit = 0.05, 1e-8, 30
 
@@ -67,7 +68,7 @@ def test_l21_matches_primal_dual_numba(nband, nx, positivity_mode):
 
     shape_v = (nband, psi.nbasis, psi.nymax, psi.nxmax)
     x_ref, v_ref = primal_dual_numba(
-        np.zeros((nband, nx, ny)),
+        np.zeros((nband, ny, nx)),
         np.zeros(shape_v),
         lam,
         psih_func,  # 4th positional (named psih) is the SYNTHESIS op in the body
@@ -89,7 +90,7 @@ def test_l21_matches_primal_dual_numba(nband, nx, positivity_mode):
     pd = PrimalDual(tol=tol, maxit=maxit, verbosity=0, primal_prox=positivity if positivity_mode else None)
     pd.setup(reg, hessnorm)
     pd.set_grad(grad)
-    x_new = pd.solve(np.zeros((nband, nx, ny)), lam)
+    x_new = pd.solve(np.zeros((nband, ny, nx)), lam)
 
     def rdiff(a, b):
         return np.linalg.norm(a - b) / max(np.linalg.norm(a), 1e-12)
@@ -197,8 +198,6 @@ def test_worker_held_dual_matches_the_driver_held_dual(band_pool, nband, dual_dt
     weights between them as after a reweight. A float32 dual
     (``--single-precision-dual``) only rounds the stored dual.
     """
-    from pfb_imaging.operators.psi import PsiNocopyt, PsiNocopytRay
-
     nx, ny, bases, nlevel = 32, 48, ("self", "db1", "db2"), 2  # non-square: #376
     rng = np.random.default_rng(7)
     diag = rng.uniform(0.5, 2.0, size=(nband, ny, nx))
@@ -208,23 +207,23 @@ def test_worker_held_dual_matches_the_driver_held_dual(band_pool, nband, dual_dt
         return diag * diag * x - diag * dirty
 
     hessnorm = float(np.max(diag * diag))
-    held_psi = PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband), dual_dtype=dual_dtype)
-    psi = PsiNocopyt(nband, ny, nx, bases, nlevel, 1)
+    held_psi = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband), dual_dtype=dual_dtype)
     shape = (len(bases), held_psi.nymax, held_psi.nxmax)
     weights = [rng.uniform(0.01, 0.1, size=shape) for _ in range(2)]
 
     out = {}
-    for name, p in (("held", held_psi), ("driver", psi)):
-        reg = L21(p, bases, nu=len(bases))
-        pd = PrimalDual(tol=0.0, maxit=20, verbosity=0)
-        pd.setup(reg, hessnorm)
-        assert pd._held == (name == "held")
-        pd.set_grad(grad)
-        x = np.zeros((nband, ny, nx))
-        for w in weights:
-            reg.l1weight = w
-            x = pd.solve(x, 0.05)
-        out[name] = x
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for name, p in (("held", held_psi), ("driver", local)):
+            reg = L21(p, bases, nu=len(bases))
+            pd = PrimalDual(tol=0.0, maxit=20, verbosity=0)
+            pd.setup(reg, hessnorm)
+            assert pd._held == (name == "held")
+            pd.set_grad(grad)
+            x = np.zeros((nband, ny, nx))
+            for w in weights:
+                reg.l1weight = w
+                x = pd.solve(x, 0.05)
+            out[name] = x
     if nband == 1:  # the in-process worker
         assert held_psi._pool._local._v.dtype == dual_dtype
     assert np.any(out["driver"])
@@ -234,12 +233,10 @@ def test_worker_held_dual_matches_the_driver_held_dual(band_pool, nband, dual_dt
 @pmp("nband", [1, 3])
 def test_float32_dual_band_sum_resyncs_from_the_workers(band_pool, nband):
     """With a float32 held dual, sync_dual re-forms the driver's band sum from the rounded v_b."""
-    from pfb_imaging.operators.psi import PsiNocopytRay
-
     nx = 16
     rng = np.random.default_rng(5)
     dirty = rng.uniform(1.0, 5.0, size=(nband, nx, nx))
-    psi = PsiNocopytRay(nband, nx, nx, ("self", "db1"), 1, 1, workers=band_pool(nband), dual_dtype=np.float32)
+    psi = WaveletDictionaryRay(nband, nx, nx, ("self", "db1"), 1, 1, workers=band_pool(nband), dual_dtype=np.float32)
     reg = L21(psi, ("self", "db1"), nu=2)
     reg.l1weight = np.full_like(reg.l1weight, 0.05)
     pd = PrimalDual(tol=0.0, maxit=30, verbosity=0)
@@ -255,12 +252,10 @@ def test_float32_dual_band_sum_resyncs_from_the_workers(band_pool, nband):
 
 def test_worker_held_dual_resets(band_pool):
     """reset() zeros the worker-held dual: a reset solve repeats the first one."""
-    from pfb_imaging.operators.psi import PsiNocopytRay
-
     nband, nx = 2, 16
     rng = np.random.default_rng(3)
     dirty = rng.uniform(1.0, 5.0, size=(nband, nx, nx))
-    psi = PsiNocopytRay(nband, nx, nx, ("self", "db1"), 1, 1, workers=band_pool(nband))
+    psi = WaveletDictionaryRay(nband, nx, nx, ("self", "db1"), 1, 1, workers=band_pool(nband))
     reg = L21(psi, ("self", "db1"), nu=2)
     reg.l1weight = np.full_like(reg.l1weight, 0.05)
     pd = PrimalDual(tol=0.0, maxit=10, verbosity=0)
@@ -278,22 +273,19 @@ def test_worker_held_dual_resets(band_pool):
 @pmp("nband", [1, 3])
 def test_band_sum_reweighting_matches_the_coefficient_cube(band_pool, nband):
     """L21 reweighting from one analysis of the band sum == summing the per-band coefficients."""
-    from pfb_imaging.operators.psi import PsiNocopyt, PsiNocopytRay
-
     nx, ny, bases, nlevel = 32, 48, ("self", "db1", "db2"), 2  # non-square: #376
     rng = np.random.default_rng(11)
     update = rng.standard_normal((nband, ny, nx))
     model = np.abs(rng.standard_normal((nband, ny, nx)))
     weights = {}
-    for name, p in (
-        ("sum", PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))),
-        ("cube", PsiNocopyt(nband, ny, nx, bases, nlevel, 1)),
-    ):
-        reg = L21(p, bases, nu=len(bases), rmsfactor=0.5, alpha=4)
-        assert hasattr(p, "dot_sum") == (name == "sum")
-        reg.init_reweighting(update)
-        reg.update_weights(model)
-        weights[name] = reg.l1weight
+    pooled = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for name, p in (("sum", pooled), ("cube", local)):
+            reg = L21(p, bases, nu=len(bases), rmsfactor=0.5, alpha=4)
+            assert hasattr(p, "dot_sum") == (name == "sum")
+            reg.init_reweighting(update)
+            reg.update_weights(model)
+            weights[name] = reg.l1weight
     assert not np.allclose(weights["sum"], 1.5)
     assert_allclose(weights["sum"], weights["cube"], rtol=1e-10)
 
@@ -302,43 +294,38 @@ def test_band_sum_reweighting_matches_the_coefficient_cube(band_pool, nband):
 def test_deconv_psi_round_trips_a_non_square_image(band_pool, nband):
     """Both deconv dictionaries fill a (nbasis, nymax, nxmax) buffer and invert on (ny, nx) (#376).
 
-    Independent of how either class names its axes: a square image cannot tell
-    a transposed buffer from a correct one, and an agreement test between the
-    two cannot tell both being wrong.
+    A rectangular image exposes transposed buffers even if both implementations
+    make the same mistake.
     """
-    from pfb_imaging.operators.psi import PsiNocopyt, PsiNocopytRay
-
     nx, ny, bases, nlevel = 32, 48, ("self", "db1", "db2"), 2
     x = np.random.default_rng(17).standard_normal((nband, ny, nx))
-    for psi in (
-        PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband)),
-        PsiNocopyt(nband, ny, nx, bases, nlevel, 1),
-    ):
-        assert psi.nymax > psi.nxmax  # the y axis is the longer one
-        alpha = np.zeros((nband, len(bases), psi.nymax, psi.nxmax))
-        psi.dot(x, alpha)
-        xo = np.zeros_like(x)
-        psi.hdot(alpha, xo)
-        assert_allclose(xo, len(bases) * x, rtol=1e-12, atol=1e-12)
+    pooled = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for psi in (pooled, local):
+            assert isinstance(psi, PsiOperator)
+            assert psi.nymax > psi.nxmax  # the y axis is the longer one
+            alpha = np.zeros((nband, len(bases), psi.nymax, psi.nxmax))
+            psi.dot(x, alpha)
+            xo = np.zeros_like(x)
+            psi.hdot(alpha, xo)
+            assert_allclose(xo, len(bases) * x, rtol=1e-12, atol=1e-12)
 
 
 @pmp("nband", [1, 3])
 def test_forward_backward_on_a_non_square_image(band_pool, nband):
     """ForwardBackward + L21 over the band workers runs on nx != ny and matches the in-process dictionary (#376)."""
-    from pfb_imaging.operators.psi import PsiNocopyt, PsiNocopytRay
     from pfb_imaging.opt.forward_backward import ForwardBackward
 
     nx, ny, bases, nlevel = 32, 48, ("self", "db1"), 2
     dirty = np.random.default_rng(19).uniform(1.0, 5.0, size=(nband, ny, nx))
     out = {}
-    for name, psi in (
-        ("held", PsiNocopytRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))),
-        ("driver", PsiNocopyt(nband, ny, nx, bases, nlevel, 1)),
-    ):
-        fb = ForwardBackward(tol=0.0, maxit=5, verbosity=0)
-        fb.setup(L21(psi, bases, nu=len(bases)), 1.0)
-        fb.set_grad(lambda x: x - dirty)
-        out[name] = fb.solve(np.zeros((nband, ny, nx)), 0.05)
+    pooled = WaveletDictionaryRay(nband, nx, ny, bases, nlevel, 1, workers=band_pool(nband))
+    with WaveletDictionary(nband, nx, ny, bases, nlevel, 1) as local:
+        for name, psi in (("held", pooled), ("driver", local)):
+            fb = ForwardBackward(tol=0.0, maxit=5, verbosity=0)
+            fb.setup(L21(psi, bases, nu=len(bases)), 1.0)
+            fb.set_grad(lambda x: x - dirty)
+            out[name] = fb.solve(np.zeros((nband, ny, nx)), 0.05)
     assert np.any(out["driver"])
     assert _rdiff(out["driver"], out["held"]) < 1e-10
 
@@ -349,8 +336,6 @@ def test_steps_use_nu_as_the_squared_frame_bound():
     Four orthonormal bases give ||Psi Psi^T|| = 4: the step is at the bound,
     and the solution matches one reached with steps 2.5x smaller (the old nu**2).
     """
-    from pfb_imaging.operators.psi import PsiNocopyt
-
     nband, nx, bases = 2, 32, ("self", "db1", "db2", "db3")
     rng = np.random.default_rng(21)
     diag = rng.uniform(0.5, 2.0, size=(nband, nx, nx))
@@ -361,17 +346,17 @@ def test_steps_use_nu_as_the_squared_frame_bound():
 
     hessnorm = float(np.max(diag * diag))
     out = {}
-    for name in ("new", "old"):
-        psi = PsiNocopyt(nband, nx, nx, bases, 2, 1)
-        reg = L21(psi, bases, nu=len(bases))
-        reg.l1weight = np.ones_like(reg.l1weight)
-        pd = PrimalDual(tol=1e-10, maxit=3000, verbosity=0)
-        pd.setup(reg, hessnorm)
-        if name == "new":
-            assert_allclose(pd.tau * (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases)), 0.98)
-        else:
-            pd.tau = 0.98 / (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases) ** 2)
-        pd.set_grad(grad)
-        out[name] = pd.solve(np.zeros((nband, nx, nx)), 0.5)
+    with WaveletDictionary(nband, nx, nx, bases, 2, 1) as psi:
+        for name in ("new", "old"):
+            reg = L21(psi, bases, nu=len(bases))
+            reg.l1weight = np.ones_like(reg.l1weight)
+            pd = PrimalDual(tol=1e-10, maxit=3000, verbosity=0)
+            pd.setup(reg, hessnorm)
+            if name == "new":
+                assert_allclose(pd.tau * (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases)), 0.98)
+            else:
+                pd.tau = 0.98 / (hessnorm / (2 * pd.gamma) + pd.sigma * len(bases) ** 2)
+            pd.set_grad(grad)
+            out[name] = pd.solve(np.zeros((nband, nx, nx)), 0.5)
     assert np.any(out["new"])
     assert _rdiff(out["old"], out["new"]) < 1e-5

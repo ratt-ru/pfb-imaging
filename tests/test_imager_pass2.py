@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 import xarray as xr
+from ducc0.misc import thread_pool_size
 
 from pfb_imaging.core.imager import _concat_pieces
 from pfb_imaging.operators.gridder import grid_partition, residual_from_partitions
@@ -148,7 +149,10 @@ def test_residual_zero_model_returns_dirty():
     part = _image_beam_partition(nx, ny, seed=0)
     dirty = np.random.default_rng(5).standard_normal((1, ny, nx))
     model = np.zeros((1, ny, nx))
-    res = residual_from_partitions(dirty, [part], model, cell_rad=1.0e-6)
+    ducc_threads = thread_pool_size()
+    nthreads = 2 if ducc_threads == 1 else 1
+    res = residual_from_partitions(dirty, [part], model, cell_rad=1.0e-6, nthreads=nthreads)
+    assert thread_pool_size() == ducc_threads
     np.testing.assert_allclose(res, dirty, atol=1e-12)
 
 

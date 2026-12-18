@@ -1,6 +1,7 @@
 """Exceptions reach the log file, not just the terminal (#348)."""
 
 import logging
+import os
 import sys
 
 import pytest
@@ -22,6 +23,22 @@ def logfile(tmp_path):
         if handler not in before:
             handler.close()
             root.removeHandler(handler)
+
+
+def test_component_log_filters_siblings_and_closes(tmp_path) -> None:
+    manager = pfb_logging.LoggingManager("component_test")
+    path = tmp_path / "imager.log"
+    manager.log_to_file(path, component_name="imager")
+    try:
+        manager.get_logger("imager.pass1").info("selected line")
+        manager.get_logger("imager2").info("sibling line")
+        assert manager.get_log_files() == {"imager": str(path)}
+    finally:
+        manager.close_log_files()
+    manager.get_logger("imager").info("after close")
+    assert manager.get_log_files() == {}
+    text = path.read_text()
+    assert "selected line" in text and "sibling line" not in text and "after close" not in text
 
 
 @ray.remote
@@ -118,6 +135,8 @@ def test_ray_worker_hook_reports_a_missing_tbb(monkeypatch):
 
     monkeypatch.setattr(pfb_imaging, "_default_threading_layer", lambda: "tbb")
     monkeypatch.setattr(pfb_imaging, "_load_tbb", lambda *a, **kw: None)
+    monkeypatch.delenv("PFB_NUMBA_THREADING_LAYER", raising=False)
+    monkeypatch.setenv("NUMBA_THREADING_LAYER", "default")
     before = mb_utils.CONSOLE.level
     try:
         with pfb_logging.rich_console.capture() as out:
@@ -125,6 +144,7 @@ def test_ray_worker_hook_reports_a_missing_tbb(monkeypatch):
     finally:
         mb_utils.set_console_logging_level(before)
     assert "Could not initialise the TBB threading layer" in " ".join(out.get().split())
+    assert os.environ["NUMBA_THREADING_LAYER"] == "threadsafe"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="macOS caps the soft limit at OPEN_MAX")

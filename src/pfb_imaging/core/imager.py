@@ -1,3 +1,5 @@
+"""Select visibility data, build reusable scratch data and grid weighted images."""
+
 import gc
 import importlib.util
 import json
@@ -35,9 +37,12 @@ from pfb_imaging.utils.beam import (
     beam_wizard_options,
     detect_beam_band,
 )
+from pfb_imaging.utils.coordinates import parse_sky_coords, radec_barycentre, radec_to_lm, target_offset
 from pfb_imaging.utils.degrid import check_stokes_subset
 from pfb_imaging.utils.fits import rdt2fits, save_fits, set_wcs, stokes_axis_warning
 from pfb_imaging.utils.gains import gain_arithmetic_warning, node_gain_grid, resolve_gain_terms
+from pfb_imaging.utils.gaussian import fitcleanbeam
+from pfb_imaging.utils.grid import check_gridder_epsilon, set_image_size
 from pfb_imaging.utils.l2reweight import l2_config
 from pfb_imaging.utils.memplan import (
     GIB,
@@ -49,15 +54,6 @@ from pfb_imaging.utils.memplan import (
     plan_pass,
 )
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, format_memory, profile_env, profile_task, task_memory
-from pfb_imaging.utils.misc import (
-    check_gridder_epsilon,
-    fitcleanbeam,
-    parse_sky_coords,
-    radec_barycentre,
-    radec_to_lm,
-    set_image_size,
-    to_mjd_time,
-)
 from pfb_imaging.utils.msv4 import (
     VisibilityColumns,
     baseline_dimension,
@@ -168,8 +164,11 @@ def _write_partition(ds, store, group, slab_bytes=256 * 2**20):
 def effective_robustness(robustness: float | None) -> float | None:
     """Map the CLI's robustness onto the imager's: ``> 2`` is natural (``None``).
 
-    The documented contract, and not a no-op: Briggs at R > 2 is close to
-    natural but not equal to it, and only ``None`` skips the uv counts.
+    Args:
+        robustness: Requested Briggs parameter, or ``None`` for natural weights.
+
+    Returns:
+        The Briggs parameter to use, or ``None`` to skip computing uv counts.
     """
     if robustness is not None and robustness > 2:
         return None
@@ -254,7 +253,7 @@ def check_transfer_geometry(model_ds, *, grid_radec) -> None:
     """Refuse a transfer model the pass-2 render cannot place correctly (#309).
 
     Any cell size and image size are fine: the render remaps the model onto this
-    run's grid conserving flux, refining or coarsening (pfb-model-spec#32, D52).
+    run's grid conserving flux, refining or coarsening (landmanbester/pfb-model-spec#32, D52).
 
     Args:
         model_ds: The opened `--transfer-model-from` `.mds`.
@@ -854,6 +853,25 @@ def scan_ms(
     This is the expensive part of set-up (it loads every selected node's UVW),
     and what a reused scratch skips: ``derived`` is stored in its record.
 
+    Args:
+        ms: Measurement set paths or URLs, in dispatch order.
+        partition_columns: Columns used to partition each measurement set.
+        data_group: Visibility data group within each node.
+        field_names: Field selection, or ``None`` for all fields.
+        spw_names: Spectral window selection, or ``None`` for all windows.
+        scan_names: Scan selection, or ``None`` for all scans.
+        freq_min: Inclusive lower channel frequency in Hz.
+        freq_max: Inclusive upper channel frequency in Hz.
+        check_telescope: Check that the telescope supports baseline grouping.
+        quack: Distinct timestamps to discard from each end of a scan.
+        phase_dir: Explicit mosaic tangent point. Multiple field centres
+            otherwise use their barycentre.
+        channels_per_image: Channels per output band. Zero, -1 or ``None``
+            uses the number of distinct frequency grids as the band count.
+        columns: Additional columns required in every selected node.
+        visibility_columns: Optional visibility expression and uncertainty
+            columns to validate against the selected data group.
+
     Returns:
         ``(derived, selected, all_freqs, vis_col, wgt_col)``: ``derived`` is
         JSON-serialisable (``max_blength``, ``max_uvw``, ``max_freq``,
@@ -1054,10 +1072,13 @@ TIME_PLAN_VERSION = 1  # time IDs distinguish scans by their chronological integ
 
 
 def read_scratch_record(scratch_url: str) -> dict | None:
-    """The validity record pass 1 left in a scratch's root attrs, or None.
+    """Read the validity record written when pass 1 finishes.
 
-    None means the scratch was written by a pfb-imaging without records, or
-    pass 1 did not finish: the record is written last.
+    Args:
+        scratch_url: Root of the scratch Zarr store.
+
+    Returns:
+        Decoded record, or ``None`` for a missing, incomplete or unreadable record.
     """
     try:
         raw = zarr.open_group(scratch_url, mode="r").attrs.get("pass1")
@@ -1110,6 +1131,14 @@ def scratch_time_plan_diff(record: dict, scratch_url: str, concat_row: bool) -> 
     In an old whole-node scratch a time parent could contain independent nodes
     that reused a scan name. Splitting such a parent can change the mean time
     of a collapsed band. Baseline-group pieces from the same node stay together.
+
+    Args:
+        record: Decoded pass 1 validity record.
+        scratch_url: Scratch store to inspect for legacy time groups.
+        concat_row: Whether to collapse time blocks into one image per band.
+
+    Returns:
+        Reason to rebuild, or ``None`` if the time plan is compatible.
     """
     version = record.get("time_plan_version")
     if version == TIME_PLAN_VERSION:
@@ -1143,6 +1172,12 @@ def pass1_inputs(**kwargs) -> dict:
     Sequences become lists and MS paths are absolute. A beam model given as an
     object (tests pass BeamWizards) cannot be compared: it gets a fresh uuid, so
     it never matches (an ``id`` can be reused after garbage collection).
+
+    Args:
+        **kwargs: Inputs affecting the selection, calibration and scratch layout.
+
+    Returns:
+        Normalised values to store and compare when deciding whether to reuse pass 1.
     """
     out = {}
     for k, v in kwargs.items():
@@ -1178,7 +1213,21 @@ def image_geometry(
     weight_on_image_grid,
     max_fov_rad,
 ):
-    """The image grid and the counts grid, from the data's extent and the CLI.
+    """Plan image, PSF and density grids from the selected visibility extent.
+
+    Args:
+        max_blength: Longest projected baseline in metres.
+        max_uvw: Longest three-dimensional baseline in metres.
+        max_freq: Highest selected frequency in Hz.
+        field_of_view: Requested image diameter in degrees.
+        super_resolution_factor: Oversampling relative to Nyquist.
+        cell_size: Explicit pixel size in arcseconds, overriding the oversampling.
+        nx: Requested first image dimension in pixels.
+        ny: Requested second image dimension in pixels.
+        psf_oversize: PSF size relative to the image.
+        min_padding: Minimum grid padding factor.
+        weight_on_image_grid: Accumulate densities on the padded image grid.
+        max_fov_rad: Field radius in radians for a reusable density grid.
 
     Returns:
         dict: ``nx``, ``ny``, ``nx_psf``, ``ny_psf``, ``cell_n``, ``cell_rad``,
@@ -1318,6 +1367,11 @@ def chronological_time_ids(
 
     Different observations can reuse scan numbers. Blocks share an ID only when
     the scan and its selected integration times coincide, including across SPWs.
+
+    Args:
+        scan_times: Scan name and ordered integration timestamps per node.
+        integrations_per_image: Block length. Zero, -1 and ``None`` group
+            all integrations of a node into one block.
     """
     node_blocks = []
     for scan_name, times in scan_times:
@@ -1403,8 +1457,16 @@ def imager(
     model_column: str | None = None,
     uvw_engine: str = "auto",
 ):
-    """
-    Initialise Stokes data products for imaging
+    """Grid selected visibilities into a Stokes image tree for deconvolution.
+
+    Pass 1 writes calibrated data to scratch. Pass 2 applies imaging weights
+    and produces the requested images. See ``pfb imager --help`` for the
+    selection, weighting and output options.
+
+    Args:
+        ms: Input measurement sets.
+        output_filename: Base name for the image tree and derived products.
+        keep_ray_alive: Leave Ray running for subsequent Python calls.
     """
     # for logging options
     opts_dict = locals().copy()
@@ -1764,7 +1826,7 @@ def imager(
     grid_radec = radec_new if radec_new is not None else field_centres[0]
 
     # A cached pass 1 needs no UVW synthesis. Target coordinates are resolved even on reuse.
-    named_target = target is not None and len(target.split(",")) != 2
+    named_target = target is not None and "," not in target
     rephase = not reuse and radec_new is not None and not all(same_phase_centre(radec_new, fc) for fc in field_centres)
     if named_target and importlib.util.find_spec("pyrap") is None:
         log.error_and_raise(
@@ -1782,21 +1844,6 @@ def imager(
                     log.error_and_raise(f"{ms[ims]}: {e}", type(e))
         log_uvw_plans(log, ms, uvw_plans)
 
-    def target_offset(time_out):
-        """(l0, m0) of --target w.r.t. the tangent point, at time_out (unix s)."""
-        if target is None:
-            return 0.0, 0.0
-        tmp = target.split(",")
-        if len(tmp) == 2:
-            tradec = parse_sky_coords(target)
-        else:
-            # named body known to astropy; get_coordinates expects MJD seconds
-            from pfb_imaging.utils.astrometry import get_coordinates
-
-            tradec = np.array(get_coordinates(to_mjd_time(time_out), target=target))
-        ell, emm = radec_to_lm(tradec, grid_radec)
-        return float(ell), float(emm)
-
     # shared imaging geometry, and the grid pass 1 grids the counts on
     geom = image_geometry(max_blength, max_uvw, max_freq, **geom_kw)
     nx, ny, nx_psf, ny_psf = geom["nx"], geom["ny"], geom["nx_psf"], geom["ny_psf"]
@@ -1812,7 +1859,7 @@ def imager(
         )
 
     # a --target is resolved at the ends and middle of the track: a named body moves
-    offsets = {target_offset(t) for t in derived["times"]}
+    offsets = {target_offset(target, grid_radec, t) for t in derived["times"]}
     # before anything is computed: a scratch serves every image within --max-field-of-view
     try:
         image_reach_deg = check_image_extent(nx, ny, cell_rad, offsets, max_fov_rad)
@@ -2326,7 +2373,7 @@ def imager(
             # ra/dec: the common tangent point (all nodes agree after phase-centre
             # resolution above); time_out is the mean of the collapsed nodes' times
             time_out = float(np.mean([info["time_out"] for info in infos]))
-            l0, m0 = target_offset(time_out)
+            l0, m0 = target_offset(target, grid_radec, time_out)
             work.append(
                 (
                     out_name,
@@ -2345,7 +2392,7 @@ def imager(
             )
     else:
         for name, info in node_info.items():
-            l0, m0 = target_offset(info["time_out"])
+            l0, m0 = target_offset(target, grid_radec, info["time_out"])
             meta = {k: info[k] for k in ("bandid", "timeid", "time_out")}
             meta.update(ra=float(grid_radec[0]), dec=float(grid_radec[1]), l0=l0, m0=m0)
             meta.update(_sampling_bounds([info], *band_extent[info["bandid"]]))

@@ -1,7 +1,7 @@
 import numpy as np
 from astropy.time import Time
 
-from pfb_imaging.utils.misc import to_unix_time
+from pfb_imaging.utils.coordinates import to_unix_time
 
 
 def test_casacore_vs_astropy(ms_name, ms_meta):

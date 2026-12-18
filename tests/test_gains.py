@@ -6,8 +6,8 @@ import xarray as xr
 from numpy.testing import assert_array_equal
 from rarg_python_patterns.multiton import Multiton
 
+from pfb_imaging.utils.coordinates import to_mjd_time
 from pfb_imaging.utils.gains import check_node_grid, load_node_gains, open_term, term_path
-from pfb_imaging.utils.misc import to_mjd_time
 
 ANTS = ["m000", "m001", "m002"]
 

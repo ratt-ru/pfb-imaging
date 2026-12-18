@@ -7,17 +7,33 @@ from logging import Logger
 import numpy as np
 import xarray as xr
 
-from pfb_imaging.utils.misc import to_mjd_time
+from pfb_imaging.utils.coordinates import to_mjd_time
 from pfb_imaging.utils.msv4 import wrapped_angle_diff
 
 
 def same_phase_centre(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether two RA/Dec pairs coincide to the imaging tolerance of one nanoradian."""
+    """Compare phase centres, wrapping right ascension at zero.
+
+    Args:
+        a: First RA and declination in radians.
+        b: Second RA and declination in radians.
+
+    Returns:
+        True if both coordinates agree to within one nanoradian.
+    """
     return bool(np.all(wrapped_angle_diff(a, b) <= 1e-9))
 
 
 def baseline_antennas(node: xr.DataTree, names: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Map both baseline coordinates into this partition's antenna table."""
+    """Map both baseline coordinates into this partition's antenna table.
+
+    Args:
+        node: MSv4 partition with antenna names for both ends of each baseline.
+        names: Unique antenna names in table order, including every baseline antenna.
+
+    Returns:
+        Two int32 index arrays in baseline order, one per end.
+    """
     order = np.argsort(names)
     names = names[order]
     a1 = order[np.searchsorted(names, node.baseline_antenna1_name.values)].astype(np.int32)
@@ -29,7 +45,14 @@ Position = tuple[float, float, float]  # WGS84 latitude, longitude (rad), height
 
 
 def validate_uvw_engine(requested: str) -> None:
-    """Reject unsupported engines even when rephasing is unnecessary."""
+    """Reject unsupported engines even when rephasing is unnecessary.
+
+    Args:
+        requested: Engine name, one of ``auto``, ``katpoint`` or ``measures``.
+
+    Raises:
+        ValueError: The name is unknown.
+    """
     if requested not in ("auto", "katpoint", "measures"):
         raise ValueError(f"Unknown --uvw-engine {requested!r}")
 
@@ -230,7 +253,17 @@ def _track_samples(
 
 
 def uvw_probe_sample(node: xr.DataTree, uvw: xr.DataArray, *, defer: bool) -> UVWProbe | None:
-    """Collect independent arrays only. In a live tree the two guards can wait for a match."""
+    """Sample recorded baselines for UVW engine selection.
+
+    Args:
+        node: Live MSv4 partition with station positions and times.
+        uvw: Recorded coordinates in metres, ordered by time, baseline and axis.
+        defer: Collect centroid and track checks now if selection will happen
+            after the tree closes. A live tree can defer them until a match.
+
+    Returns:
+        A detached probe or None if no usable cross baseline was found.
+    """
     antennas = node["antenna_xds"]
     a1, a2 = baseline_antennas(node, antennas.antenna_name.values)
     sample = _uvw_samples(uvw, a1 != a2)
@@ -345,7 +378,13 @@ def choose_uvw_plan(
 
 
 def log_uvw_plans(log: Logger, ms: list[str], plans: dict[int, UVWPlan]) -> None:
-    """Log the UVW engine choice once per distinct plan, naming MSs only for short lists."""
+    """Log the UVW engine choice once per distinct plan, naming MSs only for short lists.
+
+    Args:
+        log: Destination for the preflight summary.
+        ms: Measurement set names in input order.
+        plans: Plans keyed by zero-based index into ``ms``.
+    """
     by_plan = {}
     for ims, plan in sorted(plans.items()):
         key = (plan.engine, plan.direct, bool(plan.differential_times), plan.sampled)

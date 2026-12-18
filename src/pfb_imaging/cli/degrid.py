@@ -30,10 +30,8 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="numba-cache-dir",
-    info="Implicit output ensuring the numba cache location is mounted. "
-    "The cache defaults to a per-user directory under the system temp directory. "
-    "Override it by setting the NUMBA_CACHE_DIR environment variable.",
-    implicit="/tmp/numba",
+    info="Stimela mount hint for the Numba cache. The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.",
+    implicit="/tmp/numba-cache",
     must_exist=False,
     mkdir=False,
     path_policies={"write_parent": True},
@@ -41,9 +39,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="beam-cache-dir",
-    info="Implicit output ensuring the beam cache location is mounted. "
-    "The cache defaults to a per-user directory under /tmp. "
-    "Override it by setting the MBEAMS_CACHE_DIR environment variable.",
+    info="Stimela mount hint for beam data. The runtime uses /tmp/mbeams-cache-UID unless MBEAMS_CACHE_DIR is set.",
     implicit="/tmp/mbeams-cache",
     must_exist=False,
     path_policies={"write_parent": True},
@@ -273,9 +269,7 @@ def degrid(
     nthreads: Annotated[
         int | None,
         typer.Option(
-            help="Number of threads used to scale vertically (for FFTs and gridding). "
-            "Each dask thread can in principle spawn this many threads. "
-            "Will attempt to use half the available threads by default.",
+            help="Gridding threads per Ray Serve replica. Defaults to half the logical CPU count.",
             rich_help_panel="Performance",
         ),
     ] = None,

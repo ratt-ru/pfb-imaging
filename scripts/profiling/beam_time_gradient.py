@@ -220,7 +220,7 @@ def beams(args):
     from meerkat_beams.utils import BeamWizard
 
     from pfb_imaging.utils.beam import BEAM_FREQ_EXTRAPOLATION, BEAM_PA_TOLERANCE_DEG
-    from pfb_imaging.utils.misc import to_mjd_time
+    from pfb_imaging.utils.coordinates import to_mjd_time
 
     scratch = xr.open_datatree(args.scratch, engine="zarr", chunks=None, cache=False)
     # band frequencies from the pieces (the .dt need not exist yet): the extreme

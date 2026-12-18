@@ -2,7 +2,7 @@
 
 Each visibility's imaging weight is multiplied by a Student-t factor
 
-    tau = (dof + 2) / (dof + |r|^2 w_fit) / g(dof)
+``tau = (dof + 2) / (dof + |r|^2 w_fit) / g(dof)``
 
 where ``r`` is the residual against a transferred model. Its precision
 ``w_fit = noise_weight * D_min / D`` uses the propagated inverse variance of
@@ -86,6 +86,12 @@ def gauss_mean_tau(dof: float) -> float:
 
     Equals ``(dof + 2) / 2 * exp(z) E1(z)`` with ``z = dof / 2``; dividing tau by it
     makes tau average 1 over Gaussian noise.
+
+    Args:
+        dof: Positive Student-t degrees of freedom.
+
+    Returns:
+        Mean unnormalised L2 factor for a complex Gaussian residual.
     """
     z = dof / 2
     if z < 600:  # neither factor over- or underflows

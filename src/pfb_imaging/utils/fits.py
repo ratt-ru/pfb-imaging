@@ -1,3 +1,9 @@
+"""Export imager DataTrees, restored images and high-cadence cubes to FITS.
+
+Use :func:`dt2fits` for a stored band variable, :func:`write_fits` for an
+in-memory image and :func:`write_fits_vars` for a high-cadence Zarr cube.
+"""
+
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,8 +16,9 @@ from astropy.time import Time
 from astropy.wcs import WCS
 
 from pfb_imaging import pfb_version
-from pfb_imaging.utils.hci_xradio import NATIVE_DIMS, HciArray
-from pfb_imaging.utils.misc import fitcleanbeam, to_unix_time
+from pfb_imaging.hci.xradio import NATIVE_DIMS, HciArray
+from pfb_imaging.utils.coordinates import to_unix_time
+from pfb_imaging.utils.gaussian import fitcleanbeam
 
 # FITS axis keywords that must be removed/renumbered when changing dimensionality
 FITS_AXIS_KEYWORDS = ("CTYPE", "CRVAL", "CRPIX", "CDELT", "CUNIT", "NAXIS")
@@ -21,7 +28,16 @@ STOKES_FITS_INDEX = {"I": 1, "Q": 2, "U": 3, "V": 4}
 
 
 def image_header(wcs, fits_shape, unit):
-    """Build a primary header in the card order required by StreamingHDU."""
+    """Build a float32 primary header in the card order required by StreamingHDU.
+
+    Args:
+        wcs: Astropy world coordinate system for the image.
+        fits_shape: Axis lengths in FITS order, starting with X and Y.
+        unit: Brightness unit for the BUNIT card.
+
+    Returns:
+        An Astropy FITS header with the image dimensions and WCS cards.
+    """
     hdr = fits.Header()
     hdr["SIMPLE"] = True
     hdr["BITPIX"] = -32
@@ -44,11 +60,10 @@ POLAXIS_COMMENT = "Stokes of each plane; the STOKES axis is not linear"
 def fits_stokes_axis(stokes):
     """CRVAL and CDELT of the FITS STOKES axis for planes stored in IQUV order.
 
-    A FITS STOKES axis is linear, so it labels a selection only when the
-    selection's codes are evenly spaced. IV is (CDELT 3). IQV and IUV are not:
-    they keep their planes, unpadded, and fall back to CDELT 1 from the first
-    plane, which mislabels the later planes. Callers then record the true
-    labels in the POLAXIS card.
+    A linear axis labels evenly spaced selections exactly. For example,
+    IV has CDELT 3. IQV and IUV keep their planes unpadded and use
+    CDELT 1 from the first plane, which mislabels later planes.
+    Callers then record the true labels in the POLAXIS card.
 
     Args:
         stokes: Ordered Stokes labels of the image planes, e.g. ``["I", "V"]``.
@@ -63,10 +78,13 @@ def fits_stokes_axis(stokes):
 
 
 def stokes_axis_warning(stokes):
-    """Warning for a selection the FITS STOKES axis mislabels, or None.
+    """Explain any discrepancy between the requested and displayed Stokes labels.
 
     Args:
         stokes: Ordered Stokes labels of the image planes.
+
+    Returns:
+        A warning message or None if the FITS axis labels every plane correctly.
     """
     crval, cdelt, exact = fits_stokes_axis(stokes)
     if exact:
@@ -81,7 +99,25 @@ def stokes_axis_warning(stokes):
 
 
 def hci_fits_header(out_times, out_freqs, ra, dec, stokes, nx, ny, cell_deg, obs_label):
-    """Reference header for the five-dimensional HCI scaffold."""
+    """Describe a high-cadence cube in FITS axis order.
+
+    Time and frequency use the smallest adjacent spacing on each axis,
+    or a step of one for a singleton axis.
+
+    Args:
+        out_times: Integration times in MJD seconds.
+        out_freqs: Band frequencies in Hz.
+        ra: Right ascension at the reference pixel in degrees.
+        dec: Declination at the reference pixel in degrees.
+        stokes: Ordered plane labels from I, Q, U and V.
+        nx: Width in pixels.
+        ny: Height in pixels.
+        cell_deg: Pixel size in degrees. Right ascension decreases with X.
+        obs_label: Observation label for OBSLABEL, or None to omit it.
+
+    Returns:
+        A FITS header with sky, integration, frequency and Stokes axes.
+    """
     if out_freqs.size > 1:
         delta_freq = np.diff(out_freqs).min()
     else:
@@ -349,8 +385,8 @@ def _mean_beam_params(cds, weight):
 
     The fallback for a cube that stores no PSFs. It approximates the fit to the
     mean PSF, which is wider when the PSF rotates across the track. The position
-    angle is an axial mean (of 2 * BPA) in fitcleanbeam's [0, 180) deg range, so
-    10 and 170 deg average to 0, not 90. Images without a beam (NaN) carry no weight.
+    angle is an axial mean modulo 180 degrees. For example, 10 and 170 degrees
+    average to 0 degrees. Images without a beam (NaN) carry no weight.
 
     Args:
         cds: HCI dataset with ``psf_maj``, ``psf_min`` and ``psf_pa`` in degrees.
@@ -403,7 +439,7 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
         store: Output zarr store.
         fits_vars: Variables to export (``cube``, ``dirty``, ``psf``, ``psf2``, ``beam_weight``,
             ``weight_grid``, ``cube_mean``). ``cube``, ``dirty``, ``psf`` and ``cube_mean`` carry a
-            BEAMS table (see :func:`hci_beams_table`).
+            BEAMS table when per-image fits are available (see :func:`hci_beams_table`).
         fits_output_folder: Destination directory (must exist).
         images_per_chunk: TIME read granularity.
         log: Logger.
@@ -483,6 +519,17 @@ def write_fits_vars(store: str, fits_vars: list[str], fits_output_folder: Path, 
 
 
 def to4d(data):
+    """Prepend singleton axes until an array has four dimensions.
+
+    Args:
+        data: Array with one to four dimensions.
+
+    Returns:
+        The original four-dimensional array or a view with leading singleton axes.
+
+    Raises:
+        ValueError: If the input has zero or more than four dimensions.
+    """
     if data.ndim == 4:
         return data
     elif data.ndim == 2:
@@ -496,6 +543,24 @@ def to4d(data):
 
 
 def save_fits(data, name, hdr, overwrite=True, dtype=np.float32, beams_hdu=None, yx_order=False):
+    """Write an image or cube in FITS order, optionally with a BEAMS extension.
+
+    Args:
+        data: Image array with spatial axes last. A cube has leading axes
+            ``(band, corr)``. For a single band, these may be reduced to
+            ``(corr,)`` or omitted for a single plane.
+        name: Output file path.
+        hdr: Primary FITS header, typically from :func:`set_wcs`.
+        overwrite: Replace an existing file at the destination.
+        dtype: Numeric dtype for the output pixels.
+        beams_hdu: Optional binary table of per-plane restoring resolutions.
+        yx_order: Set True for ``(..., ny, nx)`` arrays from the imager.
+            The default expects ``(..., nx, ny)``.
+
+    Raises:
+        ValueError: If the array has zero or more than four dimensions.
+        OSError: If the destination exists and overwrite is False.
+    """
     hdu = fits.PrimaryHDU(header=hdr)
     if yx_order:
         # data is already (..., ny, nx) = FITS row-major layout (wiki D19);
@@ -534,25 +599,39 @@ def set_wcs(
     m0=0.0,
     stokes=None,
 ):
-    """
-    cell_x/y - cell sizes in degrees
-    nx/y - number of x and y pixels
-    radec - right ascention and declination in radians
-    freq - frequencies in Hz
-    stokes - ordered polarization labels of the image planes; they set the
-        STOKES axis and its length
-    ncorr - number of image planes when stokes is omitted (default 1);
-        given with stokes, it must equal len(stokes)
-    unit - Jy/beam or Jy/pixel
-    gausspar - MFS beam parameters in degrees
-    ms_time - measurement set time
-    time_is_unix - if True, ms_time is already in unix seconds (MSv4/.dt
-        convention); otherwise it is MSv2 MJD seconds and is shifted to unix
-    header - if True, return a header, otherwise return a WCS object
-    casambm - if True, add the CASAMBM keyword to the header
-    l0/m0 - image-centre offset from the tangent point in radians (--target).
-        CRVAL stays the tangent point; CRPIX shifts so the centre pixel lands
-        on the target direction (facets share CRVAL and differ in CRPIX).
+    """Build a four-axis SIN projection for an image or frequency cube.
+
+    Offsets move the reference pixel while keeping the tangent point fixed.
+    For a Stokes selection that cannot be represented by a linear axis, the
+    header records the true labels in POLAXIS.
+
+    Args:
+        cell_x: Pixel width in degrees. Right ascension decreases with X.
+        cell_y: Pixel height in degrees. Declination increases with Y.
+        nx: Width in pixels.
+        ny: Height in pixels.
+        radec: Right ascension and declination of the tangent point in radians.
+        freq: Frequency in Hz, or an array of channel frequencies in Hz.
+            The linear axis uses the first spacing and the middle channel as reference.
+        unit: Brightness unit for the BUNIT card.
+        gausspar: Restoring Gaussian as major and minor FWHM in pixels and
+            position angle in radians. The header uses the first Stokes plane.
+        gausspars: Per-band Gaussian parameters of shape ``(nband, 3)`` in the same units.
+        ms_time: Observation time in MJD seconds by default, used for DATE-OBS and UTC_TIME.
+        time_is_unix: Set True for Unix seconds from the imager's ``.dt`` store.
+        header: Return a FITS header when True, or the WCS alone when False.
+        casambm: Include the CASAMBM card for a multi-resolution BEAMS table.
+        ncorr: Number of Stokes planes. Defaults to the number of labels or one.
+        l0: Eastward direction cosine of the image centre relative to the tangent point.
+        m0: Northward direction cosine of the image centre relative to the tangent point.
+        stokes: Ordered Stokes labels. The default starts at I with unit steps.
+
+    Returns:
+        An Astropy FITS header or WCS for RA, Dec, frequency and Stokes.
+
+    Raises:
+        ValueError: If ``ncorr`` disagrees with the number of Stokes labels or
+            :func:`add_beampars` rejects the Gaussian parameters.
     """
 
     w = WCS(naxis=4)
@@ -635,16 +714,25 @@ def set_wcs(
 
 
 def add_beampars(hdr, gausspar, gausspars=None, unit2deg=1.0):
-    """
-    Add beam keywords to header.
-    gausspar - MFS beam pars
-    gausspars - beam pars for cube
-    unit2deg - conversion factor to convert BMAJ/BMIN to degrees
+    """Add restoring resolutions to a FITS header in place.
 
-    PA is passed in radians and follows the parametrisation in
+    Each triple contains the major and minor FWHM followed by the position
+    angle in radians. The header stores all three in degrees. Rows containing
+    NaN are skipped.
 
-    pfb/utils/misc/gaussian2d
+    Args:
+        hdr: FITS header to update.
+        gausspar: Triple for BMAJ, BMIN and BPA, or None. For a two-dimensional
+            array only its first row is used.
+        gausspars: Optional ``(nband, 3)`` array for numbered cards starting at 1.
+        unit2deg: Factor converting each FWHM to degrees.
 
+    Returns:
+        The updated header.
+
+    Raises:
+        ValueError: If a one-dimensional ``gausspar`` has length other than three
+            or ``gausspars`` is supplied with other than two dimensions.
     """
     if gausspar is not None:
         if not isinstance(gausspar, np.ndarray):
@@ -674,20 +762,17 @@ def add_beampars(hdr, gausspar, gausspars=None, unit2deg=1.0):
 
 
 def create_beams_table(beams_data, cell2deg):
-    """
-    Add a BEAMS subtable to a FITS file.
+    """Build a FITS BEAMS extension from labelled restoring Gaussian parameters.
 
-    Parameters:
-    -----------
-    filename : str
-        The FITS file to modify
-    beams_data : dict
-        Dictionary containing arrays for:
-        - chan_id: Channel indices
-        - pol_id: Polarization indices
-        - bmaj: Major axis values (in pixels)
-        - bmin: Minor axis values (in pixels)
-        - bpa: Position angles (in radians)
+    Args:
+        beams_data: xarray DataArray with dimensions ``(band, corr, bpar)``.
+            The BMAJ and BMIN labels select FWHM axes in pixels. BPA selects
+            the position angle in radians.
+        cell2deg: Pixel size in degrees.
+
+    Returns:
+        An Astropy binary table with axes and angles in degrees and zero-based
+        CHAN and POL indices.
     """
     # Create the columns for the BEAMS table
     nband = beams_data.band.size
@@ -725,6 +810,15 @@ def create_beams_table(beams_data, cell2deg):
 
 @ray.remote
 def rdt2fits(*args, **kwargs):
+    """Run :func:`dt2fits` as a Ray task using ``rdt2fits.remote(...)``.
+
+    Args:
+        *args: Positional arguments to :func:`dt2fits`.
+        **kwargs: Keyword arguments to :func:`dt2fits`.
+
+    Returns:
+        A Ray object reference that resolves to the column name.
+    """
     return dt2fits(*args, **kwargs)
 
 
@@ -743,32 +837,37 @@ def dt2fits(
     drop_bands=None,
     psfpars_var="PSFPARSN",
 ):
-    """Render a band-node variable from the imager ``.dt`` DataTree to FITS.
+    """Export a variable from the imager DataTree to FITS for each output time.
 
-    Sources band-stacked data from the ``.dt`` store (one group per output image
-    ``band{b}_time{t}``) and reuses the access-agnostic helpers
-    :func:`set_wcs`/:func:`save_fits`/:func:`create_beams_table`.
+    Bands are ordered by band ID. Each multi-frequency synthesis (MFS)
+    image combines the retained bands using their weight sums. Files use the
+    lowercase column name in ``<outname>_<column>_time<t>[_mfs].fits``.
+    Existing files are replaced.
 
     Args:
-        store_url: path/URL of the ``.dt`` store.
-        column: band-node data variable to render (e.g. ``"DIRTY"``).
-        outname: output basename; files are ``<outname>_<column>_time{t}[_mfs].fits``.
-        norm_wsum: divide by wsum (Jy/beam) vs weighted Jy/pixel.
-        do_mfs, do_cube: which products to write.
-        psfpars_mfs: optional ``{timeid: (ncorr, 3)}`` MFS beam params.
-        force_unit: override the BUNIT header.
-        extra_hdr: optional dict of extra FITS header cards stamped into every
-            written header.
-        drop_bands: optional list of ``bandid`` values to exclude from the cube
-            and from every MFS reduction (image sum, wsum, ``freq_mfs``). Bands
-            are omitted, not zeroed, so a non-edge drop leaves a non-uniform
-            FITS frequency axis -- see issue #302.
-        psfpars_var: band variable supplying the cube BEAMS table and
-            ``BMAJ{i}`` cards. ``"PSFPARSF"`` publishes a restored image's final
-            resolution instead of the native ``"PSFPARSN"``.
+        store_url: Path or URL of the ``.dt`` store.
+        column: Band variable to export, such as ``DIRTY``.
+        outname: Output path prefix.
+        norm_wsum: Divide each band by its weight sum for Jy/beam. Set False
+            for already normalised images, which default to Jy/pixel.
+        otype: Numeric dtype for FITS pixels.
+        nthreads: Accepted for compatibility. This function does not set thread counts.
+        do_mfs: Write an MFS image per output time.
+        do_cube: Write a frequency cube per output time.
+        psfpars_mfs: Optional mapping from time ID to ``(ncorr, 3)`` restoring
+            parameters in pixels, pixels and radians.
+        force_unit: Override BUNIT. An empty string denotes dimensionless data.
+        extra_hdr: Additional header cards for each image and cube.
+        drop_bands: Band IDs to omit from cubes and MFS reductions. Interior
+            gaps cannot be represented exactly on a linear FITS frequency axis.
+        psfpars_var: Band variable for the cube's per-plane BEAMS table and
+            numbered header cards. Use ``PSFPARSF`` for the final restored resolution.
 
     Returns:
-        The rendered ``column`` name.
+        The requested column name, even if no band contains that variable.
+
+    Raises:
+        AssertionError: If an MFS parameter array has shape other than ``(ncorr, 3)``.
     """
     basename = outname + "_" + column.lower()
     # explicit None check: force_unit="" (dimensionless, e.g. BEAM) is a valid override
@@ -940,12 +1039,13 @@ def write_fits(
     Args:
         data: ``(ncorr, ny, nx)`` or ``(nband, ncorr, ny, nx)``, (Y, X)-ordered.
         name: output path.
-        meta: dict with ``cell_deg``, ``nx``, ``ny``, ``radec``, ``freq``,
-            ``time_out``, ``l0`` and ``m0``. ``freq`` is scalar for an MFS image
-            and an array for a cube. ``stokes`` gives the ordered polarization labels.
+        meta: Mapping with ``cell_deg``, ``nx``, ``ny``, ``radec`` in radians,
+            ``freq`` in Hz, ``time_out`` in Unix seconds and direction cosines
+            ``l0`` and ``m0``. Supply a scalar frequency for an MFS image or
+            an array for a cube. Optional ``stokes`` gives the ordered plane labels.
         unit: BUNIT value.
-        gausspar: ``(3,)`` MFS beam in pixel units for the BMAJ/BMIN/BPA cards.
-        gausspars: ``(nband, 3)`` per-plane beams in pixel units.
+        gausspar: Major and minor FWHM in pixels and position angle in radians for the MFS image.
+        gausspars: Per-band resolutions of shape ``(nband, 3)`` in the same units.
         beams_hdu: optional BEAMS table from :func:`beams_table`.
         extra_hdr: extra header cards.
         otype: output dtype.
