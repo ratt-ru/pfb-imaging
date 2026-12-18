@@ -31,7 +31,7 @@ def gauss_cov(gausspar: ArrayLike) -> np.ndarray:
     """Convert an elliptical Gaussian to a spatial covariance matrix.
 
     Args:
-        gausspar: Major and minor FWHM in grid units, followed by the
+        gausspar (:data:`~numpy.typing.ArrayLike`): Major and minor FWHM in grid units, followed by the
             position angle in radians counterclockwise from positive Y.
 
     Returns:
@@ -126,10 +126,10 @@ def convolve2gaussres(
         xx: Centred X coordinates from ``np.meshgrid(x, y, indexing="ij")``.
         yy: Matching Y coordinates. Both grids stay in X, Y order even
             when the image uses Y, X order.
-        gaussparf: Target major and minor FWHM in grid units, then position
+        gaussparf (:data:`~numpy.typing.ArrayLike`): Target major and minor FWHM in grid units, then position
             angle in radians. Supply one triple or one per plane.
         nthreads: Threads for the Fourier transforms.
-        gausspari: Initial resolution in the same format as the target.
+        gausspari (:data:`~numpy.typing.ArrayLike` or None): Initial resolution in the same format as the target.
             Omit for an unconvolved component image.
         pfrac: Fraction of each axis to add as zero padding, split across
             both ends and rounded to an efficient FFT size. Without padding,
@@ -218,7 +218,7 @@ def gaussian2d(
     Args:
         xin: Two-dimensional grid of X coordinates.
         yin: Matching grid of Y coordinates.
-        gausspar: Major and minor FWHM in grid units, followed by the
+        gausspar (:data:`~numpy.typing.ArrayLike`): Major and minor FWHM in grid units, followed by the
             position angle in radians counterclockwise from positive Y.
         normalise: Scale samples to sum to one. Otherwise the Gaussian
             has unit amplitude at the origin.

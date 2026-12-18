@@ -294,10 +294,10 @@ def log_exceptions(func: F) -> F:
     carries the remote traceback in its message, so that lands in the file too.
 
     Args:
-        func: A front-end entry point that calls ``log_to_file``.
+        func (collections.abc.Callable): A front-end entry point that calls ``log_to_file``.
 
     Returns:
-        The wrapped function.
+        collections.abc.Callable: The wrapped function with the same signature.
     """
 
     @functools.wraps(func)

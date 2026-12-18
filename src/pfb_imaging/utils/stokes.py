@@ -63,8 +63,8 @@ def stokes_expr_funcs(product, pol, nc, wgt_mode, jones_ndim):
         jones_ndim: 5 for scalar or diagonal jones, 6 for full 2x2 jones (weight_data's layout).
 
     Returns:
-        Tuple of (vis_fns, wgt_fns): equal-length tuples of plain functions
-        ordered I, Q, U, V. Diag functions take
+        The pair ``(vis_fns, wgt_fns)`` of equal-length function tuples
+        ordered I, Q, U, V. Diagonal functions take
         (x00, x01, x10, x11, jp00, jp11, jq00, jq11); full-jones functions
         take (x00, x01, x10, x11, jp00, jp01, jp10, jp11, jq00, jq01, jq10, jq11).
 

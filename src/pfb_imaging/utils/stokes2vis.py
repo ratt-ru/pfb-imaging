@@ -193,7 +193,7 @@ def partition_beam(
     """The stored image-plane response ``B/n`` of a piece or reduced partition.
 
     Places the field-centred ``BEAM_SMALL`` on the image grid
-    (:func:`beam_on_image_grid`) and folds in the wgridder's ``1/n``; without a
+    (:func:`~pfb_imaging.utils.beam.beam_on_image_grid`) and folds in the wgridder's ``1/n``; without a
     ``BEAM_SMALL`` (no aperture beam) the response is ``1/n`` alone. ``n`` is
     computed on exactly ducc's pixel coordinates, absolute w.r.t. the tangent
     point with the ``--target`` offset included, which is why every ducc call on

@@ -128,7 +128,7 @@ def ensure_model_columns(
     Raises:
         ValueError: If `dt` holds no visibility datasets, or if its partitions
             have differing `(nchan, ncorr)` shapes.
-        ColumnCreationError: From `sync_msv2`, if a column is still absent after
+        xarray_ms.errors.ColumnCreationError: If a column is still absent after
             creation. Canonical MAIN names (`MODEL_DATA`, `CORRECTED_DATA`,
             `DATA`) need xarray-ms >= 0.4.0a8, which fixed
             ratt-ru/xarray-ms#171; before that they were skipped silently.
@@ -227,9 +227,9 @@ def build_region_masks(model_ds: xr.Dataset, region_file: str | None) -> list[Re
             detects, or `None` for a single all-ones mask.
 
     Returns:
-        Float64 masks cropped to their own bounding boxes (see `RegionMask`):
-        the remainder first, then one per region. The no-region mask is a
-        full-grid, zero-strided all-ones -- see below.
+        Float64 masks cropped to their bounding boxes, starting with the
+        remainder and followed by one mask per region. Without a region
+        file the result is a single zero-stride mask covering the full grid.
 
     Raises:
         ValueError: If two regions overlap.

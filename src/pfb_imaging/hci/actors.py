@@ -374,7 +374,7 @@ class HciWorkerImpl:
             next_item: The item the driver will send next, or None.
 
         Returns:
-            (result, mem): the image result dict plus ``time_index``/``band_index``, and the
+            A pair ``(result, mem)`` containing the image with its time and band indices and the
             post-gc ``task_memory()`` telemetry with the call's times: ``wall_s``/``cpu_s`` (the
             whole call; CPU counts the prefetch thread), ``read_s`` (this item's read, wherever
             it ran), ``wait_s`` (time this call blocked on it: the unhidden part of the read) and

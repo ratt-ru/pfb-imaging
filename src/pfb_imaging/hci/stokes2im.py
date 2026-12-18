@@ -264,8 +264,9 @@ def image_item(
             (beam division, accumulation, rms and the PSF fit).
 
     Returns:
-        Dict of numpy arrays in output dtypes: ``cube`` ``(nstokes, ny, nx)``,
-        Optional ``dirty``, ``psf``, ``weight_grid`` and ``beam_weight`` images, per-Stokes
+        A dictionary of NumPy arrays in the output dtypes. It includes
+        ``cube`` of shape ``(nstokes, ny, nx)``, optional ``dirty``, ``psf``, ``weight_grid``
+        and ``beam_weight`` images, per-Stokes values for
         ``weight``/``rms``/``nonzero``/``psf_maj``/``psf_min``/``psf_pa`` (degrees),
         and scalars ``orig_phase_dir_ra``/``orig_phase_dir_dec``/``time_mjd``/``freq_out``.
     """

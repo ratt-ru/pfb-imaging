@@ -187,9 +187,9 @@ def baseline_group_masks(is_ext, antenna_names, ant1_names, ant2_names):
         ant2_names: (nbaseline,) baseline_antenna2_name values.
 
     Returns:
-        {label: int index array}, in GROUP_LABELS order, ascending within each
-        array. Groups with no baselines are omitted entirely, so a pure-MeerKAT
-        selection returns {"MM": ...} rather than two empty entries.
+        A dictionary mapping each nonempty group to an ascending array of
+        baseline indices. Keys follow ``GROUP_LABELS`` order. A pure MeerKAT
+        selection has only the ``MM`` key.
     """
     lookup = {str(n): bool(e) for n, e in zip(np.asarray(antenna_names).astype(str), is_ext)}
     e1 = np.array([lookup[str(n)] for n in np.asarray(ant1_names).astype(str)])
