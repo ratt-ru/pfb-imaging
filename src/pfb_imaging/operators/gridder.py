@@ -499,7 +499,8 @@ def residual_from_partitions(
         ``bresidual = bdirty - Σ_p beam_p · G_pᵀ W_p G_p (beam_p * model)`` when
         ``bdirty`` is given.
     """
-    resize_thread_pool(nthreads)
+    # The worker may share the driver's process. Both gridder calls receive
+    # nthreads through _ducc_geom, leaving the process-wide DUCC pool alone.
     ncorr, ny, nx = dirty.shape
     convim = np.zeros_like(dirty)
     bconvim = np.zeros_like(dirty) if bdirty is not None else None

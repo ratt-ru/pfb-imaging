@@ -79,14 +79,12 @@ class _BandWorkerImpl:
 
         _load_tbb()
         if not in_process:
-            # Ray owns its worker thread. The local path borrows the caller's in _map.
+            # deferred: only a Ray actor owns the process-wide DUCC pool
+            from ducc0.misc import resize_thread_pool
+
             set_numba_threads(nthreads)
+            resize_thread_pool(nthreads)
 
-        # deferred: worker-side setup; keeps driver-side import light
-        # resize ducc thread pool for worker
-        from ducc0.misc import resize_thread_pool
-
-        resize_thread_pool(nthreads)
         self._nthreads = nthreads
         self._clock = CallClock()
         # PFB_CPROFILE_DIR / PFB_MEMRAY_DIR captures for the actor's life;
@@ -515,7 +513,8 @@ class BandWorkerPool:
         nband: Number of imaging bands.
         nthreads: Number of compute threads per band. A single band applies
             this Numba limit only during worker calls and restores the caller's
-            thread count afterwards.
+            thread count afterwards. It passes the requested count to DUCC
+            operations without resizing the caller's process-wide pool.
     """
 
     def __init__(self, nband, nthreads=1):

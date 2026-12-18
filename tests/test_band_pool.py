@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import ray
 from ducc0.fft import r2c
+from ducc0.misc import thread_pool_size
 from numpy.testing import assert_allclose
 
 from pfb_imaging.operators.band_worker import BandWorkerPool
@@ -58,20 +59,23 @@ def test_band_pool_hands_back_the_same_pool_for_one_nband(band_pool):
 
 
 def test_single_band_worker_borrows_the_calling_thread() -> None:
-    """The local worker uses its own Numba budget only while handling a call."""
+    """Local calls scope the Numba budget and preserve the driver's DUCC pool."""
     original = numba.get_num_threads()
-    caller = min(2, numba.config.NUMBA_NUM_THREADS)
+    ducc_threads = thread_pool_size()
+    worker = 2 if ducc_threads == 1 else 1
+    caller = 1 if worker == 2 else min(2, numba.config.NUMBA_NUM_THREADS)
     try:
         numba.set_num_threads(caller)
-        pool = BandWorkerPool(1, nthreads=1)
+        pool = BandWorkerPool(1, nthreads=worker)
         assert pool.actors is None
         assert numba.get_num_threads() == caller
+        assert thread_pool_size() == ducc_threads
 
         # Probe the mask at dispatch without compiling a dictionary.
         pool._local.psi_dot = lambda image: numba.get_num_threads()
         coeffs = np.empty((1, 1, 2, 2))
         pool.psi_dot(np.zeros((1, 2, 2)), coeffs)
-        np.testing.assert_array_equal(coeffs, 1)
+        np.testing.assert_array_equal(coeffs, min(worker, numba.config.NUMBA_NUM_THREADS))
         assert numba.get_num_threads() == caller
 
         with pytest.raises(ValueError, match="even image dimensions"):
