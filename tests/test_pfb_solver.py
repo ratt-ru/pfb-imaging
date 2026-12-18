@@ -42,7 +42,7 @@ def _solver(b, hess=None, hessnorm=1.0, **kwargs):
 
     nband, ny, nx = b.shape
     reg = L1(IdentityPsi(nband, nx, ny))
-    fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0, gamma=0.45)
+    fb = ForwardBackward(tol=1e-10, maxit=5000, verbosity=0)
     return PFBSolver(
         hess if hess is not None else IdOp(),
         PCG(tol=1e-12, maxit=200, minit=1, verbosity=0),
