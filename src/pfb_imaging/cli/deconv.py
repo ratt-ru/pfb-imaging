@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 import typer
 from hip_cargo import (
     Directory,
+    File,
     ListStr,
     StimelaMeta,
     parse_list_str,
@@ -117,9 +118,10 @@ def deconv(
         ),
     ] = False,
     minor_cycle: Annotated[
-        Literal["sara", "ista"],
+        Literal["sara", "ista", "airi"],
         typer.Option(
-            help="Which minor cycle algorithm to use.",
+            help="Which minor cycle algorithm to use. "
+            "airi uses a shelf of learned denoisers as the prox of the backward step.",
             rich_help_panel="PFB",
         ),
     ] = "sara",
@@ -454,6 +456,45 @@ def deconv(
             rich_help_panel="ForwardBackward",
         ),
     ] = True,
+    airi_shelf: Annotated[
+        File | None,
+        typer.Option(
+            parser=parse_upath,
+            help="CSV of sigma,network rows naming the AIRI denoisers. "
+            "Each network is an ONNX file trained at noise level sigma. "
+            "Relative network paths resolve against the CSV's directory. "
+            "Required by --minor-cycle airi.",
+            rich_help_panel="AIRI",
+        ),
+        StimelaMeta(
+            must_exist=True,
+            path_policies={
+                "access_parent": True,
+            },
+        ),
+    ] = None,
+    airi_device: Annotated[
+        Literal["cpu", "cuda"],
+        typer.Option(
+            help="Device for the AIRI denoisers. "
+            "cuda needs the onnxruntime-gpu build and falls back to the CPU without it.",
+            rich_help_panel="AIRI",
+        ),
+    ] = "cpu",
+    airi_tile_size: Annotated[
+        int | None,
+        typer.Option(
+            help="Denoise in tiles with this many pixels a side to bound memory. Denoises whole images by default.",
+            rich_help_panel="AIRI",
+        ),
+    ] = None,
+    airi_tile_margin: Annotated[
+        int,
+        typer.Option(
+            help="Overlap in pixels on each side of an AIRI tile, discarded after denoising.",
+            rich_help_panel="AIRI",
+        ),
+    ] = 16,
     pm_tol: Annotated[
         float,
         typer.Option(
@@ -615,6 +656,10 @@ def deconv(
         fb_verbose=fb_verbose,
         fb_report_freq=fb_report_freq,
         acceleration=acceleration,
+        airi_shelf=airi_shelf,
+        airi_device=airi_device,
+        airi_tile_size=airi_tile_size,
+        airi_tile_margin=airi_tile_margin,
         pm_tol=pm_tol,
         pm_maxit=pm_maxit,
         pm_verbose=pm_verbose,

@@ -65,9 +65,11 @@ cabs:
       minor-cycle:
         info:
           Which minor cycle algorithm to use.
+          airi uses a shelf of learned denoisers as the prox of the backward step.
         choices:
         - sara
         - ista
+        - airi
         default: sara
         metadata:
           rich_help_panel: PFB
@@ -410,6 +412,42 @@ cabs:
         default: true
         metadata:
           rich_help_panel: ForwardBackward
+      airi-shelf:
+        info:
+          CSV of sigma,network rows naming the AIRI denoisers.
+          Each network is an ONNX file trained at noise level sigma.
+          Relative network paths resolve against the CSV's directory.
+          Required by --minor-cycle airi.
+        dtype: Optional[File]
+        metadata:
+          rich_help_panel: AIRI
+        must_exist: true
+        path_policies:
+          access_parent: true
+      airi-device:
+        info:
+          Device for the AIRI denoisers.
+          cuda needs the onnxruntime-gpu build and falls back to the CPU without it.
+        choices:
+        - cpu
+        - cuda
+        default: cpu
+        metadata:
+          rich_help_panel: AIRI
+      airi-tile-size:
+        info:
+          Denoise in tiles with this many pixels a side to bound memory.
+          Denoises whole images by default.
+        dtype: Optional[int]
+        metadata:
+          rich_help_panel: AIRI
+      airi-tile-margin:
+        info:
+          Overlap in pixels on each side of an AIRI tile, discarded after denoising.
+        dtype: int
+        default: 16
+        metadata:
+          rich_help_panel: AIRI
       pm-tol:
         info:
           Tolreance of power method

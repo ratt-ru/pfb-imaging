@@ -170,3 +170,47 @@ def power_method(aop, imsize, b0=None, tol=1e-5, maxit=250, verbosity=1, report_
         if verbosity:
             log.info(f"Success, converged after {k} iterations. beta = {beta:.3e}")
     return beta, b
+
+
+def band_power_method(aop, imsize, tol=1e-5, maxit=250, verbosity=1, report_freq=25):
+    """Estimate the dominant eigenvalue of each band of a band-diagonal operator.
+
+    One operator application per iteration serves every band: each band's
+    iterate is normalised on its own, so band ``b`` converges to the top
+    eigenvalue of its own block. The loop stops when every band's Rayleigh
+    quotient has settled.
+
+    Args:
+        aop: Linear operator on a band, Y, X cube that does not couple bands.
+            Its output buffer can be reused on successive calls.
+        imsize: Shape ``(nband, ny, nx)`` of the cube.
+        tol: Stop when the largest relative change in a band's Rayleigh quotient reaches this tolerance.
+        maxit: Maximum number of operator applications.
+        verbosity: Zero for silence, one for final status, two for progress.
+        report_freq: Positive interval between progress messages.
+
+    Returns:
+        The estimated dominant eigenvalue of each band, shape ``(nband,)``.
+    """
+    nband = imsize[0]
+    bp = np.random.default_rng(42).standard_normal(imsize)
+    bp /= np.linalg.norm(bp.reshape(nband, -1), axis=1)[:, None, None]
+    beta = np.ones(nband)
+    eps = 1.0
+    k = 0
+    while eps > tol and k < maxit:
+        b = aop(bp)
+        betap = beta
+        flat_b = b.reshape(nband, -1)
+        beta = np.einsum("ij,ij->i", bp.reshape(nband, -1), flat_b)
+        bnorm = np.linalg.norm(flat_b, axis=1)
+        eps = float(np.max(np.abs(beta - betap) / np.maximum(np.abs(betap), np.finfo(float).tiny)))
+        # a band whose operator is zero keeps a zero iterate and a zero eigenvalue
+        bp[...] = b / np.where(bnorm > 0, bnorm, 1.0)[:, None, None]
+        k += 1
+        if not k % report_freq and verbosity > 1:
+            log.info(f"At iteration {k} eps = {eps:.3e}")
+    if verbosity:
+        status = "Maximum iterations reached" if k == maxit else f"Success, converged after {k} iterations"
+        log.info(f"{status}. eps = {eps:.3e}, beta = " + " ".join(f"{x:.3e}" for x in beta))
+    return beta

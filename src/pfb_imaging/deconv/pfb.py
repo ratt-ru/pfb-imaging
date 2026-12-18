@@ -7,6 +7,7 @@ import numpy as np
 from pfb_imaging.deconv import Regulariser
 from pfb_imaging.operators import LinearOperator, require_protocol
 from pfb_imaging.opt import BackwardSolver, ForwardSolver
+from pfb_imaging.opt.power_method import band_power_method
 from pfb_imaging.opt.power_method import power_method_numba as power_method
 from pfb_imaging.utils import inplace
 from pfb_imaging.utils import logging as pfb_logging
@@ -95,6 +96,9 @@ class PFBSolver:
         gamma: PFB step size for ``xtilde = model + gamma * update``.
         hessnorm: Spectral norm of ``hess``. If omitted, the solver starts the
             power method from a fixed Gaussian vector and multiplies the estimate by 1.05.
+            A regulariser with ``calibrate`` instead gets each band's norm from a
+            per-band power method, unless ``hess.couples_bands`` is true, and
+            ``hessnorm`` is then not used.
         l1_reweight_from: Arm reweighting after this many major cycles
             (negative disables).
         maxreweight: Cap for ``ReweightOnConverge``.
@@ -154,7 +158,33 @@ class PFBSolver:
         # weights being armed -- last() arms them after the solve (#427)
         self._solved_reweighted = False
 
-        if hessnorm is None:
+        # a regulariser that sets its own strength from the step's inputs (AIRI)
+        # needs the backward step size, and a step per band so that each band's
+        # calibration sees its own Hessian (D73)
+        self._calibrate = getattr(prox, "calibrate", None)
+        self._band_norms = None
+        if self._calibrate is not None and getattr(backward_alg, "step_factor", None) is None:
+            raise TypeError(
+                f"prox {type(prox).__name__} calibrates from the backward step size, "
+                f"which {type(backward_alg).__name__} does not take as a gradient step (`step_factor`)"
+            )
+        if self._calibrate is not None and not getattr(hess, "couples_bands", False):
+            if hessnorm is not None:
+                log.info(f"{type(prox).__name__} needs one Hessian norm per band; hess_norm = {hessnorm} is not used")
+            log.info("Finding the spectral norm of each band's Hessian approximation")
+            self._band_norms = band_power_method(
+                reusing_dot(hess, model),
+                model.shape,
+                tol=pm_tol,
+                maxit=pm_maxit,
+                verbosity=pm_verbose,
+                report_freq=pm_report_freq,
+            )
+            if not np.all(self._band_norms > 0):
+                raise ValueError(f"every band needs a positive Hessian norm, got {self._band_norms}")
+            # inflated like the global estimate: the driver caches it for later runs of any preset
+            hessnorm = 1.05 * float(self._band_norms.max())
+        elif hessnorm is None:
             log.info("Finding spectral norm of Hessian approximation")
             hessnorm, _ = power_method(
                 reusing_dot(hess, model),
@@ -168,7 +198,9 @@ class PFBSolver:
         self.hess_norm = hessnorm
         log.info(f"Using hess_norm = {hessnorm:.3e}")
 
-        backward_alg.setup(prox, hessnorm)
+        backward_alg.setup(prox, hessnorm if self._band_norms is None else self._band_norms)
+        if self._band_norms is None:
+            self._band_norms = np.full(model.shape[0], hessnorm)
 
         self._reweight_cb = None
         if hasattr(prox, "update_weights") and hasattr(prox, "reweight_active"):
@@ -251,6 +283,10 @@ class PFBSolver:
     def backward(self, lam: float) -> np.ndarray:
         """Apply the proximal step to ``model + gamma * update``.
 
+        A regulariser with ``calibrate`` is calibrated first, from the step's
+        target, the update and each band's backward step in units of
+        ``gamma / hessnorm_b``.
+
         Args:
             lam: Regularisation strength for this major cycle.
 
@@ -263,6 +299,10 @@ class PFBSolver:
         self._solved_reweighted = self._armed
         self._install_grad()
         xtilde = self._form_xtilde()
+        if self._calibrate is not None:
+            # each band's step in units of 1/L_b, with L_b = hessnorm_b / gamma its gradient's Lipschitz constant
+            step = np.ravel(self.backward_alg.step) * self._band_norms / self._gamma
+            self._calibrate(xtilde, self._update, step)
         try:
             self._model = self.backward_alg.solve(self._model, lam)
             self.model_change = inplace.rel_diff(self._model, xtilde, self._update, -self._gamma)

@@ -9,7 +9,8 @@ and issue #185):
 - `hess` satisfies `operators.LinearOperator` (e.g. `HessTreeRay`)
 - `forward_alg` satisfies `opt.ForwardSolver` (e.g. `PCG`)
 - `backward_alg` satisfies `opt.BackwardSolver` (`PrimalDual`, `ForwardBackward`)
-- `prox` satisfies `deconv.Regulariser` (`prox.L21`, `prox.L1`; owns its weights)
+- `prox` satisfies `deconv.Regulariser` (`prox.L21`, `prox.L1`, `prox.airi.AIRI`;
+  owns its weights or, for AIRI, its denoisers)
 
 Per-band state is co-located: one `operators.band_worker.BandWorkerPool`
 worker process per band holds the band's Hessian, wavelet dictionary and
@@ -27,8 +28,9 @@ methods/attributes. To contribute an algorithm:
 
 1. Write a regulariser: a plain class with `psi`, `nu` and
    `prox(v, vout, lam, sigma=1.0)` = `prox_{(lam/sigma) g}(v/sigma)` in-place.
-   Optional fast paths (`dual_update`, the worker-held `dual_step`) and reweighting hooks
-   (`init_reweighting`/`update_weights`/`reweight_active`) are sniffed, not required.
+   Optional fast paths (`dual_update`, the worker-held `dual_step`), reweighting hooks
+   (`init_reweighting`/`update_weights`/`reweight_active`) and `calibrate` (a regulariser
+   that sets its own strength each backward step, as AIRI does) are sniffed, not required.
 2. Register a factory in `deconv/presets.py` mapping CLI options to a `PFBSolver`.
 3. Algorithms that do not decompose as forward/prox implement the
    `DeconvSolver` Protocol (`first/forward/backward/last`) directly instead.

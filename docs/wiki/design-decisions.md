@@ -2999,6 +2999,70 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `::test_l2_reads_the_fit_weighting_before_ray`, `::test_l2_refusals_before_ray`,
   `tests/test_deconv.py::test_fit_weighting_reads_the_band_attrs`.
 
+### D73 — AIRI is a regulariser inside the backward solve, calibrated from the update
+
+- **Context:** #174 (Tariq Blecher, with a forward-backward design by Yassine Mhiri on the
+  `airi` branch) added an `airi` driver that applied a shelf of AIRI denoisers once to
+  `x̃ = model + γ·update`. Its noise heuristic was `rms(residual)/sqrt(2·hessnorm)`. It ran
+  torch through onnx2torch, and it denoised the band mean and copied the result to every band.
+  A single denoise of `x̃` drops the Hessian metric that makes the backward step
+  preconditioned. Since #269, `pfb deconv` composes `PFBSolver(hess, forward, backward, prox)`
+  from presets, and `ForwardBackward` with an `IdentityPsi` regulariser reduces to
+  `x = prox(x − τ∇(x))`.
+- **Decision:**
+  - AIRI is a `Regulariser`, `prox.airi.AIRI`, whose `prox` is the denoiser. `make_airi`
+    pairs it with `ForwardBackward(acceleration=False, step_factor=1)`, so the denoiser is
+    the prox of an FB solve of `min_x ½γ⁻¹‖x − x̃‖²_H + R(x)`.
+  - Each band steps `γ/hessnorm_b`, from a per-band power method that `PFBSolver` runs for a
+    calibrating regulariser, unless a frequency prior couples the bands.
+  - Each band is denoised with its own noise level, denoiser and scale.
+  - Its strength comes from an optional regulariser hook, `calibrate(x̃, update, step)`, which
+    `PFBSolver.backward` calls before each solve. The noise level is
+    `σ_b = rmsfactor·γ·mad_rms(update_b)·sqrt(step_b)`, with `step_b` band `b`'s FB step in
+    units of `γ/hessnorm_b`, which is 1 under `make_airi`. The driver's λ is ignored.
+  - The denoisers run under onnxruntime, which is in the `full` extra.
+- **Rationale:**
+  - The regulariser seam needs no new driver, and the forward step, exact residual, mop,
+    `.mds` writing and resume all come for free. Only the prox changes, which is what AIRI is.
+  - The noise in `x̃` is that of `γ·update`, and the update tends to the residual in Jy/pixel.
+    So the update gives the noise level in the units the denoiser sees, with no `hessnorm`
+    conversion, and per band.
+  - A shared step `1/L` would give band `b` only `h_b/L` of a step, and the solve would land
+    at noise `σ_b·sqrt(L/h_b)`: low-weight bands over-regularised (found in review of #468).
+  - At step `1/L_b` and `H_b ≈ hessnorm_b·I` the first FB iteration is one denoise of `x̃`
+    at exactly σ_b. A learned denoiser acts like an MMSE denoiser at a fixed σ, not a prox,
+    so at the default step 2 it would be fed about twice the noise it is told to remove.
+    The `sqrt(step)` factor keeps the fixed point at other steps for a true prox. The
+    derivation is in `deconv-primer.md`.
+  - FISTA momentum on a denoiser that is not an exact prox can diverge.
+  - onnxruntime takes and returns numpy, has wheels for every CI leg (x86_64 and aarch64,
+    cp311–cp314) and needs only flatbuffers, protobuf and packaging. torch with onnx2torch is
+    a much heavier stack for the same inference. It went into `full` rather than a new extra
+    because a separate extra would need its own pre-flight declaration, Docker build
+    argument and CI install flag for one wheel of about 17 MB.
+- **Consequences:**
+  - `PFBSolver` refuses a calibrating regulariser on a backward solver without a gradient
+    step (`step_factor`), so `PrimalDual` cannot run AIRI.
+  - AIRI always runs the per-band power method; a cached or user `--hess-norm` is not used.
+    `solver.hess_norm` stays `1.05·max_b hessnorm_b`, the meaning the driver's cache expects.
+  - With `--gp-length-scale` all bands share the global norm, and the preset warns that
+    low-weight bands are then over-regularised.
+  - `--opt-backend`, `--acceleration`, l1 reweighting and the SARA dictionary options do
+    nothing under `airi`. The preset warns about the ones a user is likely to set.
+  - GPU inference needs `onnxruntime-gpu` installed in place of `onnxruntime`. Both provide
+    the same module. `--airi-device cuda` falls back to the CPU with a warning when CUDA is
+    unavailable.
+  - The shelf is trained on white noise, while the update's noise is shaped by the PSF and
+    `H⁻¹`. `rmsfactor` tunes the mismatch.
+  - In the container, the shelf's networks are visible only when they sit under the CSV's
+    directory, which is the directory that gets mounted. Relative paths in the CSV resolve
+    against it.
+- **Source:** `src/pfb_imaging/prox/airi.py`, `src/pfb_imaging/deconv/presets.py`
+  (`make_airi`), `src/pfb_imaging/deconv/pfb.py` (`PFBSolver`),
+  `src/pfb_imaging/opt/power_method.py` (`band_power_method`),
+  `src/pfb_imaging/opt/forward_backward.py` (`step_factor`, per-band `setup`), `tests/test_airi.py`;
+  supersedes #174.
+
 ## Known debt
 
 - **Dense counts grids are twice the size they need to be.** `_accumulate_counts` folds
@@ -3033,7 +3097,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
 - v1 driver limits: single time node and single correlation asserted
   (`core/deconv.py`); joint-pol and dynamic models are future work.
 - kclean is designed for (OneShot backward + Clark/Hogbom-as-prox fits the Protocols)
-  but not implemented; `PRESETS` has only `sara`/`ista`.
+  but not implemented; `PRESETS` has `sara`, `ista` and `airi`.
 - The PD inner loop round-trips the driver per iteration (grad + 2 Psi calls per band);
   visible overhead on small images (~3 s/major-cycle at 308²). Acceptable at production
   scale; an in-worker backward loop would change the prox's band coupling and is NOT

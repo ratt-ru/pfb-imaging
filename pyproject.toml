@@ -74,6 +74,10 @@ full = [
     "numexpr>=2.10.1 ; python_version >= '3.11'",
     "ducc0>=0.35.0 ; python_version >= '3.11'",
     "jax[cpu]>=0.4.31 ; python_version >= '3.11'",
+    # Runs the AIRI denoiser shelf (deconv --minor-cycle airi). Wheels for x86_64 and
+    # aarch64 on every Python we support, with light dependencies. For GPU inference
+    # swap in onnxruntime-gpu, which provides the same module.
+    "onnxruntime>=1.20 ; python_version >= '3.11'",
     # fsspec resolves s3:// URLs (utils/naming, core/hci, core/degrid) through
     # s3fs lazily. It used to arrive incidentally via dask-ms[s3]; with dask-ms
     # gone it has to be requested directly.
@@ -282,6 +286,8 @@ test = [
     "pytest-timeout>=2.3",
     # tests/test_memprof.py; also the optional PFB_MEMRAY_DIR profiler
     "memray>=1.20.0",
+    # builds the tiny ONNX denoisers the AIRI tests run (tests/test_airi.py)
+    "onnx>=1.17 ; python_version >= '3.11'",
 ]
 
 [tool.uv]
