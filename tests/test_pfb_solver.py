@@ -9,6 +9,7 @@ from pfb_imaging.deconv.presets import make_sara
 from pfb_imaging.operators.psi import IdentityPsi
 from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
+from pfb_imaging.opt.power_method import power_method, power_method_numba
 from pfb_imaging.prox import l21
 from pfb_imaging.prox.l1 import L1
 
@@ -85,8 +86,8 @@ def test_one_major_cycle_diagonal_hess():
     assert solver.reweight_active is True
 
 
-def test_power_method_when_hessnorm_none() -> None:
-    """Estimate the norm reproducibly without touching NumPy's global random stream."""
+def test_power_method_starting_vectors() -> None:
+    """Fresh starts are reproducible and explicit starts belong to the caller."""
     b = np.zeros((1, 8, 8))
     solver = _solver(b, hessnorm=None, pm_verbose=0)
     # The identity has norm one, so only the safety factor remains.
@@ -98,6 +99,16 @@ def test_power_method_when_hessnorm_none() -> None:
     first, second = [_solver(b, hess=hess, hessnorm=None, pm_maxit=1, pm_verbose=0).hess_norm for _ in range(2)]
     assert first == pytest.approx(second, rel=1e-13)
     np.testing.assert_equal(np.random.get_state(), state)
+
+    # The last coordinate is the eigenvector for eigenvalue 2.
+    b0 = np.zeros_like(b)
+    b0.flat[-1] = -3.0
+    original = b0.copy()
+    for estimate in (power_method, power_method_numba):
+        value, vector = estimate(hess.dot, b.shape, b0=b0, maxit=1, verbosity=0)
+        np.testing.assert_array_equal(b0, original)
+        assert value == pytest.approx(2.0)
+        assert_allclose(vector, original / 3.0)
 
 
 def test_reweight_on_converge_counter():
