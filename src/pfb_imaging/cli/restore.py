@@ -19,13 +19,13 @@ from hip_cargo import (
 @stimela_output(
     dtype="File",
     name="mfs-image",
-    info="",
+    info="Restored multi-frequency synthesis FITS image for the first time bin (output k).",
     implicit="{current.output-filename}_{current.product}_{current.suffix}_kimage_time0_mfs.fits",
 )
 @stimela_output(
     dtype="File",
     name="image",
-    info="",
+    info="Restored FITS frequency cube for the first time bin (output K).",
     implicit="{current.output-filename}_{current.product}_{current.suffix}_kimage_time0.fits",
 )
 @stimela_output(
@@ -51,9 +51,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="numba-cache-dir",
-    info="Implicit output ensuring the numba cache location is mounted. "
-    "The cache defaults to a per-user directory under the system temp directory. "
-    "Override it by setting the NUMBA_CACHE_DIR environment variable.",
+    info="Stimela mount hint for the Numba cache. The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.",
     implicit="/tmp/numba",
     must_exist=False,
     mkdir=False,

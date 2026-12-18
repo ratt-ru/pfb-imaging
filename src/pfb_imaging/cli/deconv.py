@@ -53,9 +53,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="numba-cache-dir",
-    info="Implicit output ensuring the numba cache location is mounted. "
-    "The cache defaults to a per-user directory under the system temp directory. "
-    "Override it by setting the NUMBA_CACHE_DIR environment variable.",
+    info="Stimela mount hint for the Numba cache. The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.",
     implicit="/tmp/numba",
     must_exist=False,
     mkdir=False,

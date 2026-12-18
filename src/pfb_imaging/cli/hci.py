@@ -51,9 +51,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="numba-cache-dir",
-    info="Implicit output ensuring the numba cache location is mounted. "
-    "The cache defaults to a per-user directory under /tmp. "
-    "Override it by setting the NUMBA_CACHE_DIR environment variable.",
+    info="Stimela mount hint for the Numba cache. The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.",
     implicit="/tmp/numba-cache",
     must_exist=False,
     mkdir=False,
@@ -62,9 +60,7 @@ from hip_cargo import (
 @stimela_output(
     dtype="Directory",
     name="beam-cache-dir",
-    info="Implicit output ensuring the beam cache location is mounted. "
-    "The cache defaults to a per-user directory under /tmp. "
-    "Override it by setting the MBEAMS_CACHE_DIR environment variable.",
+    info="Stimela mount hint for beam data. The runtime uses /tmp/mbeams-cache-UID unless MBEAMS_CACHE_DIR is set.",
     implicit="/tmp/mbeams-cache",
     must_exist=False,
     path_policies={"write_parent": True},

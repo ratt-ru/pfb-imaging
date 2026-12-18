@@ -506,9 +506,8 @@ cabs:
       numba-cache-dir:
         dtype: Directory
         info:
-          Implicit output ensuring the numba cache location is mounted.
-          The cache defaults to a per-user directory under the system temp directory.
-          Override it by setting the NUMBA_CACHE_DIR environment variable.
+          Stimela mount hint for the Numba cache.
+          The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.
         implicit: '/tmp/numba'
         must_exist: false
         mkdir: false
