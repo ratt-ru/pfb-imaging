@@ -83,6 +83,19 @@ with that, each established by breaking it:
 
 `tests/test_band_pool.py` pins the reuse equivalence. Why each of these holds: **D44**.
 
+### Checking wavelet kernel bounds
+
+To diagnose filter reads under parallel Numba, run the existing wavelet comparisons
+with bounds checking and a fresh cache. This keeps the normal development cache intact.
+
+```bash
+NUMBA_CACHE_DIR="$(mktemp -d)" NUMBA_BOUNDSCHECK=1 NUMBA_FULL_TRACEBACKS=1 uv run pytest tests/test_wavelets.py
+```
+
+Keep JIT enabled for this check. Inlining unrolled filters into `prange` previously
+let Numba move reads of longer filters outside their length checks. Even the
+two-tap Haar filter could then read a third tap while producing correct coefficients.
+
 ### Dependency groups: `dev` and `test`, with the extras as the heavy axis
 
 Two groups, as in the hip-cargo template: `dev` is tooling (ruff, pre-commit, tbump, mypy,
