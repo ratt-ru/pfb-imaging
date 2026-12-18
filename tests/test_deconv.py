@@ -702,7 +702,36 @@ def mop_ds(tmp_path_factory):
     The dataset is lazily zarr-backed (chunks=None): a consumer that needs to
     write must take its own copy, not write through this fixture.
     """
-    return _run_mop(tmp_path_factory.mktemp("mop_shared"), "mop_shared")
+    folder = tmp_path_factory.mktemp("mop_shared")
+    previous = folder / "mop_shared_I_main_mopped.mds"
+    _previous_mop(previous)
+    ds = _run_mop(folder, "mop_shared")
+    assert not previous.exists()
+    return ds
+
+
+def _previous_mop(path: Path) -> None:
+    xr.Dataset(
+        {"coefficients": ("comps", [1.0])}, coords={"location_x": ("comps", [1]), "location_y": ("comps", [2])}
+    ).to_zarr(path)
+
+
+def test_clear_mopped_mds(tmp_path: Path) -> None:
+    """Only the reserved model output is cleared, even with sibling directories."""
+    from pfb_imaging.core.deconv import _clear_mopped_mds
+
+    path = tmp_path / "out_I_main_mopped.mds"
+    regular = tmp_path / "out_I_main.mds"
+    _previous_mop(regular)
+    _previous_mop(path)
+    _clear_mopped_mds(str(path))
+    assert regular.exists() and not path.exists()
+
+    path.mkdir()
+    (path / "other").touch()
+    with pytest.raises(FileExistsError, match="unrecognised"):
+        _clear_mopped_mds(str(path))
+    assert (path / "other").exists()
 
 
 @pytest.mark.slow
@@ -720,7 +749,8 @@ def test_mop_writes_mopped_products_by_default(mop_ds):
 @pytest.mark.slow
 def test_no_mop_writes_neither_product(tmp_path):
     """It costs a forward solve and a gridding sweep, so it must be skippable."""
-    ds = _run_mop(tmp_path, "mop_off", mop=False)
+    _previous_mop(tmp_path / "mop_off_I_main_mopped.mds")
+    ds = _run_mop(tmp_path, "mop_off", mop=False, mop_mds=True)
 
     assert "MODEL_MOPPED" not in ds
     assert "RESIDUAL_MOPPED" not in ds
@@ -989,6 +1019,9 @@ def test_the_model_fit_does_not_re_enter_the_solver(tmp_path, monkeypatch):
 
     def fake_model_to_ds(*args, **kwargs):
         calls.append(kwargs.get("method"))
+        if kwargs["mds_name"].endswith("_mopped.mds"):
+            Path(kwargs["mds_name"]).mkdir()
+            raise RuntimeError("simulated fit failure after starting the write")
         model = kwargs["model"]
         return np.full_like(np.asarray(model, dtype=np.float64), sentinel)
 
@@ -1012,6 +1045,7 @@ def test_the_model_fit_does_not_re_enter_the_solver(tmp_path, monkeypatch):
         log_directory=str(tmp_path),
     )
 
+    assert not Path(f"{output_filename}_I_main_mopped.mds").exists()
     assert calls == ["box", "box", "box"], f"expected one box fit per major cycle plus the mop, got {calls}"
 
     dt = xr.open_datatree(f"{output_filename}_I.dt", engine="zarr", chunks=None)

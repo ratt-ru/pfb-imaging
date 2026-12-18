@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import time
+from glob import has_magic
 
 import numpy as np
 import psutil
@@ -22,7 +23,7 @@ from pfb_imaging.utils import inplace
 from pfb_imaging.utils import logging as pfb_logging
 from pfb_imaging.utils.fits import dt2fits, save_fits, set_wcs
 from pfb_imaging.utils.memprof import PhaseClock, dump_timeline, profile_env
-from pfb_imaging.utils.naming import set_output_names
+from pfb_imaging.utils.naming import set_output_names, uri_and_fs
 
 log = pfb_logging.get_logger("DECONV")
 
@@ -34,6 +35,21 @@ _M_OPTS = ("eta", "eta_mode", "eta_cap", "gp_length_scale", "gp_cap")
 
 # pfb-model-spec fit_image_cube methods for the .mds frequency axis (landmanbester/pfb-model-spec#33)
 FIT_MODES = ("tent", "box", "fakenodes", "Legendre", "poly")
+
+
+def _clear_mopped_mds(path: str, *, partial: bool = False) -> None:
+    """Invalidate an older mop export or clean up a failed write to the cleared path."""
+    fs, url = uri_and_fs(path)
+    if not fs.exists(url):
+        return
+    # Some fsspec backends expand globs in rm. Never recurse into an
+    # unrelated directory that happens to occupy the output name either.
+    if has_magic(url) or not url.endswith("_mopped.mds"):
+        raise ValueError(f"Unsafe mopped model path {url}")
+    if not partial and not all(fs.isdir(f"{url}/{key}") for key in ("coefficients", "location_x", "location_y")):
+        raise FileExistsError(f"Refusing to remove unrecognised mopped model store {url}")
+    log.info(f"Removing mopped model at {url}")
+    fs.rm(url, recursive=True)
 
 
 def _m_signature(opts):
@@ -524,6 +540,11 @@ def deconv(
         if debug:
             _chi2_snapshot(iter0)  # baseline against the starting model
 
+        # Invalidate the old export before publishing a new regular model,
+        # including on runs with --no-mop or --no-mop-mds (#421).
+        mopped_path = f"{basename}_{suffix}_mopped.mds"
+        _clear_mopped_mds(mopped_path)
+
         def write_mds(cube: np.ndarray, path: str) -> None:
             """Fit a component model for degrid without feeding the fit back into the solve (D49)."""
             log.info(f"Writing model to {path}")
@@ -561,6 +582,8 @@ def deconv(
                 )
             except Exception as e:
                 # The .dt products remain usable even when a fit fails.
+                if path == mopped_path:
+                    _clear_mopped_mds(path, partial=True)
                 log.warning(f"Model fit failed for {path} ({type(e).__name__}: {e}).")
 
         # what was last written to each band node's attrs; the mop block writes
@@ -833,7 +856,7 @@ def deconv(
         solver = model = update = residual = bresidual = rhs = residual_mopped_raw = None
         gc.collect()  # the written Datasets' reference cycles (see the write phase)
         if mop and mop_mds:
-            write_mds(model_mopped, f"{basename}_{suffix}_mopped.mds")
+            write_mds(model_mopped, mopped_path)
             phases.lap("mopped model fit")
         model_mopped = None
 
