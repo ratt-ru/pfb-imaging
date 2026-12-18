@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import time
+from collections.abc import Callable
 
 import numpy as np
 import psutil
@@ -92,8 +93,13 @@ def _cached_hess_norm(attrs, opts):
     return float(attrs["hess_norm"])
 
 
-def _grad_with_prior(residual, bresidual, model, hess):
-    """Add the preconditioner's prior term to the data gradient (issue #310).
+def _gradient_products(
+    residual: np.ndarray,
+    bresidual: np.ndarray,
+    model: np.ndarray,
+    prior_dot: Callable[[np.ndarray], np.ndarray] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Separate the solver rhs, data residual and optional corrected diagnostic (D34).
 
     Without ``--eta-in-grad`` the prior lives in ``M`` only, so it reshapes
     each update without entering the objective: the fixed point is the
@@ -115,15 +121,22 @@ def _grad_with_prior(residual, bresidual, model, hess):
         residual: ``(nband, ny, nx)`` apparent data gradient, wsum-normalised.
         bresidual: ``(nband, ny, nx)`` beam-attenuated data gradient.
         model: ``(nband, ny, nx)`` current model.
-        hess: The preconditioner, supplying ``prior_dot``.
+        prior_dot: The preconditioner's prior operator if --eta-in-grad is on.
 
     Returns:
-        ``(residual, bresidual)``, both new arrays. The inputs are untouched --
-        the raw versions of these are what get stored, and storing an
-        eta-inclusive gradient would double-count it on the next resume.
+        The beam-attenuated rhs cube, the summed apparent data residual and
+        the summed prior-corrected apparent gradient (or None). Inputs stay
+        unchanged so a resumed solve never subtracts the prior twice.
     """
-    kinv_m = hess.prior_dot(model)
-    return residual - kinv_m, bresidual - kinv_m
+    if prior_dot is None:
+        return bresidual, residual.sum(axis=0), None
+
+    kinv_m = prior_dot(model)
+    # Reduce the corrected cube before allocating the rhs (D58).
+    gradient_mfs = (residual - kinv_m).sum(axis=0)
+    rhs = bresidual - kinv_m
+    del kinv_m
+    return rhs, residual.sum(axis=0), gradient_mfs
 
 
 @pfb_logging.log_exceptions
@@ -492,31 +505,40 @@ def deconv(
                 f"{stats['lam_min']:.3e} to {stats['lam_max']:.3e}"
             )
 
-        def gradient():
-            """The MFS residual for the statistics and the forward solve's rhs.
+        def report_gradient(iteration: int, *, initial: bool = False) -> tuple[np.ndarray, float, float, float]:
+            """Return the solver rhs, stopping statistics and pure data peak.
 
-            ``residual``/``bresidual`` stay the pure data gradients (what is
-            stored and what the mop solves against); --eta-in-grad corrects copies.
+            With --eta-in-grad, the prior corrects both the beam-attenuated
+            solver rhs and the apparent diagnostic used for λ and stopping.
+            The residual FITS and mop comparison use the pure data residual (#435).
             """
-            if not eta_in_grad:
-                return np.sum(residual, axis=0), bresidual
-            res_g, rhs = _grad_with_prior(residual, bresidual, model, solver.hess)
-            return np.sum(res_g, axis=0), rhs
+            outside = rms_outside_model and (not initial or model.any())
 
-        # the initial gradient came from the tree (or is BDIRTY on a fresh one),
-        # so it is the data term; correct it before the first forward solve
+            def statistics(image: np.ndarray) -> tuple[float, float]:
+                return np.std(image[model_mfs == 0] if outside else image), np.abs(image).max()
+
+            rhs, data_mfs, gradient_mfs = _gradient_products(
+                residual, bresidual, model, solver.hess.prior_dot if eta_in_grad else None
+            )
+            if not initial:
+                save_fits(data_mfs, f"{fits_oname}_{suffix}_residual_{iteration}.fits", hdr_mfs, yx_order=True)
+            data_rms, data_peak = statistics(data_mfs)
+            if gradient_mfs is None:
+                return rhs, data_rms, data_peak, data_peak
+
+            log.info(f"Iter {iteration}: peak residual = {data_peak:.3e}, rms = {data_rms:.3e}")
+            del data_mfs
+            if not initial:
+                save_fits(gradient_mfs, f"{fits_oname}_{suffix}_gradient_{iteration}.fits", hdr_mfs, yx_order=True)
+            rms, peak = statistics(gradient_mfs)
+            return rhs, rms, peak, data_peak
+
+        # The initial gradient came from the tree (or is BDIRTY on a fresh one).
         if eta_in_grad:
             log.info("Including the eta term in the gradient (--eta-in-grad)")
-        residual_mfs, rhs = gradient()
-        # the apparent residual is only ever summed and written: hold it from its
-        # computation to the write, never through a solve
+        diagnostic = "eta-corrected apparent gradient" if eta_in_grad else "residual"
+        rhs, rms, rmax, data_peak = report_gradient(iter0, initial=True)
         residual = None
-
-        if rms_outside_model and model.any():
-            rms = np.std(residual_mfs[model_mfs == 0])
-        else:
-            rms = np.std(residual_mfs)
-        rmax = np.abs(residual_mfs).max()
         # MODEL_BEST is written when a cycle improves on best_rms, so the best
         # model never needs to be held in memory. A resume carries best_rms over
         # from the run that wrote MODEL_BEST (#380); before best_rms was stored,
@@ -529,7 +551,7 @@ def deconv(
         else:
             best_rms, best_rmax = rms, rmax
         diverge_count_curr = 0
-        log.info(f"Iter {iter0}: peak residual = {rmax:.3e}, rms = {rms:.3e}")
+        log.info(f"Iter {iter0}: peak {diagnostic} = {rmax:.3e}, rms = {rms:.3e}")
 
         # --debug: per-iteration per-partition chi2 trajectories, collected into a
         # machine-readable record next to the FITS outputs (D23 debugging aid)
@@ -623,9 +645,8 @@ def deconv(
         mrange = range(iter0, iter0 + niter)
         for k in mrange:
             log.info("Solving for update")
-            # the forward solve consumes the beam-attenuated gradient (D23):
-            # H = B GtWG B, so its rhs is B*r, exactly legacy sara's
-            # `residual *= beam`. Stats/FITS/lambda stay on the apparent residual.
+            # The forward solve uses the beam-attenuated gradient (D23),
+            # including the prior when --eta-in-grad is set (D34).
             solver.first(rhs)
             update = solver.forward(rhs)
             update_mfs = np.mean(update, axis=0)
@@ -660,8 +681,8 @@ def deconv(
             residual, bresidual = residual[:, 0], bresidual[:, 0]
             inplace.scale(residual, 1.0 / wsum)
             inplace.scale(bresidual, 1.0 / wsum)
-            residual_mfs, rhs = gradient()
-            save_fits(residual_mfs, fits_oname + f"_{suffix}_residual_{k + 1}.fits", hdr_mfs, yx_order=True)
+            rmsp, rmaxp = rms, rmax
+            rhs, rms, rmax, data_peak = report_gradient(k + 1)
 
             if debug:
                 _chi2_snapshot(k + 1)
@@ -671,12 +692,6 @@ def deconv(
             solver.last()
             phases.lap("reweight")
 
-            rmsp, rmaxp = rms, rmax
-            if rms_outside_model:
-                rms = np.std(residual_mfs[model_mfs == 0])
-            else:
-                rms = np.std(residual_mfs)
-            rmax = np.abs(residual_mfs).max()
             if modelp is None:
                 eps = solver.model_change
             else:
@@ -729,7 +744,7 @@ def deconv(
             if verbosity:
                 workers.log_telemetry(log)
 
-            log.info(f"Iter {k + 1}: peak residual = {rmax:.3e}, rms = {rms:.3e}, eps = {eps:.3e}")
+            log.info(f"Iter {k + 1}: peak {diagnostic} = {rmax:.3e}, rms = {rms:.3e}, eps = {eps:.3e}")
 
             if eps < tol:
                 # reweight_active is True only once a backward solve has used the
@@ -800,10 +815,7 @@ def deconv(
             bresidual = None  # the mop has no use for the beam-attenuated one
             residual_mopped_mfs = np.sum(residual_mopped_raw, axis=0) / wsum
             save_fits(residual_mopped_mfs, fits_oname + f"_{suffix}_residual_mopped.fits", hdr_mfs, yx_order=True)
-            log.info(
-                f"Mopped peak residual = {np.abs(residual_mopped_mfs).max():.3e} "
-                f"(deconvolved {np.abs(residual_mfs).max():.3e})"
-            )
+            log.info(f"Mopped peak residual = {np.abs(residual_mopped_mfs).max():.3e} (deconvolved {data_peak:.3e})")
 
             for b, n in enumerate(nodes):
                 xr.Dataset(

@@ -16,6 +16,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 import xarray as xr
+from astropy.io import fits
+
+from pfb_imaging.core.deconv import _gradient_products
 
 
 @pytest.mark.slow
@@ -631,15 +634,31 @@ def test_eta_in_grad_is_a_no_op_on_the_first_step_from_a_zero_model(tmp_path):
         output_filename = str(tmp_path / f"eigz{int(flag)}")
         dt_name = f"{output_filename}_I.dt"
         _write_synthetic_dt(dt_name, 32, 32, 64, 1, np.random.default_rng(52))
-        deconv_core(output_filename, eta_in_grad=flag, **_eta_grad_opts())
-        ds = xr.open_datatree(dt_name, engine="zarr", chunks=None)["band0000_time0000"].ds
-        updates[flag] = ds.UPDATE.values.copy()
+        opts = _eta_grad_opts(fits_mfs=True)
+        deconv_core(output_filename, eta_in_grad=flag, **opts)
+        with xr.open_datatree(dt_name, engine="zarr", chunks=None) as dt:
+            bands = [dt[n].ds for n in sorted(dt.children) if n.startswith("band")]
+            updates[flag] = bands[0].UPDATE.values.copy()
+            # The first update is unchanged, but the first nonzero model
+            # separates the data residual from the corrected diagnostic (#435).
+            wsum = sum(b.WSUM.values[0] for b in bands)
+            data = sum(b.RESIDUAL.values[0] for b in bands) / wsum
+            correction = opts["eta"] * sum(b.MODEL.values[0] for b in bands)
+            assert data.any() and correction.any()
+            stem = tmp_path / "fits" / f"eigz{int(flag)}_I_main"
+            for name in ("residual_1", "residual_time0_mfs"):
+                np.testing.assert_allclose(fits.getdata(f"{stem}_{name}.fits").squeeze(), data, rtol=1e-6)
+            gradient = Path(f"{stem}_gradient_1.fits")
+            assert gradient.exists() == flag
+            if flag:
+                np.testing.assert_allclose(fits.getdata(gradient).squeeze(), data - correction, rtol=1e-6)
+                np.testing.assert_allclose(bands[0].attrs["rms"], np.std(data - correction))
 
     np.testing.assert_allclose(updates[False], updates[True], rtol=0, atol=0)
 
 
-def test_grad_with_prior_subtracts_the_prior_term_on_the_normalised_scale():
-    """The scale decision, isolated.
+def test_gradient_products_keep_the_data_residual_separate() -> None:
+    """Only the solver rhs and corrected diagnostic receive the prior (#435).
 
     ``residual``/``bresidual`` reaching the solver are already divided by the
     total wsum, and ``prior_dot`` is defined on that same normalised operator
@@ -648,15 +667,6 @@ def test_grad_with_prior_subtracts_the_prior_term_on_the_normalised_scale():
     ones are what get stored, and storing an eta-inclusive gradient would
     double-count it on every resume.
     """
-    from pfb_imaging.core.deconv import _grad_with_prior
-
-    class _Prior:
-        def __init__(self, eta):
-            self.eta = eta
-
-        def prior_dot(self, x):
-            return self.eta * x
-
     rng = np.random.default_rng(54)
     nband, ny, nx = 2, 4, 4
     residual = rng.standard_normal((nband, ny, nx))
@@ -664,10 +674,15 @@ def test_grad_with_prior_subtracts_the_prior_term_on_the_normalised_scale():
     model = rng.standard_normal((nband, ny, nx))
     r0, b0 = residual.copy(), bresidual.copy()
 
-    r, b = _grad_with_prior(residual, bresidual, model, _Prior(0.25))
+    rhs, data, gradient = _gradient_products(residual, bresidual, model, None)
+    np.testing.assert_array_equal(rhs, b0)
+    np.testing.assert_array_equal(data, r0.sum(axis=0))
+    assert gradient is None
 
-    np.testing.assert_allclose(r, r0 - 0.25 * model, rtol=0, atol=1e-15)
-    np.testing.assert_allclose(b, b0 - 0.25 * model, rtol=0, atol=1e-15)
+    rhs, data, gradient = _gradient_products(residual, bresidual, model, lambda x: 0.25 * x)
+    np.testing.assert_array_equal(data, r0.sum(axis=0))
+    np.testing.assert_allclose(gradient, (r0 - 0.25 * model).sum(axis=0), rtol=0, atol=1e-15)
+    np.testing.assert_allclose(rhs, b0 - 0.25 * model, rtol=0, atol=1e-15)
     np.testing.assert_allclose(residual, r0, rtol=0, atol=0)
     np.testing.assert_allclose(bresidual, b0, rtol=0, atol=0)
 

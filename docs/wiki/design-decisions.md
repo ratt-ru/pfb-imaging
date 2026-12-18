@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T16:24:33Z
-last_verified_commit: d6370ee
+timestamp: 2026-12-18T18:38:10Z
+last_verified_commit: d9d674c
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -1134,14 +1134,21 @@ update it (and this page's `last_verified_commit`) in the same session.
   `--rmsfactor`'s λ is derived from it — so the L1 threshold shifts too. `RESIDUAL`/`BRESIDUAL`
   keep storing the **pure data term** whatever the flag: a resumed run reads `BRESIDUAL` and
   applies the prior itself, so an eta-inclusive stored gradient would double-count on every
-  restart. The flag therefore changes what is *reported* (FITS, rms, λ), not what is stored.
+  restart. Each `residual_<k>.fits` shows the same pure data residual as the final MFS
+  export. With the flag, `gradient_<k>.fits` shows the prior-corrected apparent
+  diagnostic `Σ_b (r_b − (K⁻¹m)_b)` that sets λ, the divergence check and best-model
+  selection. The band attributes `rms` and `rmax` describe this corrected diagnostic
+  with the flag on and the pure data residual with it off. The corresponding
+  `best_rms` and `best_rmax` record those statistics for `MODEL_BEST`.
+  The solver uses the beam-attenuated term in place of `r_b` (D23).
+  The log gives the peak and rms of both images. The mop comparison uses the data peak.
   Combined with D30 this is the knob that makes the frequency prior actual regularisation
   rather than preconditioning — the two are different experiments.
-- **Source:** issue #310; `src/pfb_imaging/core/deconv.py` (`_grad_with_prior`);
+- **Source:** issues #310 and #435; `src/pfb_imaging/core/deconv.py` (`_gradient_products`);
   `src/pfb_imaging/operators/hessian.py` (`prior_dot`, `_prior_s`);
   `tests/test_hess_tree_ray.py::test_prior_dot_is_exactly_the_non_data_part_of_m`,
   `tests/test_deconv.py::test_eta_in_grad_changes_the_update_once_the_model_is_nonzero`,
-  `…_is_a_no_op_on_the_first_step_from_a_zero_model`, `test_grad_with_prior_subtracts_the_prior_term_on_the_normalised_scale`.
+  `…_is_a_no_op_on_the_first_step_from_a_zero_model`, `test_gradient_products_keep_the_data_residual_separate`.
 
 ### D35 — `--mop` stores the near-perfect-residual model, solved fresh at the final model
 
