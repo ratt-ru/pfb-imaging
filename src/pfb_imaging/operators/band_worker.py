@@ -140,7 +140,7 @@ class _BandWorkerImpl:
                 # Match the driver's float64 model at both ducc calls (D27).
                 # UVW and FREQ are already double, MASK stays uint8.
                 for key in ("WEIGHT", "BEAM"):
-                    pds[key].data = np.asarray(pds[key].data, dtype=np.float64)
+                    pds[key] = pds[key].astype(np.float64, copy=False)
                 pds.attrs.update(child.attrs)
                 hess_parts.append(
                     {

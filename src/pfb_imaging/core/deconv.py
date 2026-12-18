@@ -280,8 +280,8 @@ def deconv(
             ValueError,
         )
 
-    # Driver cube assignments below promote the inputs to float64. Only cast
-    # back at the store boundary, one band at a time (D27).
+    # Imager writes all bands at one precision (D27), so the first DIRTY
+    # determines the write dtype. Driver cubes stay float64 throughout.
     tree_dtype = first.DIRTY.dtype
     if tree_dtype == np.float32:
         log.warning(
