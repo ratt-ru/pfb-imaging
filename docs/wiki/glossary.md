@@ -3,8 +3,8 @@ type: Glossary
 title: Domain glossary
 description: The canonical names for the imaging, weighting and deconvolution concepts and for the ways pfb-imaging is installed and run, with the synonyms to avoid.
 tags: [glossary, imager, deconv, datatree, weighting, parallelism, install, extras, container]
-timestamp: 2026-12-17T14:19:26Z
-last_verified_commit: ea980f9
+timestamp: 2026-12-18T13:57:15Z
+last_verified_commit: 6d163c5
 ---
 
 # Domain glossary
@@ -73,6 +73,17 @@ update. Coefficients well above it are penalised less than the unweighted thresh
 below it up to `1 + rmsfactor` times the unweighted threshold. The default shares the image
 estimate across bases. Level mode measures each approximation and detail orientation separately.
 _Avoid_: noise scale (that is L2's), sigma, rms_comps in prose
+
+**Denoiser shelf**:
+The AIRI denoisers a run chooses from, each trained at one noise level, listed with those
+levels in the `--airi-shelf` CSV.
+_Avoid_: network list, model shelf (the model is the sky)
+
+**Denoiser noise level**:
+The noise standard deviation AIRI assigns to one band's image before each backward step,
+estimated from the update. The image is rescaled so it reaches the selected network at that
+network's training noise level.
+_Avoid_: noise scale (that is L2's), coefficient rms, lambda
 
 ## Weighting
 

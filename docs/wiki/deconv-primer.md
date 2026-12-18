@@ -1,10 +1,10 @@
 ---
 type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
-description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
-tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-18T08:26:19Z
-last_verified_commit: da057dd
+description: Maps the preconditioned forward-backward algorithm, the SARA and AIRI priors and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
+tags: [deconvolution, sara, airi, primal-dual, forward-backward, protocols, conventions]
+timestamp: 2026-12-18T13:57:15Z
+last_verified_commit: 6d163c5
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -169,6 +169,47 @@ iterates as the driver-held path to rounding
   modes 0/1/2 → None/`positivity`/`positivity_band`) passed as `primal_prox` to the
   backward solver's constructor.
 
+## AIRI: a learned denoiser as the prox
+
+`--minor-cycle airi` (`presets.make_airi`) keeps the major cycle and the backward problem
+above, and swaps the regulariser for `prox.airi.AIRI`: a shelf of ONNX denoisers, run with
+onnxruntime on the driver, over an `IdentityPsi` with `nu = 1`. So `ForwardBackward`'s
+tight-frame step reduces to `x = D(x − τ∇(x))` with `τ = 2γ/hessnorm`. The denoiser
+iterates **inside** the backward solve, against the Hessian metric. #174 denoised `x̃` once
+instead, which drops the metric, and it denoised the band mean and copied it to every band.
+That is why AIRI is a regulariser and not a driver (D73).
+
+- **Strength comes from the update, not λ.** `PFBSolver.backward` calls the optional
+  regulariser hook `calibrate(x̃, update, step)` before each solve, with `step = τ·hessnorm/γ`
+  (2 for `ForwardBackward`). Band `b` gets
+  `σ_b = rmsfactor · γ · mad_rms(update_b ≠ 0) · sqrt(step)`. The noise in
+  `x̃ = model + γ·update` is that of `γ·update`, because the update tends to the residual in
+  Jy/pixel. With `H = hessnorm·I` and `step = 1`, one FB iteration lands on `x̃`, so the solve
+  is one denoise of `x̃` at that noise. A denoiser at σ approximates the prox of σ² times its
+  implicit prior. σ therefore scales with `sqrt(step)`, which keeps the fixed point when the
+  step changes, as a true prox of `τλg` would. The driver's `lam = rmsfactor·rms(residual)`
+  still reaches `prox`, which ignores it, and the driver still logs it.
+- **Denoiser selection** keeps the BASP rule from #174: the largest shelf σ_s at or below
+  `σ_b / peak_b`, where `peak_b = max|x̃_b|`. The image is divided by `σ_b/σ_s` before the
+  network and multiplied back after it, so it reaches the network at its training noise with
+  a peak of at most one. Past the shelf's dynamic range the smallest σ_s is used. Selection
+  happens every backward step. Sessions are cached, so a switch costs no reload. #174's
+  peak-tolerance hysteresis was dropped.
+- **No FISTA.** A learned denoiser is not an exact prox. `make_airi` always builds
+  `ForwardBackward(acceleration=False)` and ignores `--opt-backend` and `--acceleration`.
+  `PFBSolver` refuses a calibrating regulariser on a backward solver without `step`, so it
+  refuses `PrimalDual`.
+- **Checks.** An identity denoiser makes AIRI unregularised FB. On a synthetic tree it
+  reproduced `ista` at `rmsfactor = 0` iterate for iterate. With `H = d·I` and `D(z) = z/2`
+  the solve converges to `2x̃/3`
+  (`tests/test_airi.py::test_backward_step_uses_the_denoiser_as_its_prox`). Tiling with
+  `--airi-tile-size` is exact when `--airi-tile-margin` covers the network's receptive-field
+  radius, which a zero-padded 3×3 network pins
+  (`test_tiled_denoising_matches_whole_image_denoising`). Real AIRI networks have far wider
+  receptive fields than the default margin of 16, so tile seams are an approximation.
+- **Caveat:** the shelf was trained on white Gaussian noise. The update's noise is shaped by
+  the PSF and `H⁻¹`, so σ from a pixel MAD is a heuristic. `rmsfactor` is its tuning knob.
+
 ## Reweighting
 
 `L21` owns all reweighting state. `PFBSolver.last()` — once `_iter ≥ l1_reweight_from`
@@ -238,12 +279,12 @@ missing members).
 |------|----------|-----------------|
 | Hessian | `operators.LinearOperator` (`dot`/`hdot`, allocating) | `HessTreeRay`, `HessianTree`, `HessPSF` |
 | Dictionary | `operators.PsiOperator` (in-place `dot`/`hdot` + shape attrs) | `WaveletDictionaryRay`, `IdentityPsi`, `WaveletDictionary` |
-| Regulariser | `deconv.Regulariser` (`psi`, `nu`, in-place `prox(v, vout, lam, sigma)`) | `prox.L21`, `prox.L1` |
+| Regulariser | `deconv.Regulariser` (`psi`, `nu`, in-place `prox(v, vout, lam, sigma)`) | `prox.L21`, `prox.L1`, `prox.airi.AIRI` |
 | Forward | `opt.ForwardSolver` (`solve(hess, residual, x0)`) | `PCG` |
 | Backward | `opt.BackwardSolver` (`setup/set_grad/solve/reset`) | `PrimalDual`, `ForwardBackward` |
 | Whole solver | `deconv.DeconvSolver` (`first/forward/backward/last`) | `PFBSolver` (escape hatch: implement directly) |
 
-`deconv/presets.py` holds the registry (`{"sara", "ista"}`); a new algorithm = a
+`deconv/presets.py` holds the registry (`{"sara", "ista", "airi"}`); a new algorithm = a
 regulariser + a factory (see `deconv/README.md`).
 
 ## Ray topology
