@@ -31,7 +31,7 @@ from hip_cargo import (
     dtype="Directory",
     name="numba-cache-dir",
     info="Stimela mount hint for the Numba cache. The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.",
-    implicit="/tmp/numba",
+    implicit="/tmp/numba-cache",
     must_exist=False,
     mkdir=False,
     path_policies={"write_parent": True},

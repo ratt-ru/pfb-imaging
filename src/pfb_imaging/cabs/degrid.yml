@@ -242,7 +242,7 @@ cabs:
         info:
           Stimela mount hint for the Numba cache.
           The runtime uses /tmp/numba-cache-UID unless NUMBA_CACHE_DIR is set.
-        implicit: '/tmp/numba'
+        implicit: '/tmp/numba-cache'
         must_exist: false
         mkdir: false
         path_policies:
