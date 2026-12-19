@@ -32,8 +32,8 @@ from pfb_imaging.utils import logging as pfb_logging
 log = pfb_logging.get_logger("DECONV")
 
 
-def _build_hess(partitions_per_band, geometry, opts, workers=None, wsums=None):
-    """HessTreeRay with the legacy total-wsum normalisation convention.
+def _total_wsum(partitions_per_band, wsums=None):
+    """The weight sum over all bands, which normalises every band's Hessian.
 
     ``wsums`` (per-band, raw) must be passed when ``partitions_per_band`` is
     None (worker-side loaded data); otherwise it is derived from the
@@ -43,7 +43,15 @@ def _build_hess(partitions_per_band, geometry, opts, workers=None, wsums=None):
         wsum_b = np.array([sum(float(np.sum(p["wsum"])) for p in parts) for parts in partitions_per_band])
     else:
         wsum_b = np.asarray(wsums, dtype=float)
-    wsum_tot = wsum_b.sum()
+    return float(wsum_b.sum())
+
+
+def _build_hess(partitions_per_band, geometry, opts, workers=None, wsums=None):
+    """HessTreeRay with the legacy total-wsum normalisation convention.
+
+    See :func:`_total_wsum` for ``wsums``.
+    """
+    wsum_tot = _total_wsum(partitions_per_band, wsums)
     # GP prior over frequency (issue #307): generalises the scalar eta to an
     # nband x nband precision. None when --gp-length-scale is unset, which keeps
     # the band-parallel in-worker CG path. Short-circuited on the option so
@@ -262,8 +270,9 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
     learned denoiser is not an exact prox, and momentum can make it diverge.
     Each band steps ``gamma / hessnorm_b`` (``1 / L_b``), so with a Hessian
     close to ``hessnorm_b * I`` the first iteration is one denoise of
-    ``xtilde``. The denoiser's noise level comes from the update, so the
-    residual-based ``lam`` the driver passes is ignored. Inference uses
+    ``xtilde``. Each band's denoiser noise level comes from its Hessian norm
+    and the total weight sum (see :meth:`AIRI.calibrate`, which assumes natural
+    weights), so the residual-based ``lam`` the driver passes is ignored. Inference uses
     ``nworkers * nthreads`` threads, since the band workers idle during it.
 
     Args:
@@ -290,8 +299,8 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
     log.info("airi runs unaccelerated forward-backward; opt_backend and acceleration are not used.")
     if opts.get("gp_length_scale") is not None:
         log.warning(
-            "airi with a frequency prior: the bands share one Hessian norm, so the denoiser "
-            "noise of low-weight bands is overestimated."
+            "airi with a frequency prior: the bands share the largest Hessian norm, so "
+            "low-weight bands get the denoiser noise level of the highest-weight band."
         )
     if opts.get("single_precision_dual", False):
         log.warning("airi holds no l21 dual; single_precision_dual is ignored.")
@@ -304,7 +313,7 @@ def make_airi(partitions_per_band, geometry, model, update, opts, workers=None, 
         IdentityPsi(nband, geometry["nx"], geometry["ny"]),
         opts["airi_shelf"],
         rmsfactor=opts["rmsfactor"],
-        gamma=opts["gamma"],
+        wsum=_total_wsum(partitions_per_band, wsums),
         device=opts.get("airi_device", "cpu"),
         tile_size=opts.get("airi_tile_size"),
         tile_margin=opts.get("airi_tile_margin", 16),

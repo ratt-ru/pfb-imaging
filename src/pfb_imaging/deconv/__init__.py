@@ -111,10 +111,10 @@ class Regulariser(Protocol):
       and runs the whole dual half of a primal-dual iteration
     - ``init_reweighting(update)`` / ``update_weights(x)`` /
       ``reweight_active``: iterative reweighting state
-    - ``calibrate(xtilde, update, step)``: sets the regulariser's own strength
-      before each backward solve, from the step's target, the update and
-      each band's backward step in units of ``gamma / hessnorm_b``, shape
-      ``(nband,)``. ``PFBSolver`` calls it, gives each band its own step from
+    - ``calibrate(xtilde, hessnorm, step)``: sets the regulariser's own strength
+      before each backward solve, from the step's target, each band's Hessian
+      norm and each band's backward step in units of ``gamma / hessnorm_b``,
+      both of shape ``(nband,)``. ``PFBSolver`` calls it, gives each band its own step from
       a per-band power method, and requires a backward solver that takes a
       gradient step (``step_factor`` and ``step``). A calibrating regulariser
       such as AIRI ignores ``lam``.

@@ -11,7 +11,7 @@ from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
 from pfb_imaging.opt.power_method import band_power_method
 from pfb_imaging.opt.primal_dual import PrimalDual
-from pfb_imaging.prox.airi import AIRI, read_shelf, select_denoiser
+from pfb_imaging.prox.airi import AIRI, NOISE_SCALE, read_shelf, select_denoiser
 
 onnx = pytest.importorskip("onnx")
 helper = onnx.helper
@@ -107,7 +107,7 @@ def test_airi_refuses_networks_it_cannot_run_at_construction(tmp_path, net, matc
 def test_a_fixed_size_network_runs_on_matching_tiles(tmp_path):
     reg = _airi(tmp_path, dims=(10, 10), factor=0.5, tile_size=6, tile_margin=2)
     update = np.random.default_rng(0).standard_normal((1, 12, 16))
-    reg.calibrate(np.ones_like(update), update, step=1.0)
+    reg.calibrate(np.ones_like(update), 1.0, step=1.0)
     image = np.random.default_rng(1).standard_normal((12, 16))
     assert_allclose(reg.denoise(image, 0), 0.5 * image, rtol=1e-6)
 
@@ -145,33 +145,38 @@ def test_prox_before_calibrate_raises(tmp_path):
         reg.prox(v, np.empty_like(v), 1.0)
 
 
-def test_calibrate_sets_each_bands_noise_level_from_the_update(tmp_path):
-    """sigma_b = rmsfactor * gamma * rms(update_b) * sqrt(step), per band."""
-    rng = np.random.default_rng(7)
+def test_calibrate_sets_each_bands_noise_level_from_its_hessian_norm(tmp_path):
+    """sigma_b = rmsfactor * NOISE_SCALE * sqrt(step / (2 * hessnorm_b * wsum)), per band."""
     nband, ny, nx = 2, 64, 64
-    rms = np.array([1e-3, 1e-2])
-    update = rng.standard_normal((nband, ny, nx)) * rms[:, None, None]
-    update[0, :4] = 0.0  # zeros (outside the beam) are not noise samples
-    xtilde = np.zeros_like(update)
+    xtilde = np.zeros((nband, ny, nx))
     xtilde[:, 10, 10] = 1.0
-    reg = _airi(tmp_path, nband=nband, nx=nx, ny=ny, rmsfactor=1.5, gamma=0.9)
-    reg.calibrate(xtilde, update, step=2.0)
-    sigma = reg.scale * reg.shelf_sigma
-    assert_allclose(sigma, 1.5 * 0.9 * rms * np.sqrt(2.0), rtol=0.05)
-    # inverse dynamic ranges ~1.9e-3 and ~1.9e-2 against a unit peak
+    hessnorm = np.array([3.0e3, 30.0])
+    reg = _airi(tmp_path, nband=nband, nx=nx, ny=ny, rmsfactor=1.5, wsum=2.0)
+    reg.calibrate(xtilde, hessnorm, step=2.0)
+    sigma = 1.5 * NOISE_SCALE * np.sqrt(2.0 / (2.0 * hessnorm * 2.0))
+    assert_allclose(reg.scale * reg.shelf_sigma, sigma)
+    # inverse dynamic ranges ~4.8e-3 and ~4.8e-2 against a unit peak
     assert_allclose(reg.shelf_sigma, [0.001, 0.01])
 
 
-def test_calibrate_skips_a_band_with_no_noise(tmp_path):
-    reg = _airi(tmp_path, nband=2, factor=0.5)
-    update = np.zeros((2, 12, 16))
-    update[1] = np.random.default_rng(0).standard_normal((12, 16))
-    reg.calibrate(np.ones_like(update), update, step=2.0)
-    v = np.ones((2, 1, 12, 16))
-    out = np.empty_like(v)
-    reg.prox(v, out, lam=123.0)
-    assert_allclose(out[0], 1.0)  # skipped band: identity
-    assert_allclose(out[1], 0.5)
+def test_calibrate_is_independent_of_the_update_noise(tmp_path):
+    """The noise level comes from the operator, not the data: only the peak of xtilde enters."""
+    reg = _airi(tmp_path, nband=1)
+    rng = np.random.default_rng(7)
+    scales = []
+    for rms in (1e-3, 1e-1):
+        xtilde = rng.standard_normal((1, 12, 16)) * rms
+        xtilde[0, 3, 3] = 1.0
+        reg.calibrate(xtilde, 50.0, step=1.0)
+        scales.append(reg.scale * reg.shelf_sigma)
+    assert_allclose(scales[0], scales[1])
+
+
+@pytest.mark.parametrize("hessnorm, step", [(0.0, 1.0), (np.inf, 1.0), (1.0, 0.0), (1.0, -1.0)])
+def test_calibrate_refuses_bad_norms_and_steps(tmp_path, hessnorm, step):
+    reg = _airi(tmp_path)
+    with pytest.raises(ValueError, match="positive"):
+        reg.calibrate(np.ones((1, 12, 16)), hessnorm, step=step)
 
 
 @pytest.mark.parametrize("sigma", [1.0, 2.0])
@@ -179,8 +184,7 @@ def test_prox_scales_around_the_network(tmp_path, sigma):
     """A linear network is unchanged by the scale; prox ignores lam and divides by sigma."""
     reg = _airi(tmp_path, nband=2, factor=0.5)
     rng = np.random.default_rng(1)
-    update = rng.standard_normal((2, 12, 16)) * np.array([1e-3, 1e-1])[:, None, None]
-    reg.calibrate(np.ones_like(update), update, step=2.0)
+    reg.calibrate(np.ones((2, 12, 16)), np.array([1e2, 1e6]), step=2.0)
     assert reg.scale[0] != reg.scale[1]
     v = rng.standard_normal((2, 1, 12, 16))
     out = np.empty_like(v)
@@ -193,8 +197,8 @@ def test_prox_scales_the_image_down_before_the_network(tmp_path):
     t = 0.3
     reg = _airi(tmp_path, nband=2, threshold=t)
     rng = np.random.default_rng(8)
-    update = rng.standard_normal((2, 12, 16)) * np.array([1e-3, 1e-1])[:, None, None]
-    reg.calibrate(np.ones_like(update), update, step=1.0)
+    reg.calibrate(np.ones((2, 12, 16)), np.array([1e2, 1e6]), step=1.0)
+    assert reg.scale[0] != reg.scale[1]
     v = rng.standard_normal((2, 1, 12, 16))
     out = np.empty_like(v)
     reg.prox(v, out, lam=1.0)
@@ -212,7 +216,7 @@ def test_tiled_denoising_matches_whole_image_denoising(tmp_path, tile_size, marg
     update = np.random.default_rng(3).standard_normal((1, 13, 17))
     image = np.random.default_rng(4).standard_normal((13, 17))
     for reg in (whole, tiled):
-        reg.calibrate(np.ones_like(update), update, step=2.0)
+        reg.calibrate(np.ones_like(update), 1.0, step=2.0)
     assert_allclose(tiled.denoise(image, 0), whole.denoise(image, 0), rtol=1e-5, atol=1e-6)
 
 
@@ -221,6 +225,8 @@ def test_airi_rejects_bad_options(tmp_path):
         _airi(tmp_path, tile_size=0)
     with pytest.raises(ValueError, match="device"):
         _airi(tmp_path, device="tpu")
+    with pytest.raises(ValueError, match="wsum"):
+        _airi(tmp_path, wsum=0.0)
 
 
 class _ScaledIdentity:
@@ -248,7 +254,7 @@ def test_backward_step_uses_the_denoiser_as_its_prox(tmp_path, monkeypatch):
     reg = _airi(tmp_path, nband=2, factor=0.5)
     steps = []
     calibrate = reg.calibrate
-    monkeypatch.setattr(reg, "calibrate", lambda xt, u, step: (steps.append(step), calibrate(xt, u, step)))
+    monkeypatch.setattr(reg, "calibrate", lambda xt, h, step: (steps.append(step), calibrate(xt, h, step)))
     solver = PFBSolver(
         _ScaledIdentity(d),
         PCG(tol=1e-12, maxit=50, minit=1, verbosity=0),
@@ -280,7 +286,10 @@ def test_each_band_steps_by_its_own_hessian_norm(tmp_path, monkeypatch):
     reg = _airi(tmp_path, nband=2, factor=0.5)
     steps = []
     calibrate = reg.calibrate
-    monkeypatch.setattr(reg, "calibrate", lambda xt, u, step: (steps.append(step), calibrate(xt, u, step)))
+    norms = []
+    monkeypatch.setattr(
+        reg, "calibrate", lambda xt, h, step: (norms.append(h), steps.append(step), calibrate(xt, h, step))
+    )
     solver = PFBSolver(
         _ScaledIdentity([4.0, 1.0]),
         PCG(tol=1e-12, maxit=50, minit=1, verbosity=0),
@@ -296,6 +305,7 @@ def test_each_band_steps_by_its_own_hessian_norm(tmp_path, monkeypatch):
     update = solver.forward(b)
     model = solver.backward(lam=1.0)
     assert_allclose(steps[0], [1.0, 1.0], rtol=1e-6)
+    assert_allclose(norms[0], [4.0, 1.0], rtol=1e-6)  # each band calibrated from its own norm
     assert_allclose(model, update / 2.0, rtol=1e-5)
 
 
@@ -387,6 +397,7 @@ def test_make_airi_runs_a_major_cycle(tmp_path, monkeypatch):
     assert isinstance(solver.backward_alg, ForwardBackward)
     assert solver.backward_alg.acceleration is False
     assert solver.backward_alg.step_factor == 1.0
+    assert solver.reg.wsum == 1.0  # the delta partitions carry unit weight
     assert any("robust_rms" in w for w in warnings)
     residual = np.random.default_rng(6).standard_normal((1, 12, 16))
     solver.first(residual)

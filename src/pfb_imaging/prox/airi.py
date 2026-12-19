@@ -18,10 +18,17 @@ import numpy as np
 import onnxruntime as ort
 
 from pfb_imaging.operators import PsiOperator, require_protocol
-from pfb_imaging.prox.l21 import mad_rms
 from pfb_imaging.utils import logging as pfb_logging
 
 log = pfb_logging.get_logger("AIRI")
+
+# rmsfactor 1 runs at this fraction of the BASP noise heuristic 1/sqrt(2 L). On a
+# synthetic MeerKAT-like observation (2 bands, natural weights, 512^2 pixels) it
+# left residuals at the noise level (rms 1.05 and 1.04 times a noise-only image),
+# while the full heuristic left 1.7 to 2 times the noise and half of it 1.2 to 1.4
+# times. A noise level matched to one gradient step (32 times smaller there)
+# fitted the noise: residuals at 0.3 times the noise and 3 to 5 times the flux (D73).
+NOISE_SCALE = 0.25
 
 
 def read_shelf(path: str | Path) -> list[tuple[float, Path]]:
@@ -108,7 +115,9 @@ class AIRI:
         psi: An ``IdentityPsi`` over the image cube. Each band is denoised on its own.
         shelf: Path to the shelf CSV, see :func:`read_shelf`.
         rmsfactor: Multiplies the noise level handed to the denoiser.
-        gamma: The PFB step ``gamma`` in ``xtilde = model + gamma * update``.
+        wsum: The weight sum that normalises the Hessian (the total over bands),
+            so that a band's Hessian norm times ``wsum`` is the Lipschitz
+            constant of its data term with whitened visibilities.
         device: ``cpu`` or ``cuda``. CUDA needs the ``onnxruntime-gpu`` build
             and falls back to the CPU with a warning when it is missing.
         tile_size: Denoise in tiles with this many kept pixels a side.
@@ -127,7 +136,7 @@ class AIRI:
         psi,
         shelf: str | Path,
         rmsfactor: float = 1.0,
-        gamma: float = 1.0,
+        wsum: float = 1.0,
         device: str = "cpu",
         tile_size: int | None = None,
         tile_margin: int = 16,
@@ -140,10 +149,12 @@ class AIRI:
             raise ValueError(f"tile_size must be positive, got {tile_size}")
         if tile_margin < 0:
             raise ValueError(f"tile_margin must be non-negative, got {tile_margin}")
+        if not (np.isfinite(wsum) and wsum > 0):
+            raise ValueError(f"wsum must be positive, got {wsum}")
         self.psi = psi
         self.nu = 1.0
         self.rmsfactor = rmsfactor
-        self.gamma = gamma
+        self.wsum = float(wsum)
         self.tile_size = tile_size
         self.tile_margin = tile_margin
         self._shelf = dict(read_shelf(shelf))
@@ -154,6 +165,9 @@ class AIRI:
         if device == "cuda":
             if "CUDAExecutionProvider" in ort.get_available_providers():
                 self._providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if hasattr(ort, "preload_dlls"):
+                    # find CUDA and cuDNN in the nvidia-* wheels when the host has no system CUDA
+                    ort.preload_dlls()
             else:
                 log.warning("CUDA requested but this onnxruntime has no CUDA provider; denoising on the CPU")
         elif device != "cpu":
@@ -173,56 +187,61 @@ class AIRI:
                 str(self._shelf[sigma]), sess_options=self._session_options, providers=self._providers
             )
             _check_network(self._sessions[sigma], self._shelf[sigma], shape)
+        if device == "cuda" and len(self._providers) > 1:
+            used = self._sessions[self._sigmas[0]].get_providers()
+            if "CUDAExecutionProvider" not in used:
+                log.warning(f"onnxruntime could not start CUDA (see its log above); denoising with {used}")
+            else:
+                log.info("AIRI denoising on the GPU")
         # per band: the selected training sigma and the scale applied around the network
         self.shelf_sigma = None
         self.scale = None
 
-    def calibrate(self, xtilde: np.ndarray, update: np.ndarray, step) -> None:
+    def calibrate(self, xtilde: np.ndarray, hessnorm, step) -> None:
         """Set each band's noise level and denoiser for the next backward solve.
 
-        The noise in ``xtilde = model + gamma * update`` is that of
-        ``gamma * update``: the model holds little noise, and the update tends to
-        the residual in Jy/pixel. So band ``b`` gets
+        The backward solve is AIRI's forward-backward iteration on band ``b``'s
+        data, whose gradient has Lipschitz constant ``L_b = hessnorm_b * wsum``
+        once the visibilities are whitened. BASP's heuristic gives the denoiser
+        the noise level of the least-squares image of a perfectly conditioned
+        operator with that norm, ``1 / sqrt(2 L_b)``. So band ``b`` gets
 
-        ``sigma_b = rmsfactor * gamma * mad_rms(update_b) * sqrt(step)``
+        ``sigma_b = rmsfactor * NOISE_SCALE * sqrt(step_b / (2 * hessnorm_b * wsum))``
 
-        where ``step`` is band ``b``'s forward-backward step times its
-        gradient's Lipschitz constant ``hessnorm_b / gamma``. If band ``b``'s
-        Hessian were ``hessnorm_b * I`` and ``step`` one, a single
-        forward-backward iteration would land on ``xtilde`` and the solve
-        would be one denoise of ``xtilde``. That fixes the noise level, and
-        ``make_airi`` runs at that step. A denoiser at ``sigma`` approximates
-        the prox of ``sigma**2`` times its implicit prior, so ``sigma`` scales
-        with ``sqrt(step)`` to keep the fixed point of the solve at other steps.
+        This assumes natural weights, ``1 / sigma**2`` per visibility. The noise
+        added by a single gradient step is smaller by ``sqrt(L_b / psf_peak_b)``,
+        which is large for sparse uv coverage, and a denoiser at that level
+        fits the noise. ``step_b`` is band ``b``'s forward-backward step in
+        units of ``gamma / hessnorm_b``; ``make_airi`` runs at one. A denoiser
+        at ``sigma`` stands in for the prox of ``sigma**2`` times its implicit
+        prior, so ``sigma`` scales with ``sqrt(step)``.
 
         Args:
             xtilde: The backward step's target ``model + gamma * update``, band, Y, X.
-            update: The forward step's update, same shape.
+                Its peak sets each band's dynamic range.
+            hessnorm: Each band's Hessian norm, shape ``(nband,)``, or one for all bands.
             step: Each band's forward-backward step in units of
                 ``gamma / hessnorm_b``, shape ``(nband,)``, or one for all bands.
+
+        Raises:
+            ValueError: A Hessian norm or step is not positive.
         """
         nband = xtilde.shape[0]
+        hessnorm = np.broadcast_to(np.asarray(hessnorm, dtype=float), (nband,))
         step = np.broadcast_to(np.asarray(step, dtype=float), (nband,))
+        if not (np.all(np.isfinite(hessnorm)) and np.all(hessnorm > 0)):
+            raise ValueError(f"every band needs a positive Hessian norm, got {hessnorm}")
+        if not (np.all(np.isfinite(step)) and np.all(step > 0)):
+            raise ValueError(f"every band needs a positive step, got {step}")
+        sigma = self.rmsfactor * NOISE_SCALE * np.sqrt(step / (2.0 * hessnorm * self.wsum))
         self.shelf_sigma = np.zeros(nband)
         self.scale = np.zeros(nband)
         for b in range(nband):
-            u = update[b]
-            u = u[u != 0]
-            rms = mad_rms(u) if u.size else 0.0
-            if not (np.isfinite(rms) and rms > 0):
-                rms = float(np.std(u)) if u.size else 0.0
-            sigma = self.rmsfactor * self.gamma * rms * np.sqrt(step[b])
             peak = float(np.abs(xtilde[b]).max())
-            if not (np.isfinite(sigma) and sigma > 0):
-                # an empty or constant update: nothing to denoise
-                self.shelf_sigma[b] = np.nan
-                self.scale[b] = 0.0
-                log.info(f"AIRI band {b}: no noise in the update, the denoiser is skipped")
-                continue
-            self.shelf_sigma[b] = select_denoiser(self._sigmas, sigma, peak)
-            self.scale[b] = sigma / self.shelf_sigma[b]
+            self.shelf_sigma[b] = select_denoiser(self._sigmas, sigma[b], peak)
+            self.scale[b] = sigma[b] / self.shelf_sigma[b]
             log.info(
-                f"AIRI band {b}: sigma = {sigma:.3e}, peak = {peak:.3e}, "
+                f"AIRI band {b}: sigma = {sigma[b]:.3e}, peak = {peak:.3e}, "
                 f"denoiser sigma = {self.shelf_sigma[b]:.3e}, scale = {self.scale[b]:.3e}"
             )
 

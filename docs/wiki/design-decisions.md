@@ -2999,7 +2999,7 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `::test_l2_reads_the_fit_weighting_before_ray`, `::test_l2_refusals_before_ray`,
   `tests/test_deconv.py::test_fit_weighting_reads_the_band_attrs`.
 
-### D73 — AIRI is a regulariser inside the backward solve, calibrated from the update
+### D73 — AIRI is a regulariser inside the backward solve, calibrated from the Hessian norm
 
 - **Context:** #174 (Tariq Blecher, with a forward-backward design by Yassine Mhiri on the
   `airi` branch) added an `airi` driver that applied a shelf of AIRI denoisers once to
@@ -3016,17 +3016,40 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - Each band steps `γ/hessnorm_b`, from a per-band power method that `PFBSolver` runs for a
     calibrating regulariser, unless a frequency prior couples the bands.
   - Each band is denoised with its own noise level, denoiser and scale.
-  - Its strength comes from an optional regulariser hook, `calibrate(x̃, update, step)`, which
-    `PFBSolver.backward` calls before each solve. The noise level is
-    `σ_b = rmsfactor·γ·mad_rms(update_b)·sqrt(step_b)`, with `step_b` band `b`'s FB step in
-    units of `γ/hessnorm_b`, which is 1 under `make_airi`. The driver's λ is ignored.
+  - Its strength comes from an optional regulariser hook, `calibrate(x̃, hessnorm, step)`,
+    which `PFBSolver.backward` calls before each solve. The noise level is BASP's heuristic
+    `1/sqrt(2·L_b)` scaled by `NOISE_SCALE = 0.25`:
+    `σ_b = rmsfactor·0.25·sqrt(step_b / (2·hessnorm_b·wsum))`, where `wsum` is the total
+    weight sum that normalises the Hessian, so `L_b = hessnorm_b·wsum` is band `b`'s Lipschitz
+    constant with whitened visibilities. `step_b` is band `b`'s FB step in units of
+    `γ/hessnorm_b`, which is 1 under `make_airi`. The driver's λ is ignored.
   - The denoisers run under onnxruntime, which is in the `full` extra.
 - **Rationale:**
   - The regulariser seam needs no new driver, and the forward step, exact residual, mop,
     `.mds` writing and resume all come for free. Only the prox changes, which is what AIRI is.
-  - The noise in `x̃` is that of `γ·update`, and the update tends to the residual in Jy/pixel.
-    So the update gives the noise level in the units the denoiser sees, with no `hessnorm`
-    conversion, and per band.
+  - The denoiser has to remove the noise left in the solve's fixed point, which is set by the
+    operator, not by the data. BASP's heuristic is the noise of the least-squares image of a
+    perfectly conditioned operator with norm `L_b`. Tested on a synthetic MeerKAT-like
+    observation (the 1 h test MS with a radio galaxy, ring, faint halo and 40 point sources
+    added, 2 bands of 4 channels, natural weights, 512², 12 major cycles, the BASP
+    `v1_airi_astro-based_oaid` shelf), with residuals compared against the noise-only dirty
+    image:
+
+    | σ_b | residual rms / noise rms | model flux / truth |
+    |---|---|---|
+    | `γ·mad_rms(update_b)` (first design) | about 100× the per-step noise; with an ℓ1 stand-in shelf the model stayed zero | — |
+    | `τ_b·mad_rms(residual_b)` | 0.30, 0.30 | 3.2, 4.7 |
+    | `τ_b·rms(noise dirty_b)`, the noise one gradient step adds | 0.32, 0.36 | 3.3, 3.9 |
+    | `1/sqrt(2·L_b)` | 1.71, 2.00 | 0.90, 0.74 |
+    | `0.5/sqrt(2·L_b)` | 1.36, 1.19 | 1.03, 0.84 |
+    | `0.25/sqrt(2·L_b)` | 1.05, 1.04 | 1.37, 0.92 |
+    | SARA at `rmsfactor 1`, 15 cycles | 2.06, 1.25 | 0.85, 0.82 |
+
+    The per-step noise is smaller than the heuristic by `sqrt(L_b/psf_peak_b)`, 32× on this
+    sparse coverage, and a denoiser at that level fits the noise. A residual-based σ is worse:
+    it is 13× the noise while sidelobes dominate the first residual and falls as the model
+    absorbs noise, which lowers σ further. `0.25` puts `rmsfactor 1` at noise-like residuals
+    here; band 0's flux overshoot suggests the knee is near 0.3.
   - A shared step `1/L` would give band `b` only `h_b/L` of a step, and the solve would land
     at noise `σ_b·sqrt(L/h_b)`: low-weight bands over-regularised (found in review of #468).
   - At step `1/L_b` and `H_b ≈ hessnorm_b·I` the first FB iteration is one denoise of `x̃`
@@ -3045,15 +3068,19 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
     step (`step_factor`), so `PrimalDual` cannot run AIRI.
   - AIRI always runs the per-band power method; a cached or user `--hess-norm` is not used.
     `solver.hess_norm` stays `1.05·max_b hessnorm_b`, the meaning the driver's cache expects.
-  - With `--gp-length-scale` all bands share the global norm, and the preset warns that
-    low-weight bands are then over-regularised.
+  - With `--gp-length-scale` all bands share the largest norm, and the preset warns that
+    low-weight bands then get the highest-weight band's noise level.
   - `--opt-backend`, `--acceleration`, l1 reweighting and the SARA dictionary options do
     nothing under `airi`. The preset warns about the ones a user is likely to set.
-  - GPU inference needs `onnxruntime-gpu` installed in place of `onnxruntime`. Both provide
-    the same module. `--airi-device cuda` falls back to the CPU with a warning when CUDA is
-    unavailable.
-  - The shelf is trained on white noise, while the update's noise is shaped by the PSF and
-    `H⁻¹`. `rmsfactor` tunes the mismatch.
+  - The heuristic assumes natural weights (`1/σ²` per visibility). Other imaging weights
+    change the noise for the same `wsum`, and `rmsfactor` has to absorb the difference.
+  - GPU inference needs `onnxruntime-gpu[cuda,cudnn]` installed in place of `onnxruntime`.
+    Both provide the same module. Version 1.32 has CUDA 13 wheels for aarch64 too. On the
+    DGX Spark (GB10) one 512² DnCNN denoise takes 59 ms against 446 ms on 16 CPU threads.
+    `--airi-device cuda` calls `onnxruntime.preload_dlls()` and warns when a session falls
+    back to the CPU.
+  - The shelf is trained on white noise, while the noise in the backward solve is shaped by
+    the PSF. `NOISE_SCALE` and `rmsfactor` absorb the mismatch.
   - In the container, the shelf's networks are visible only when they sit under the CSV's
     directory, which is the directory that gets mounted. Relative paths in the CSV resolve
     against it.

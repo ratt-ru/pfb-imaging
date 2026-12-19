@@ -284,8 +284,8 @@ class PFBSolver:
         """Apply the proximal step to ``model + gamma * update``.
 
         A regulariser with ``calibrate`` is calibrated first, from the step's
-        target, the update and each band's backward step in units of
-        ``gamma / hessnorm_b``.
+        target, each band's Hessian norm and each band's backward step in
+        units of ``gamma / hessnorm_b``.
 
         Args:
             lam: Regularisation strength for this major cycle.
@@ -302,7 +302,7 @@ class PFBSolver:
         if self._calibrate is not None:
             # each band's step in units of 1/L_b, with L_b = hessnorm_b / gamma its gradient's Lipschitz constant
             step = np.ravel(self.backward_alg.step) * self._band_norms / self._gamma
-            self._calibrate(xtilde, self._update, step)
+            self._calibrate(xtilde, self._band_norms, step)
         try:
             self._model = self.backward_alg.solve(self._model, lam)
             self.model_change = inplace.rel_diff(self._model, xtilde, self._update, -self._gamma)

@@ -189,18 +189,25 @@ That is why AIRI is a regulariser and not a driver (D73).
   (`--gp-length-scale`) couples the bands (`HessTreeRay.couples_bands`), so then every band
   shares the global norm. `solver.hess_norm` is still `1.05·max_b hessnorm_b`, because the
   driver caches it for later runs of any preset.
-- **Strength comes from the update, not λ.** `PFBSolver.backward` calls the optional
-  regulariser hook `calibrate(x̃, update, step)` before each solve, with
-  `step_b = τ_b·hessnorm_b/γ` (1 for `make_airi`). Band `b` gets
-  `σ_b = rmsfactor · γ · mad_rms(update_b ≠ 0) · sqrt(step_b)`. The noise in
-  `x̃ = model + γ·update` is that of `γ·update`, because the update tends to the residual in
-  Jy/pixel. With `H_b = hessnorm_b·I` and `step_b = 1`, one FB iteration lands on `x̃`, so
-  the solve is one denoise of `x̃` at that noise. That is why `make_airi` runs at
-  `step_factor = 1`: a learned denoiser behaves like an MMSE denoiser at a fixed σ, not a
-  prox, so a step of 2 would feed it about twice the noise it is told to remove. At other
-  steps σ scales with `sqrt(step)`, which keeps the fixed point for a true prox of σ² times
-  the denoiser's implicit prior. The driver's `lam = rmsfactor·rms(residual)` still reaches
-  `prox`, which ignores it, and the driver still logs it.
+- **Strength comes from the Hessian norm, not λ.** `PFBSolver.backward` calls the optional
+  regulariser hook `calibrate(x̃, hessnorm, step)` before each solve, with each band's norm
+  and `step_b = τ_b·hessnorm_b/γ` (1 for `make_airi`). Band `b` gets BASP's heuristic
+  `1/sqrt(2·L_b)` scaled by `prox.airi.NOISE_SCALE = 0.25`:
+  `σ_b = rmsfactor · 0.25 · sqrt(step_b / (2·hessnorm_b·wsum))`. The Hessian is normalised by
+  the total weight sum `wsum`, which `make_airi` passes to `AIRI`, so `L_b = hessnorm_b·wsum`
+  is the band's Lipschitz constant with whitened visibilities (natural weights). The heuristic
+  is the noise of the least-squares image of a perfectly conditioned operator with norm
+  `L_b`: what survives in the fixed point, not what one gradient step adds. The per-step noise
+  `τ_b·rms(noise dirty_b)` is smaller by `sqrt(L_b/psf_peak_b)` (32× on sparse coverage),
+  and a denoiser at that level fits the noise. So does a σ from the residual's MAD, which
+  falls as the model absorbs noise. The 0.25 is from a synthetic test (D73), where
+  `rmsfactor 1` then left residuals at 1.05× the noise. With `H_b = hessnorm_b·I` and
+  `step_b = 1`, one FB iteration lands on `x̃`, so the solve is one denoise of `x̃`. That is
+  why `make_airi` runs at `step_factor = 1`: a learned denoiser behaves like an MMSE denoiser
+  at a fixed σ, not a prox. At other steps σ scales with `sqrt(step)`, which keeps the fixed
+  point for a true prox of σ² times the denoiser's implicit prior. The driver's
+  `lam = rmsfactor·rms(residual)` still reaches `prox`, which ignores it, and the driver
+  still logs it.
 - **Denoiser selection** keeps the BASP rule from #174: the largest shelf σ_s at or below
   `σ_b / peak_b`, where `peak_b = max|x̃_b|`. The image is divided by `σ_b/σ_s` before the
   network and multiplied back after it, so it reaches the network at its training noise with
@@ -225,8 +232,11 @@ That is why AIRI is a regulariser and not a driver (D73).
   radius, which a zero-padded 3×3 network pins
   (`test_tiled_denoising_matches_whole_image_denoising`). Real AIRI networks have far wider
   receptive fields than the default margin of 16, so tile seams are an approximation.
-- **Caveat:** the shelf was trained on white Gaussian noise. The update's noise is shaped by
-  the PSF and `H⁻¹`, so σ from a pixel MAD is a heuristic. `rmsfactor` is its tuning knob.
+- **Caveat:** the shelf was trained on white Gaussian noise, while the noise in the backward
+  solve is shaped by the PSF, and other imaging weights change the noise for the same
+  `wsum`. `NOISE_SCALE` was fitted on one synthetic observation; `rmsfactor` is the knob.
+- **GPU:** `--airi-device cuda` needs `onnxruntime-gpu[cuda,cudnn]` in place of
+  `onnxruntime`. On a GB10 one 512² denoise takes 59 ms against 446 ms on 16 CPU threads.
 
 ## Reweighting
 
