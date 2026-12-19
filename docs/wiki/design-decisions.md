@@ -3,8 +3,8 @@ type: Design Ledger
 title: Design decisions, known debt and recurring gotchas
 description: Context/Decision/Rationale/Consequences ledger for pfb-imaging's load-bearing choices, plus the debt list and the gotchas that have already cost real debugging sessions.
 tags: [design, decisions, debt, gotchas, ray, deconvolution, imager]
-timestamp: 2026-12-18T18:38:10Z
-last_verified_commit: d9d674c
+timestamp: 2026-12-18T19:26:44Z
+last_verified_commit: 206deeb
 ---
 
 # Design decisions, known debt and recurring gotchas
@@ -747,16 +747,29 @@ update it (and this page's `last_verified_commit`) in the same session.
   gridding accuracy that `epsilon` already concedes.
 - **Consequences:** `--precision single` halves the tree on disk and in every downstream
   read. Single precision needs `--epsilon >= 8.09e-7` (ducc's f4 3-D kernels, D48); the FITS path is
-  unaffected because `save_fits` casts to f4 anyway. **The deconv consumer is not yet
-  single-precision safe** (debt below): `residual_from_partitions` sizes its buffers from
-  the band `DIRTY` while the model cube arrives f8, so the same assertion fires at
-  `gridder.py`'s exact-residual seam. Read the assertion as "some array in this call
-  disagrees with the others" and print the dtypes — the template parameter (`T = float`
-  vs `T = double`) tells you which side ducc believed.
+  unaffected because `save_fits` casts to f4 anyway. When ducc reports "incorrect data type",
+  check each array against the template parameter (`T = float` or `T = double`).
+- **Deconvolution (#439).** The driver reads each band into f8 cubes. Workers promote
+  `WEIGHT`, `BEAM` and the magnitude of `PSFHAT` to f8 on load. They also read `DIRTY`
+  and `BDIRTY` into f8 for each exact residual and `VIS` into complex128 on demand for
+  diagnostics. The driver casts each band product back to the stored `DIRTY` dtype on
+  write, including the best model and mopped products.
+- **Why promote the worker inputs?** Casting the model to f4 at the gridder would save
+  memory, as it does for the imager's one-off transfer. Deconvolution predicts from an
+  evolving f8 model every major cycle. Keeping both ducc calls in f8 avoids rounding
+  that model to f4 each time and lets deconv use a tighter `--epsilon` than the single
+  precision kernels allow (e.g. `1e-7`, D48). This cannot recover precision lost when
+  the imager wrote the tree.
+- **Memory cost.** A worker holds four extra bytes per element of `WEIGHT`, `BEAM`
+  and `|PSFHAT|` across its partitions. The weight cost alone is
+  `4 × ncorr × nrow × nchan` bytes per partition. This is why the driver warns once
+  on single-precision input. Diagnostic `VIS` promotion is temporary, one partition
+  at a time.
 - **Source:** `src/pfb_imaging/operators/gridder.py` (`grid_partition`);
   `src/pfb_imaging/core/imager.py` (`_grid_image` accumulators, MFS PSF reduction);
   `src/pfb_imaging/hci/stokes2im.py` (`image_item`'s `real_type`, the pattern this
-  restores); `tests/test_imager_precision.py`.
+  restores), `src/pfb_imaging/core/deconv.py`, `src/pfb_imaging/operators/band_worker.py`
+  and `tests/test_imager_precision.py`.
 
 ### D28 — `freq_out` is the effective (weighted) frequency, reduced at three levels
 
@@ -3066,12 +3079,6 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   `np.unique(np.round(field_centres, 12))` — exact equality in disguise, survivable today but
   load-bearing once mosaicing must decide which fields group together. Give it a real tolerance
   then, as a wrapped magnitude, lifting the helper and tests from `6be3ea7`.
-- **`deconv` cannot read a single-precision tree (D27).** `gridder.residual_from_partitions`
-  sizes `convim`/`tmp` from the band `DIRTY` while the driver hands it an f8 model, so ducc
-  rejects the mixed call at the exact-residual seam; `--fits-per-partition` allocates f8 the same
-  way, and `HessianTree` survives only by accident (f8 scratch silently upcasts a c4 `psfhat`).
-  The fix is casting at the ducc seams while image-space cubes stay f8 — deferred, since the
-  second-order schemes want double anyway. Until then a single-precision tree is imager/FITS-only.
 - Raw MdV zarr beams have no reader. `utils/beam.reproject_and_interp_beam`, uncalled since
   D25 deleted the zarr-beam branch, was removed in the dead-code sweep (last in git at
   `12c52aa`) with the pre-D19 reproject bugs it was written against. If raw MdV beams come

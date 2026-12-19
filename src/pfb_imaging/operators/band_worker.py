@@ -137,6 +137,10 @@ class _BandWorkerImpl:
             for cname in self._part_names:
                 child = band[cname].ds
                 pds = child[["UVW", "WEIGHT", "MASK", "FREQ", "BEAM"]].load()
+                # Match the driver's float64 model at both ducc calls (D27).
+                # UVW and FREQ are already double, MASK stays uint8.
+                for key in ("WEIGHT", "BEAM"):
+                    pds[key] = pds[key].astype(np.float64, copy=False)
                 pds.attrs.update(child.attrs)
                 hess_parts.append(
                     {
@@ -146,7 +150,7 @@ class _BandWorkerImpl:
                         # complex FFT of the PSF, so it must be abs()'d here,
                         # else the "Hessian" carries a phase and is no longer
                         # Hermitian-positive, breaking CG.
-                        "psfhat": np.abs(child.PSFHAT.values),
+                        "psfhat": np.abs(child.PSFHAT.values, dtype=np.float64),
                         "beam": pds.BEAM.values,
                         "wsum": np.asarray(child.attrs["wsum"]),
                     }
@@ -313,8 +317,8 @@ class _BandWorkerImpl:
         # only this band's group: opening the whole tree builds every band and
         # partition node, which costs seconds per call on a many-partition .dt
         ds = xr.open_zarr(self._store_url, group=self._node_name, chunks=None)
-        dirty = ds.DIRTY.values  # (corr, ny, nx)
-        bdirty = ds.BDIRTY.values
+        dirty = np.asarray(ds.DIRTY.values, dtype=np.float64)  # (corr, ny, nx)
+        bdirty = np.asarray(ds.BDIRTY.values, dtype=np.float64)
         del ds
         gc.collect()  # the tree's reference cycles (memory-and-ray.md, layer 1)
         # (apparent residual, beam-attenuated gradient residual) -- D23
@@ -344,9 +348,9 @@ class _BandWorkerImpl:
 
         from pfb_imaging.operators.gridder import wgridder_conventions
 
-        band = xr.open_datatree(self._store_url, engine="zarr", chunks=None)[self._node_name]
+        band = xr.open_datatree(self._store_url, engine="zarr", chunks=None, cache=False)[self._node_name]
         for cname, pds in zip(self._part_names, self._parts):
-            vis = band[cname].ds.VIS.load().values
+            vis = np.asarray(band[cname].ds.VIS.values, dtype=np.complex128)
             beam = pds.BEAM.values
             flip_u, flip_v, flip_w, x0, y0 = wgridder_conventions(pds.attrs.get("l0", 0.0), pds.attrs.get("m0", 0.0))
             common = dict(
