@@ -229,6 +229,33 @@ def test_airi_rejects_bad_options(tmp_path):
         _airi(tmp_path, wsum=0.0)
 
 
+@pytest.mark.parametrize("refuse_options", [False, True])
+def test_cuda_sessions_ask_for_nhwc_and_fall_back_to_the_defaults(tmp_path, monkeypatch, refuse_options):
+    """CUDA sessions get CUDA_OPTIONS; a build that refuses them is retried once with the defaults."""
+    from pfb_imaging.prox import airi
+
+    real_session = airi.ort.InferenceSession
+    calls = []
+
+    def session(path, sess_options=None, providers=None):
+        calls.append(providers)
+        if refuse_options and isinstance(providers[0], tuple):
+            raise RuntimeError("unknown provider option")
+        return real_session(path, sess_options=sess_options, providers=["CPUExecutionProvider"])
+
+    monkeypatch.setattr(airi.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(airi.ort, "preload_dlls", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(airi.ort, "InferenceSession", session)
+    reg = _airi(tmp_path, device="cuda")
+    assert calls[0][0] == ("CUDAExecutionProvider", airi.CUDA_OPTIONS)
+    if refuse_options:
+        # one refusal, then every network loads with the defaults
+        assert calls[1:] == [["CUDAExecutionProvider", "CPUExecutionProvider"]] * 3
+    else:
+        assert len(calls) == 3
+    assert len(reg._sessions) == 3
+
+
 class _ScaledIdentity:
     """Hessian d_b * I in band b, so band b's norm is exactly d_b."""
 

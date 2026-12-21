@@ -3077,8 +3077,11 @@ image checks are split in two. The cell, the cube limit and its margin are uncha
   - GPU inference needs `onnxruntime-gpu[cuda,cudnn]` installed in place of `onnxruntime`.
     Both provide the same module. Version 1.32 has CUDA 13 wheels for aarch64 too. On the
     DGX Spark (GB10) one 512² DnCNN denoise takes 59 ms against 446 ms on 16 CPU threads.
-    `--airi-device cuda` calls `onnxruntime.preload_dlls()` and warns when a session falls
-    back to the CPU.
+    `--airi-device cuda` calls `onnxruntime.preload_dlls()`, asks for NHWC convolutions
+    (`prox.airi.CUDA_OPTIONS`, 47 ms per denoise, a backward iteration 106 ms against 130 ms)
+    and retries with the defaults if the build refuses them, and warns when a session falls
+    back to the CPU. The `[full]` pre-flight still wants the `onnxruntime` distribution
+    (landmanbester/hip-cargo#180).
   - The shelf is trained on white noise, while the noise in the backward solve is shaped by
     the PSF. `NOISE_SCALE` and `rmsfactor` absorb the mismatch.
   - In the container, the shelf's networks are visible only when they sit under the CSV's

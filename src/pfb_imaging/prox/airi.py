@@ -30,6 +30,11 @@ log = pfb_logging.get_logger("AIRI")
 # fitted the noise: residuals at 0.3 times the noise and 3 to 5 times the flux (D73).
 NOISE_SCALE = 0.25
 
+# CUDA provider options. NHWC lets cuDNN use its tensor-core convolutions without
+# transposes: on a GB10 one 512^2 DnCNN denoise took 47 ms against 58 ms in NCHW,
+# with outputs equal to 4e-4 relative.
+CUDA_OPTIONS = {"prefer_nhwc": "1"}
+
 
 def read_shelf(path: str | Path) -> list[tuple[float, Path]]:
     """Read a denoiser shelf.
@@ -164,7 +169,7 @@ class AIRI:
         self._providers = ["CPUExecutionProvider"]
         if device == "cuda":
             if "CUDAExecutionProvider" in ort.get_available_providers():
-                self._providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                self._providers = [("CUDAExecutionProvider", CUDA_OPTIONS), "CPUExecutionProvider"]
                 if hasattr(ort, "preload_dlls"):
                     # find CUDA and cuDNN in the nvidia-* wheels when the host has no system CUDA
                     ort.preload_dlls()
@@ -183,9 +188,19 @@ class AIRI:
             shape = (tile_size + 2 * tile_margin,) * 2
         self._sessions = {}
         for sigma in self._sigmas:
-            self._sessions[sigma] = ort.InferenceSession(
-                str(self._shelf[sigma]), sess_options=self._session_options, providers=self._providers
-            )
+            try:
+                self._sessions[sigma] = ort.InferenceSession(
+                    str(self._shelf[sigma]), sess_options=self._session_options, providers=self._providers
+                )
+            except Exception as err:
+                if not isinstance(self._providers[0], tuple):
+                    raise
+                # a build without these options: retry with the defaults (a bad network fails again)
+                log.info(f"onnxruntime refused CUDA options {CUDA_OPTIONS} ({err}); using its defaults")
+                self._providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                self._sessions[sigma] = ort.InferenceSession(
+                    str(self._shelf[sigma]), sess_options=self._session_options, providers=self._providers
+                )
             _check_network(self._sessions[sigma], self._shelf[sigma], shape)
         if device == "cuda" and len(self._providers) > 1:
             used = self._sessions[self._sigmas[0]].get_providers()

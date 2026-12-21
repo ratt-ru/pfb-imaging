@@ -236,7 +236,8 @@ That is why AIRI is a regulariser and not a driver (D73).
   solve is shaped by the PSF, and other imaging weights change the noise for the same
   `wsum`. `NOISE_SCALE` was fitted on one synthetic observation; `rmsfactor` is the knob.
 - **GPU:** `--airi-device cuda` needs `onnxruntime-gpu[cuda,cudnn]` in place of
-  `onnxruntime`. On a GB10 one 512² denoise takes 59 ms against 446 ms on 16 CPU threads.
+  `onnxruntime`. On a GB10 one 512² denoise takes 59 ms against 446 ms on 16 CPU threads,
+  and 47 ms with the NHWC layout that `prox.airi.CUDA_OPTIONS` requests.
 
 ## Reweighting
 
