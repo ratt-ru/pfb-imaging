@@ -1191,7 +1191,9 @@ update it (and this page's `last_verified_commit`) in the same session.
   again. The driver releases the solver before this fit. Before the major cycle it clears
   only exports with the `pfb-mopped` root attribute, including when skipping the export.
   A regular model with suffix `main_mopped` occupies the same path as a mopped export
-  with suffix `main`, so deconv refuses symlinks and unmarked stores. It fits to a temporary
+  with suffix `main`, so deconv never deletes a symlink or an unmarked store. A run that
+  will export stops on one before the major cycle. Any other run logs it and leaves it in
+  place, because it never writes to that path. It fits to a temporary
   store and publishes the marked result only on success. Object-store moves can be
   non-atomic, so publication failures stop the run for inspection. Both fits are outputs
   only (D49).
