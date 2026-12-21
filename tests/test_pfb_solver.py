@@ -100,6 +100,20 @@ def test_one_major_cycle_diagonal_hess() -> None:
         assert solver.reweight_active is True
 
 
+@pytest.mark.parametrize("part", ["backward_alg", "prox"])
+def test_a_second_gamma_must_match_the_solver(part: str) -> None:
+    """The backward step's Lipschitz constant is hessnorm / gamma: one gamma for every part."""
+    b = np.zeros((1, 4, 4))
+    reg = L1(IdentityPsi(1, 4, 4))
+    bwd = ForwardBackward(verbosity=0, gamma=1.0)
+    if part == "backward_alg":
+        bwd.gamma = 0.45
+    else:
+        reg.gamma = 0.45  # a regulariser that scales its own threshold by gamma, as AIRI does
+    with pytest.raises(ValueError, match=f"{part}.gamma = 0.45 differs from the PFBSolver gamma = 1.0"):
+        PFBSolver(IdOp(), PCG(), bwd, reg, model=b.copy(), update=b.copy(), hessnorm=1.0, l1_reweight_from=-1)
+
+
 def test_power_method_starting_vectors() -> None:
     """Fresh starts are reproducible and explicit starts belong to the caller."""
     b = np.zeros((1, 8, 8))
@@ -167,6 +181,7 @@ def _l21_solver(l1_reweight_from, seed=1):
         reg,
         model=np.zeros_like(b),
         update=np.zeros_like(b),
+        gamma=0.45,
         hessnorm=2.0,
         l1_reweight_from=l1_reweight_from,
         verbosity=0,
@@ -253,6 +268,7 @@ def test_a_half_reweighting_regulariser_never_blocks_convergence():
         HalfL1(IdentityPsi(1, 4, 4)),
         model=np.zeros_like(b),
         update=np.zeros_like(b),
+        gamma=0.45,
         hessnorm=2.0,
         l1_reweight_from=0,
     )

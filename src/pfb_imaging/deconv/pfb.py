@@ -93,6 +93,7 @@ class PFBSolver:
         update: Initial forward estimate of the same shape. Use zeros
             for a cold start.
         gamma: PFB step size for ``xtilde = model + gamma * update``.
+            A backward solver or regulariser with its own ``gamma`` must match.
         hessnorm: Spectral norm of ``hess``. If omitted, the solver starts the
             power method from a fixed Gaussian vector and multiplies the estimate by 1.05.
         l1_reweight_from: Arm reweighting after this many major cycles
@@ -107,6 +108,8 @@ class PFBSolver:
     Raises:
         TypeError: A supplied operator, algorithm or regulariser lacks a
             required protocol member.
+        ValueError: The backward solver or regulariser has a ``gamma``
+            attribute that differs from ``gamma``.
     """
 
     def __init__(
@@ -132,6 +135,15 @@ class PFBSolver:
         require_protocol(forward_alg, ForwardSolver, "forward_alg")
         require_protocol(backward_alg, BackwardSolver, "backward_alg")
         require_protocol(prox, Regulariser, "prox")
+        # the backward step's Lipschitz constant is hessnorm / gamma, so a part
+        # holding its own gamma must hold this one
+        for name, part in (("backward_alg", backward_alg), ("prox", prox)):
+            part_gamma = getattr(part, "gamma", gamma)
+            if part_gamma != gamma:
+                raise ValueError(
+                    f"{name}.gamma = {part_gamma} differs from the PFBSolver gamma = {gamma}. "
+                    "Pass the same gamma to both."
+                )
         self.hess = hess
         self.forward_alg = forward_alg
         self.backward_alg = backward_alg
