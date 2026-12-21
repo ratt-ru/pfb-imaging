@@ -15,8 +15,10 @@ from pfb_imaging.operators.psi import IdentityPsi
 from pfb_imaging.opt.forward_backward import ForwardBackward
 from pfb_imaging.opt.pcg import PCG
 from pfb_imaging.opt.power_method import power_method, power_method_numba
+from pfb_imaging.opt.primal_dual import PrimalDual
 from pfb_imaging.prox import l21
 from pfb_imaging.prox.l1 import L1
+from tests.test_regularisers import SlicePsi
 
 
 class IdOp:
@@ -100,6 +102,46 @@ def test_one_major_cycle_diagonal_hess() -> None:
         assert solver.reweight_active is True
 
 
+@pytest.mark.parametrize("backend", ["forward-backward", "primal-dual"])
+def test_backends_minimise_the_same_two_basis_penalty(backend: str) -> None:
+    """FB and PD minimise f + lam * sum_b |Psi_b^T x|_1 for nu = 2 bases.
+
+    With two identical identity bases the penalty is 2 lam |x|_1 and the
+    tight-frame average of two soft thresholds is exact, so both backends
+    must return soft(xtilde, 2 gamma lam / d). A threshold of step * lam in
+    FB would give soft(xtilde, gamma lam / d) instead.
+    """
+    rng = np.random.default_rng(7)
+    b = rng.standard_normal((1, 12, 4))
+    d = rng.uniform(1.0, 2.0, size=b.shape)
+    lam, gamma = 0.3, 0.45
+    nband, ny, nx = b.shape
+    reg = L1(SlicePsi(nband, nx, ny, 2, ny, nx), nu=2.0)
+    if backend == "forward-backward":
+        bwd = ForwardBackward(tol=1e-12, maxit=5000, verbosity=0, gamma=gamma)
+    else:
+        bwd = PrimalDual(tol=1e-12, maxit=20000, verbosity=0, gamma=gamma)
+    solver = PFBSolver(
+        DiagOp(d),
+        PCG(tol=1e-12, maxit=200, minit=1, verbosity=0),
+        bwd,
+        reg,
+        model=np.zeros_like(b),
+        update=np.zeros_like(b),
+        gamma=gamma,
+        hessnorm=d.max(),
+        l1_reweight_from=-1,
+    )
+    solver.first(b)
+    solver.forward(b)
+    model = solver.backward(lam)
+
+    xtilde = gamma * b / d
+    expected = np.sign(xtilde) * np.maximum(np.abs(xtilde) - 2.0 * gamma * lam / d, 0.0)
+    assert np.any(expected != 0) and np.any(expected == 0)  # both regimes are exercised
+    assert_allclose(model, expected, atol=1e-8)
+
+
 @pytest.mark.parametrize("part", ["backward_alg", "prox"])
 def test_a_second_gamma_must_match_the_solver(part: str) -> None:
     """The backward step's Lipschitz constant is hessnorm / gamma: one gamma for every part."""
@@ -169,7 +211,6 @@ def test_reweight_on_converge_counter():
 def _l21_solver(l1_reweight_from, seed=1):
     """A reweightable PFBSolver (L21 over two bases) on a diagonal Hessian."""
     from pfb_imaging.prox.l21 import L21
-    from tests.test_regularisers import SlicePsi
 
     rng = np.random.default_rng(seed)
     b = rng.standard_normal((1, 16, 16))

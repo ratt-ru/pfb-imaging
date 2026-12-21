@@ -44,7 +44,11 @@ def test_lasso_analytic(acceleration: bool) -> None:
 
 
 def test_generic_tight_frame_matches_handcoded_l21():
-    """The generic tight-frame prox reproduces the old L21ForwardBackward.prox."""
+    """The generic tight-frame prox reproduces the old L21ForwardBackward.prox.
+
+    The coefficient threshold is now nu * step * lam, nu times the legacy one,
+    so FB and PrimalDual minimise the same penalty for nu bases.
+    """
     from pfb_imaging.prox.l21 import L21
     from pfb_imaging.prox.prox_21m import prox_21m_numba
     from tests.test_regularisers import SlicePsi
@@ -67,7 +71,7 @@ def test_generic_tight_frame_matches_handcoded_l21():
     buf = np.zeros_like(alpha)
     xout = np.zeros_like(x)
     psi.dot(x, alpha)
-    prox_21m_numba(alpha, buf, fb.step * lam, sigma=1.0, weight=reg.l1weight)
+    prox_21m_numba(alpha, buf, nu * fb.step * lam, sigma=1.0, weight=reg.l1weight)
     buf -= alpha
     psi.hdot(buf, xout)
     want = x + xout / nu

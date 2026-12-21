@@ -21,7 +21,13 @@ class ForwardBackward:
     """Forward-backward solver for ``min_x f(x) + lam * R(x)``.
 
     Each iteration takes a gradient step from ``y``, then applies the
-    tight-frame proximal operator with strength ``step * lam``.
+    tight-frame proximal operator with coefficient threshold ``nu * step * lam``.
+    With ``nu`` orthonormal bases the tight-frame step averages one soft
+    threshold per basis, which divides the penalty by ``nu``. Scaling the
+    threshold by ``nu`` gives ``R(x) = sum_b g(Psi_b^T x)``, the penalty
+    ``PrimalDual`` minimises, to first order in the step. The average is
+    exact for ``nu = 1`` and for identical bases. Otherwise the fixed point
+    depends weakly on the step.
 
     ISTA and FISTA both use a fixed step of ``gamma / hessnorm``. For the
     PFB gradient the Lipschitz constant is ``L = ‖H‖ / gamma``, so an exact
@@ -113,7 +119,9 @@ class ForwardBackward:
         tick = clock.tick if clock is not None else lambda name: None
         reg.psi.dot(x, self._alpha)
         tick("psi_dot")
-        reg.prox(self._alpha, self._alpha_buf, self.step * lam, sigma=1.0)
+        # nu * step * lam: averaging nu bases' thresholds divides the penalty by nu,
+        # so this matches PrimalDual's lam * sum_b g(Psi_b^T x) to first order in step
+        reg.prox(self._alpha, self._alpha_buf, reg.nu * self.step * lam, sigma=1.0)
         self._alpha_buf -= self._alpha
         tick("prox")
         if self._xout is None or self._xout.shape != x.shape:
