@@ -733,24 +733,30 @@ def _previous_mds(path: Path, *, mopped: bool = True) -> None:
 
 
 def test_clear_mopped_mds(tmp_path: Path) -> None:
-    """A regular --suffix main_mopped model must survive a --suffix main rerun."""
+    """A regular --suffix main_mopped model must survive a --suffix main rerun.
+
+    Only a run that will export stops on it. Any other run leaves it in place.
+    """
     from pfb_imaging.core.deconv import _clear_mopped_mds
 
     path = tmp_path / "out_I_main_mopped.mds"
     regular = tmp_path / "out_I_main.mds"
     _previous_mds(regular, mopped=False)
     _previous_mds(path)
-    _clear_mopped_mds(str(path))
+    _clear_mopped_mds(str(path), exporting=False)  # a stale export goes even when skipping it
     assert regular.exists() and not path.exists()
 
     path.symlink_to(regular, target_is_directory=True)
     with pytest.raises(FileExistsError, match="symbolic link"):
-        _clear_mopped_mds(str(path))
+        _clear_mopped_mds(str(path), exporting=True)
+    _clear_mopped_mds(str(path), exporting=False)  # a run that will not export leaves it alone
+    assert path.is_symlink()
     path.unlink()
     assert regular.exists()
     regular.rename(path)
     with pytest.raises(FileExistsError, match="unmarked"):
-        _clear_mopped_mds(str(path))
+        _clear_mopped_mds(str(path), exporting=True)
+    _clear_mopped_mds(str(path), exporting=False)
     assert (path / "coefficients").exists()
 
 
