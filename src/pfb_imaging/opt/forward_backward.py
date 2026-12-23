@@ -26,8 +26,9 @@ class ForwardBackward:
     threshold per basis, which divides the penalty by ``nu``. Scaling the
     threshold by ``nu`` gives ``R(x) = sum_b g(Psi_b^T x)``, the penalty
     ``PrimalDual`` minimises, to first order in the step. The average is
-    exact for ``nu = 1`` and for identical bases. Otherwise the fixed point
-    depends weakly on the step.
+    exact for a single orthonormal basis and for repeated copies of the same
+    basis with identical weights. In general the fixed point can depend on
+    the step size.
 
     ISTA and FISTA both use a fixed step of ``gamma / hessnorm``. For the
     PFB gradient the Lipschitz constant is ``L = ‖H‖ / gamma``, so an exact
