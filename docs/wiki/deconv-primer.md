@@ -3,8 +3,8 @@ type: Domain Primer
 title: Deconvolution primer — the PFB framework, math to code
 description: Maps the preconditioned forward-backward algorithm, the SARA prior and their numerical conventions onto the pfb deconv code, including the constants that break convergence when wrong.
 tags: [deconvolution, sara, primal-dual, forward-backward, protocols, conventions]
-timestamp: 2026-12-21T08:52:01Z
-last_verified_commit: d6f3d35
+timestamp: 2026-12-23T13:00:26Z
+last_verified_commit: f0b9e66
 ---
 
 # Deconvolution primer — the PFB framework, math to code
@@ -166,12 +166,13 @@ iterates as the driver-held path to rounding
   `t·λ` penalises only `(λ/ν) Σ_b g(Ψ_bᵀx)`. At the old `t·λ`,
   `sara --opt-backend forward-backward` regularised `nbasis`× more weakly than
   `PrimalDual` at the same λ. The `ν` factor makes both minimise
-  `λ Σ_b g(Ψ_bᵀx)` to first order in `t`. The average is exact for `ν = 1`
-  (ISTA's `L1(IdentityPsi)`), so only there is the fixed point independent of
-  the step. For SARA it depends weakly on `t`, and the halved step of #460
-  shifted forward-backward SARA results slightly as well as slowing them
+  `λ Σ_b g(Ψ_bᵀx)` to first order in `t`. The average is exact for a single
+  orthonormal basis (ISTA's `L1(IdentityPsi)`) and for repeated copies of the
+  same basis with identical weights. In general, SARA included, the
+  forward-backward fixed point can depend on the step size, so the halved step
+  of #460 can shift forward-backward SARA results as well as slowing them
   (`tests/test_pfb_solver.py::test_backends_minimise_the_same_two_basis_penalty`
-  pins both backends to the exact answer for two identical bases).
+  pins both backends to the exact answer for two identical, unweighted bases).
   The PFB gradient has Lipschitz constant
   `L = ‖H‖ / γ`, so an exact norm gives `t = 1/L`. The old `2/L` step made
   ISTA oscillate and FISTA diverge even on the unit quadratic. Changing γ
