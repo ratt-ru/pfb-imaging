@@ -264,9 +264,9 @@ update includes noise, so the model can fill every pixel and take substantial
 memory and disk space. Use the regular model for self-calibration.
 Reusing a prefix and suffix clears the previous mopped export even when the new
 run skips it. A symbolic link or a model without the `pfb-mopped` marker at the
-`_mopped.mds` path is never deleted. A run with `--mop-mds` stops on it, so move it
-or choose a different suffix. Other runs leave it in place. This protects regular
-models made with suffixes such as `main_mopped`.
+`_mopped.mds` path is never deleted. A run with both `--mop` and `--mop-mds` stops
+on it, so move it or choose a different suffix. Other runs leave it in place. This
+protects regular models made with suffixes such as `main_mopped`.
 
 The `--suffix` parameter (default `main`) namespaces the deconvolution outputs.
 In `pfb hci`, the sun can be imaged by setting `--target sun --suffix sun`;
