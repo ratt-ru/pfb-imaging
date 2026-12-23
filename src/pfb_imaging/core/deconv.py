@@ -39,22 +39,42 @@ _M_OPTS = ("eta", "eta_mode", "eta_cap", "gp_length_scale", "gp_cap")
 FIT_MODES = ("tent", "box", "fakenodes", "Legendre", "poly")
 
 
-def _clear_mopped_mds(path: str) -> None:
-    """Only discard a previous export that deconv marked as mopped."""
+def _clear_mopped_mds(path: str, *, exporting: bool) -> None:
+    """Only discard a previous export that deconv marked as mopped.
+
+    Args:
+        path: The ``_mopped.mds`` path this run would export to.
+        exporting: Whether this run will write the export. Only then does a
+            symlink or an unmarked store at ``path`` stop the run. Otherwise
+            it is left in place.
+
+    Raises:
+        FileExistsError: When exporting and ``path`` is a symlink or an unmarked store.
+        ValueError: If a marked store's path is unsafe to delete.
+    """
     fs, url = uri_and_fs(path)
+
+    def not_ours(what: str) -> None:
+        if exporting:
+            raise FileExistsError(f"Move the {what} at {url} before rerunning deconv")
+        # this run never writes here, so it has no reason to fail or touch it
+        log.info(f"Leaving the {what} at {url} in place")
+
     # A dangling link also needs protection, even though exists() returns False.
     if hasattr(fs, "islink") and fs.islink(url):
-        raise FileExistsError(f"Move the symbolic link at {url} before rerunning deconv")
+        not_ours("symbolic link")
+        return
     if not fs.exists(url):
         return
     # A regular run with suffix main_mopped has the same path as a
     # mopped export with suffix main. Never infer ownership from the name.
     try:
         marked = zarr.open_group(url, mode="r", use_consolidated=False).attrs.get("pfb-mopped") is True
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, zarr.errors.ContainsArrayError):
         marked = False
     if not marked:
-        raise FileExistsError(f"Move the unmarked model or directory at {url} before rerunning deconv")
+        not_ours("unmarked model or directory")
+        return
     if glob.has_magic(url) or not url.endswith("_mopped.mds"):
         raise ValueError(f"Unsafe mopped model path {url}")
     log.info(f"Removing mopped model at {url}")
@@ -589,7 +609,7 @@ def deconv(
         # Invalidate the old export before publishing a new regular model,
         # including on runs with --no-mop or --no-mop-mds (#421).
         mopped_path = f"{basename}_{suffix}_mopped.mds"
-        _clear_mopped_mds(mopped_path)
+        _clear_mopped_mds(mopped_path, exporting=mop and mop_mds)
 
         def write_mds(cube: np.ndarray, path: str) -> None:
             """Fit a component model for degrid without feeding the fit back into the solve (D49)."""

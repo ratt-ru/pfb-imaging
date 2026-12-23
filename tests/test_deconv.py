@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import xarray as xr
+import zarr
 from astropy.io import fits
 
 from pfb_imaging.core.deconv import _gradient_products
@@ -285,8 +286,6 @@ def test_band_workers_load_matches_driver_side(tmp_path):
     _write_synthetic_dt(dt_name, nx, ny, nrow, nchan, rng)
 
     # randomise the PSF magnitudes so the Hessian check is non-trivial
-    import zarr
-
     root = zarr.open_group(dt_name, mode="a")
     for _, grp in root.groups():
         # non-trivial BDIRTY so the gradient-residual check is meaningful
@@ -398,8 +397,6 @@ def test_deconv_requires_bdirty(tmp_path):
 
     import shutil
 
-    import zarr
-
     root = zarr.open_group(dt_name, mode="a")
     for gname, _ in root.groups():
         shutil.rmtree(f"{dt_name}/{gname}/BDIRTY")
@@ -421,8 +418,6 @@ def test_resume_keeps_the_best_rms_and_model_best(tmp_path):
     MODEL_BEST, whether that best is in best_rms or, on a .dt written before
     best_rms existed, in the rms/rmax attrs.
     """
-    import zarr
-
     from pfb_imaging.core.deconv import deconv as deconv_core
 
     rng = np.random.default_rng(3)
@@ -733,25 +728,38 @@ def _previous_mds(path: Path, *, mopped: bool = True) -> None:
 
 
 def test_clear_mopped_mds(tmp_path: Path) -> None:
-    """A regular --suffix main_mopped model must survive a --suffix main rerun."""
+    """A regular --suffix main_mopped model must survive a --suffix main rerun.
+
+    Only a run that will export stops on it. Any other run leaves it in place.
+    """
     from pfb_imaging.core.deconv import _clear_mopped_mds
 
     path = tmp_path / "out_I_main_mopped.mds"
     regular = tmp_path / "out_I_main.mds"
     _previous_mds(regular, mopped=False)
     _previous_mds(path)
-    _clear_mopped_mds(str(path))
+    _clear_mopped_mds(str(path), exporting=False)  # a stale export goes even when skipping it
     assert regular.exists() and not path.exists()
 
     path.symlink_to(regular, target_is_directory=True)
     with pytest.raises(FileExistsError, match="symbolic link"):
-        _clear_mopped_mds(str(path))
+        _clear_mopped_mds(str(path), exporting=True)
+    _clear_mopped_mds(str(path), exporting=False)  # a run that will not export leaves it alone
+    assert path.is_symlink()
     path.unlink()
     assert regular.exists()
     regular.rename(path)
     with pytest.raises(FileExistsError, match="unmarked"):
-        _clear_mopped_mds(str(path))
+        _clear_mopped_mds(str(path), exporting=True)
+    _clear_mopped_mds(str(path), exporting=False)
     assert (path / "coefficients").exists()
+
+    path.rename(regular)
+    zarr.create_array(str(path), shape=(1,), dtype="f4", zarr_format=3)  # a lone array is not a group
+    with pytest.raises(FileExistsError, match="unmarked"):
+        _clear_mopped_mds(str(path), exporting=True)
+    _clear_mopped_mds(str(path), exporting=False)
+    assert zarr.open_array(str(path), mode="r").shape == (1,)
 
 
 @pytest.mark.slow
@@ -967,8 +975,6 @@ def test_fit_weighting_reads_the_band_attrs(attrs, expected):
 @pytest.mark.slow
 def test_mds_carries_the_band_sampling_bounds(tmp_path):
     """Band-node bounds reach the .mds; a .dt without them still writes one (#327)."""
-    import zarr
-
     from pfb_imaging.core.deconv import deconv as deconv_core
 
     rng = np.random.default_rng(99)
