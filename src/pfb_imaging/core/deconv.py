@@ -70,7 +70,7 @@ def _clear_mopped_mds(path: str, *, exporting: bool) -> None:
     # mopped export with suffix main. Never infer ownership from the name.
     try:
         marked = zarr.open_group(url, mode="r", use_consolidated=False).attrs.get("pfb-mopped") is True
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, zarr.errors.ContainsArrayError):
         marked = False
     if not marked:
         not_ours("unmarked model or directory")
